@@ -8,12 +8,101 @@ import (
 	"strings"
 
 	"github.com/opskat/opskat/internal/model/entity/asset_entity"
-	"github.com/opskat/opskat/internal/repository/group_repo"
-	"github.com/opskat/opskat/internal/service/asset_svc"
 )
 
 const windTermDefaultUsername = "root"
 
+func init() {
+	RegisterImporter(windTermImporter{})
+}
+
+type windTermImporter struct{}
+
+func (windTermImporter) Descriptor() ImporterDescriptor {
+	return ImporterDescriptor{
+		ID:        SourceIDWindTerm,
+		AssetType: asset_entity.AssetTypeSSH,
+		FileFilters: []FileFilter{
+			{DisplayName: "WindTerm user.sessions", Pattern: "*.sessions"},
+			{DisplayName: "All Files", Pattern: "*"},
+		},
+		Extensions:  []string{".sessions"},
+		MultiFile:   false,
+		CanDetect:   false,
+		NeedsSecret: false,
+		HasTemplate: false,
+		Order:       30,
+	}
+}
+
+func (windTermImporter) DetectDefaultPaths() []string {
+	return nil
+}
+
+func (windTermImporter) Template() ([]byte, string, error) {
+	return nil, "", fmt.Errorf("WindTerm 导入源不支持模板导出")
+}
+
+func (windTermImporter) Parse(files []SourceFile, _ ParseOptions) (*ParsedBatch, error) {
+	if len(files) == 0 {
+		return nil, fmt.Errorf("未提供 WindTerm 配置文件")
+	}
+	sessions, err := parseWindTermSessions(files[0].Content)
+	if err != nil {
+		return nil, err
+	}
+
+	groupSet := make(map[string]bool)
+	var groups []PreviewGroup
+	entries := make([]ParsedEntry, 0, len(sessions))
+
+	for idx, session := range sessions {
+		entry := normalizeWindTermSessionForOS(session, runtime.GOOS)
+		reason := ""
+		if entry.Host == "" {
+			reason = "host 为空"
+		}
+		if entry.GroupID != "" {
+			for _, group := range windTermGroupPaths(entry.GroupID) {
+				if !groupSet[group.ID] {
+					groups = append(groups, group)
+					groupSet[group.ID] = true
+				}
+			}
+		}
+
+		segments := windTermGroupSegments(entry.GroupID)
+		entries = append(entries, ParsedEntry{
+			Index:     idx,
+			AssetType: asset_entity.AssetTypeSSH,
+			Name:      entry.Name,
+			Host:      entry.Host,
+			Port:      entry.Port,
+			Username:  entry.Username,
+			AuthType:  entry.AuthType,
+			GroupID:   entry.GroupID,
+			GroupName: strings.Join(segments, " > "),
+			GroupPath: segments,
+			Reason:    reason,
+			Warning:   entry.Warning,
+			payload: &sshImportPayload{
+				Host:        entry.Host,
+				Port:        entry.Port,
+				Username:    entry.Username,
+				AuthType:    entry.AuthType,
+				PrivateKeys: entry.PrivateKeys,
+			},
+		})
+	}
+
+	return &ParsedBatch{
+		Groups:  groups,
+		Entries: entries,
+		target:  defaultSSHTarget,
+	}, nil
+}
+
+// WindTermPreviewResult 保留旧预览返回结构供 Stage 1 兼容编译。
 type WindTermPreviewResult struct {
 	Preview  *PreviewResult `json:"preview"`
 	SourceID string         `json:"sourceId"`
@@ -26,153 +115,23 @@ type windTermSession struct {
 	Protocol            string `json:"session.protocol"`
 	Target              string `json:"session.target"`
 	UUID                string `json:"session.uuid"`
+	User                string `json:"session.user"`
+	Username            string `json:"session.username"`
+	SSHUser             string `json:"ssh.user"`
+	IdentityFile        string `json:"ssh.identityFilePath"`
 	IdentityFileWindows string `json:"ssh.identityFilePath.windows"`
+	IdentityFileMacOS   string `json:"ssh.identityFilePath.macos"`
+	IdentityFileLinux   string `json:"ssh.identityFilePath.linux"`
 }
 
+// PreviewWindTermConfig 保留旧签名作为新管道的薄包装，供 Stage 1 期间 settings.go 兼容编译。
 func PreviewWindTermConfig(ctx context.Context, data []byte) (*PreviewResult, error) {
-	sessions, err := parseWindTermSessions(data)
-	if err != nil {
-		return nil, err
-	}
-
-	existingMap, err := existingSSHAssetMap(ctx)
-	if err != nil {
-		return nil, err
-	}
-
-	groupSet := make(map[string]bool)
-	var groups []PreviewGroup
-	var items []PreviewItem
-	for idx, session := range sessions {
-		entry := normalizeWindTermSession(session)
-		if entry.Host == "" {
-			continue
-		}
-		if entry.GroupID != "" {
-			for _, group := range windTermGroupPaths(entry.GroupID) {
-				if !groupSet[group.ID] {
-					groups = append(groups, group)
-					groupSet[group.ID] = true
-				}
-			}
-		}
-		items = append(items, PreviewItem{
-			Index:    idx,
-			Name:     entry.Name,
-			Host:     entry.Host,
-			Port:     entry.Port,
-			Username: entry.Username,
-			AuthType: entry.AuthType,
-			GroupID:  entry.GroupID,
-			Exists:   existingMap[sshAssetKey(entry.Host, entry.Port, entry.Username)] != nil,
-		})
-	}
-
-	return &PreviewResult{Groups: groups, Items: items}, nil
+	return previewImporter(ctx, windTermImporter{}, []SourceFile{{Name: "user.sessions", Content: data}})
 }
 
+// ImportWindTermSelected 保留旧签名作为新管道的薄包装，供 Stage 1 期间 settings.go 兼容编译。
 func ImportWindTermSelected(ctx context.Context, data []byte, selectedIndexes []int, opts ImportOptions) (*ImportResult, error) {
-	sessions, err := parseWindTermSessions(data)
-	if err != nil {
-		return nil, err
-	}
-
-	selectedSet := make(map[int]bool, len(selectedIndexes))
-	for _, index := range selectedIndexes {
-		selectedSet[index] = true
-	}
-
-	var toImport []windTermSession
-	for index, session := range sessions {
-		if selectedSet[index] {
-			toImport = append(toImport, session)
-		}
-	}
-
-	result := &ImportResult{Total: len(toImport)}
-	if len(toImport) == 0 {
-		return result, nil
-	}
-
-	existingMap, err := existingSSHAssetMap(ctx)
-	if err != nil {
-		return nil, err
-	}
-	existingGroups, err := group_repo.Group().List(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("查询已有分组失败: %w", err)
-	}
-	groupCache := buildGroupCache(existingGroups)
-
-	for _, session := range toImport {
-		entry := normalizeWindTermSession(session)
-		if entry.Host == "" {
-			result.addFailed(entry.Name, "host 为空")
-			continue
-		}
-
-		dupKey := sshAssetKey(entry.Host, entry.Port, entry.Username)
-		existingAsset := existingMap[dupKey]
-		if existingAsset != nil && !opts.Overwrite {
-			result.addSkipped(entry.Name)
-			continue
-		}
-
-		groupID := int64(0)
-		if entry.GroupID != "" {
-			var err error
-			groupID, err = ensureGroupPath(ctx, entry.GroupID, groupCache)
-			if err != nil {
-				result.addFailed(entry.Name, fmt.Sprintf("创建分组失败: %v", err))
-				continue
-			}
-		}
-
-		sshCfg := &asset_entity.SSHConfig{
-			Host:        entry.Host,
-			Port:        entry.Port,
-			Username:    entry.Username,
-			AuthType:    entry.AuthType,
-			PrivateKeys: entry.PrivateKeys,
-		}
-
-		if existingAsset != nil && opts.Overwrite {
-			oldCfg, err := existingAsset.GetSSHConfig()
-			if err != nil {
-				result.addFailed(entry.Name, fmt.Sprintf("读取已有配置失败: %v", err))
-				continue
-			}
-			preserveSSHSecretsOnOverwrite(oldCfg, sshCfg)
-			existingAsset.Name = entry.Name
-			if groupID != 0 {
-				existingAsset.GroupID = groupID
-			}
-			if err := existingAsset.SetSSHConfig(sshCfg); err != nil {
-				result.addFailed(entry.Name, fmt.Sprintf("序列化配置失败: %v", err))
-				continue
-			}
-			if err := asset_svc.Asset().Update(ctx, existingAsset); err != nil {
-				result.addFailed(entry.Name, fmt.Sprintf("更新资产失败: %v", err))
-				continue
-			}
-			result.Success++
-			continue
-		}
-
-		asset := &asset_entity.Asset{Name: entry.Name, Type: asset_entity.AssetTypeSSH, GroupID: groupID, Icon: "server"}
-		if err := asset.SetSSHConfig(sshCfg); err != nil {
-			result.addFailed(entry.Name, fmt.Sprintf("序列化配置失败: %v", err))
-			continue
-		}
-		if err := asset_svc.Asset().Create(ctx, asset); err != nil {
-			result.addFailed(entry.Name, fmt.Sprintf("创建资产失败: %v", err))
-			continue
-		}
-		existingMap[dupKey] = asset
-		result.Success++
-	}
-
-	return result, nil
+	return executeImporter(ctx, windTermImporter{}, []SourceFile{{Name: "user.sessions", Content: data}}, selectedIndexes, opts)
 }
 
 type normalizedWindTermSession struct {
@@ -183,6 +142,7 @@ type normalizedWindTermSession struct {
 	AuthType    string
 	GroupID     string
 	PrivateKeys []string
+	Warning     string
 }
 
 func parseWindTermSessions(data []byte) ([]windTermSession, error) {
@@ -201,21 +161,32 @@ func parseWindTermSessions(data []byte) ([]windTermSession, error) {
 }
 
 func normalizeWindTermSession(session windTermSession) normalizedWindTermSession {
-	host := strings.TrimSpace(session.Target)
+	return normalizeWindTermSessionForOS(session, runtime.GOOS)
+}
+
+func normalizeWindTermSessionForOS(session windTermSession, goos string) normalizedWindTermSession {
+	host, username, defaultedUser := parseWindTermTargetAndUser(session)
 	port := session.Port
 	if port <= 0 {
 		port = 22
 	}
-	username := windTermDefaultUsername
 	name := strings.TrimSpace(session.Label)
 	if name == "" {
 		name = fmt.Sprintf("%s@%s:%d", username, host, port)
 	}
 
+	warning := ""
+	if defaultedUser {
+		warning = appendWarning(warning, "WindTerm 未包含明文用户名，默认使用 root，导入后可按需修改")
+	}
+
 	var privateKeys []string
-	identityFile := strings.TrimSpace(session.IdentityFileWindows)
-	if identityFile != "" && windTermKeyPathUsable(identityFile) {
-		privateKeys = append(privateKeys, expandPath(identityFile))
+	keyPath, keyWarn := selectWindTermKeyPath(session, goos)
+	if keyPath != "" {
+		privateKeys = append(privateKeys, keyPath)
+	}
+	if keyWarn != "" {
+		warning = appendWarning(warning, keyWarn)
 	}
 
 	authType := asset_entity.AuthTypePassword
@@ -232,15 +203,91 @@ func normalizeWindTermSession(session windTermSession) normalizedWindTermSession
 		// 归一化分组路径，保证 item.GroupID 与 windTermGroupPaths/ensureGroupPath 生成的层级 ID 一致
 		GroupID:     strings.Join(windTermGroupSegments(session.Group), ">"),
 		PrivateKeys: privateKeys,
+		Warning:     warning,
 	}
 }
 
-// windTermKeyPathUsable 判断 WindTerm 的 Windows 密钥路径在当前系统是否可用。
-// 字段名为 ssh.identityFilePath.windows，只在 Windows 上有意义；非 Windows 上遇到
-// Windows 绝对路径（盘符 C:\ 或 UNC \\）会读不到密钥，跳过它回退为 password 认证，
-// 避免生成永远无法连接的 key 资产。
-func windTermKeyPathUsable(path string) bool {
-	if runtime.GOOS == "windows" {
+func parseWindTermTargetAndUser(session windTermSession) (host, username string, defaulted bool) {
+	rawTarget := strings.TrimSpace(session.Target)
+	for _, candidate := range []string{session.User, session.Username, session.SSHUser} {
+		if u := strings.TrimSpace(candidate); u != "" {
+			username = u
+			break
+		}
+	}
+
+	if at := strings.LastIndex(rawTarget, "@"); at > 0 && at < len(rawTarget)-1 {
+		targetUser := strings.TrimSpace(rawTarget[:at])
+		targetHost := strings.TrimSpace(rawTarget[at+1:])
+		if targetHost != "" {
+			host = targetHost
+			if username == "" && targetUser != "" {
+				username = targetUser
+			}
+		} else {
+			host = rawTarget
+		}
+	} else {
+		host = rawTarget
+	}
+
+	if username == "" {
+		return host, windTermDefaultUsername, true
+	}
+	return host, username, false
+}
+
+// selectWindTermKeyPath 按当前 OS 优先级选择可用的 SSH 密钥路径：
+// 优先当前 OS 专属字段，其次通用 ssh.identityFilePath，再次跨平台可用路径（如 ~/.ssh/...）。
+func selectWindTermKeyPath(session windTermSession, goos string) (string, string) {
+	var ordered []string
+	switch goos {
+	case "windows":
+		ordered = []string{
+			session.IdentityFileWindows,
+			session.IdentityFile,
+			session.IdentityFileMacOS,
+			session.IdentityFileLinux,
+		}
+	case "darwin":
+		ordered = []string{
+			session.IdentityFileMacOS,
+			session.IdentityFile,
+			session.IdentityFileLinux,
+			session.IdentityFileWindows,
+		}
+	default:
+		ordered = []string{
+			session.IdentityFileLinux,
+			session.IdentityFile,
+			session.IdentityFileMacOS,
+			session.IdentityFileWindows,
+		}
+	}
+
+	hasAnyPath := false
+	for _, candidate := range ordered {
+		candidate = strings.TrimSpace(candidate)
+		if candidate == "" {
+			continue
+		}
+		hasAnyPath = true
+		if windTermKeyPathUsableForOS(candidate, goos) {
+			return expandPath(candidate), ""
+		}
+	}
+	if hasAnyPath {
+		return "", "已跳过不适用于当前系统的密钥路径，回退为密码认证"
+	}
+	return "", ""
+}
+
+func windTermKeyPathUsableForOS(path, goos string) bool {
+	if goos == "windows" {
+		// Windows 上 ~ 路径、盘符路径、UNC 路径与相对路径均可用；纯 POSIX 绝对路径（如 /home/...）不可用
+		if strings.HasPrefix(path, "/") && !strings.HasPrefix(path, "//") {
+			return false
+		}
 		return true
 	}
 	return !isWindowsAbsPath(path)

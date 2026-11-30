@@ -264,7 +264,7 @@ func TestImport_CustomTypes_Merge_ValuesStoredPerLocalVersion(t *testing.T) {
 		Assets:              []*asset_entity.Asset{asset},
 	}
 
-	_, err := Import(ctx, data, &ImportOptions{ImportAssets: true, Mode: "merge"}, taggedCredentialCrypto{tag: "dst:"})
+	_, err := Import(ctx, data, &ImportOptions{ImportAssets: true, ImportCredentials: true, Mode: "merge"}, taggedCredentialCrypto{tag: "dst:"})
 	require.NoError(t, err)
 
 	assets, err := asset_repo.Asset().List(ctx, asset_repo.ListOptions{})
@@ -335,7 +335,7 @@ func TestImport_CustomTypes_ReencryptFailureAbortsImport(t *testing.T) {
 		Assets:              []*asset_entity.Asset{asset},
 	}
 
-	_, err := Import(ctx, data, &ImportOptions{ImportAssets: true, Mode: "merge"}, failingEncryptCrypto{})
+	_, err := Import(ctx, data, &ImportOptions{ImportAssets: true, ImportCredentials: true, Mode: "merge"}, failingEncryptCrypto{})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "token")
 	assert.NotContains(t, err.Error(), "plaintext-from-backup")
@@ -485,7 +485,7 @@ func TestBackup_GenericTLSCertContentIsHandledLikeRedis(t *testing.T) {
 			var transported BackupData
 			require.NoError(t, json.Unmarshal(serialized, &transported))
 			ctx := setupBackupTest(t)
-			_, err = Import(ctx, &transported, &ImportOptions{ImportAssets: true, Mode: "replace"}, taggedCredentialCrypto{tag: "dst:"})
+			_, err = Import(ctx, &transported, &ImportOptions{ImportAssets: true, ImportCredentials: includeCredentials, Mode: "replace"}, taggedCredentialCrypto{tag: "dst:"})
 			require.NoError(t, err)
 			restored, err := asset_repo.Asset().List(ctx, asset_repo.ListOptions{})
 			require.NoError(t, err)

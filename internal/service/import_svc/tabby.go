@@ -4,87 +4,231 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
-	"time"
 
-	"github.com/cago-frame/cago/pkg/logger"
-	"go.uber.org/zap"
 	"gopkg.in/yaml.v3"
 
 	"github.com/opskat/opskat/internal/model/entity/asset_entity"
-	"github.com/opskat/opskat/internal/model/entity/group_entity"
-	"github.com/opskat/opskat/internal/repository/group_repo"
-	"github.com/opskat/opskat/internal/service/asset_svc"
-	"github.com/opskat/opskat/internal/service/credential_svc"
 )
 
-// ImportResult 导入结果
-type ImportResult struct {
-	Total   int           `json:"total"`
-	Success int           `json:"success"`
-	Skipped int           `json:"skipped"`
-	Failed  int           `json:"failed"`
-	Errors  []ImportError `json:"errors"`
+func init() {
+	RegisterImporter(tabbyImporter{})
 }
 
-// ImportError 单条导入错误
-type ImportError struct {
-	Name   string `json:"name"`
-	Status string `json:"status"` // skipped | failed
-	Reason string `json:"reason"`
+type tabbyImporter struct{}
+
+func (tabbyImporter) Descriptor() ImporterDescriptor {
+	return ImporterDescriptor{
+		ID:        SourceIDTabby,
+		AssetType: asset_entity.AssetTypeSSH,
+		FileFilters: []FileFilter{
+			{DisplayName: "YAML Files", Pattern: "*.yaml;*.yml"},
+			{DisplayName: "All Files", Pattern: "*"},
+		},
+		Extensions:  []string{".yaml", ".yml"},
+		MultiFile:   false,
+		CanDetect:   true,
+		NeedsSecret: true,
+		HasTemplate: false,
+		Order:       20,
+	}
 }
 
-const (
-	importStatusSkipped = "skipped"
-	importStatusFailed  = "failed"
-)
-
-// skipReason 跳过原因（已存在且未开启覆盖）
-const skipReason = "已存在，未开启覆盖"
-
-// addFailed 记录一条失败明细
-func (r *ImportResult) addFailed(name, reason string) {
-	r.Failed++
-	r.Errors = append(r.Errors, ImportError{Name: name, Status: importStatusFailed, Reason: reason})
+func (tabbyImporter) DetectDefaultPaths() []string {
+	homeDir, err := os.UserHomeDir()
+	if err != nil {
+		homeDir = ""
+	}
+	return detectTabbyConfigPaths(
+		runtime.GOOS,
+		homeDir,
+		os.Getenv("APPDATA"),
+		os.Getenv("XDG_CONFIG_HOME"),
+		os.Stat,
+	)
 }
 
-// addSkipped 记录一条跳过明细
-func (r *ImportResult) addSkipped(name string) {
-	r.Skipped++
-	r.Errors = append(r.Errors, ImportError{Name: name, Status: importStatusSkipped, Reason: skipReason})
+func detectTabbyConfigPaths(goos, homeDir, appData, xdgConfigHome string, statFn func(string) (os.FileInfo, error)) []string {
+	var candidates []string
+	switch goos {
+	case "darwin":
+		if homeDir != "" {
+			candidates = append(candidates, filepath.Join(homeDir, "Library", "Application Support", "tabby", "config.yaml"))
+		}
+	case "windows":
+		if appData != "" {
+			candidates = append(candidates, filepath.Join(appData, "Tabby", "config.yaml"))
+		}
+	case "linux":
+		if xdgConfigHome != "" {
+			candidates = append(candidates, filepath.Join(xdgConfigHome, "tabby", "config.yaml"))
+		}
+		if homeDir != "" {
+			candidates = append(candidates, filepath.Join(homeDir, ".config", "tabby", "config.yaml"))
+		}
+	}
+
+	var found []string
+	seen := make(map[string]bool, len(candidates))
+	for _, path := range candidates {
+		if seen[path] {
+			continue
+		}
+		seen[path] = true
+		if _, err := statFn(path); err == nil {
+			found = append(found, path)
+		}
+	}
+	return found
 }
 
-// PreviewGroup 预览分组
-type PreviewGroup struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
+// DetectTabbyConfigPath 检测 Tabby 配置文件默认路径（从 app 层收口到 service 层）。
+func DetectTabbyConfigPath() string {
+	paths := tabbyImporter{}.DetectDefaultPaths()
+	if len(paths) == 0 {
+		return ""
+	}
+	return paths[0]
 }
 
-// PreviewItem 预览条目
-type PreviewItem struct {
-	Index       int    `json:"index"` // 在原始列表中的索引
-	Name        string `json:"name"`
-	Host        string `json:"host"`
-	Port        int    `json:"port"`
-	Username    string `json:"username"`
-	AuthType    string `json:"authType"`
-	GroupID     string `json:"groupId"`     // 分组标识（Tabby 分组 UUID / RDP Excel 分组名）
-	Exists      bool   `json:"exists"`      // 是否已存在
-	HasPassword bool   `json:"hasPassword"` // vault 中是否有密码
-	Reason      string `json:"reason"`      // 解析失败原因（仅失败条目有值）
+func (tabbyImporter) Template() ([]byte, string, error) {
+	return nil, "", fmt.Errorf("Tabby 导入源不支持模板导出")
 }
 
-// PreviewResult 预览结果
-type PreviewResult struct {
-	Groups   []PreviewGroup `json:"groups"`
-	Items    []PreviewItem  `json:"items"`
-	HasVault bool           `json:"hasVault"` // 是否有加密 vault
-}
+func (tabbyImporter) Parse(files []SourceFile, opts ParseOptions) (*ParsedBatch, error) {
+	if len(files) == 0 {
+		return nil, fmt.Errorf("未提供 Tabby 配置文件")
+	}
+	var cfg tabbyConfig
+	if err := yaml.Unmarshal(files[0].Content, &cfg); err != nil {
+		return nil, fmt.Errorf("解析 Tabby 配置失败: %w", err)
+	}
 
-// ImportOptions 导入选项
-type ImportOptions struct {
-	Passphrase string `json:"passphrase"` // Tabby vault 密码
-	Overwrite  bool   `json:"overwrite"`  // 覆盖已存在的资产
+	hasVault := cfg.Vault != nil && cfg.Vault.Contents != ""
+
+	var vaultSecrets map[string]vaultSecretInfo
+	if opts.Passphrase != "" && hasVault {
+		vault, err := decryptTabbyVault(cfg.Vault, opts.Passphrase)
+		if err != nil {
+			return nil, fmt.Errorf("解密 Tabby vault 失败: %w", err)
+		}
+		vaultSecrets = buildVaultSecretMap(vault)
+	}
+
+	tabbyGroupMap := make(map[string]string, len(cfg.Groups))
+	groups := make([]PreviewGroup, 0, len(cfg.Groups))
+	for _, g := range cfg.Groups {
+		tabbyGroupMap[g.ID] = g.Name
+		groups = append(groups, PreviewGroup(g))
+	}
+
+	var entries []ParsedEntry
+	idx := 0
+	for _, p := range cfg.Profiles {
+		if p.Type != "ssh" {
+			continue
+		}
+		host := strings.TrimSpace(p.Options.Host)
+		port := p.Options.Port
+		username := strings.TrimSpace(p.Options.User)
+		if port == 0 {
+			port = 22
+		}
+		if username == "" {
+			username = "root"
+		}
+		name := strings.TrimSpace(p.Name)
+		if name == "" {
+			name = fmt.Sprintf("%s@%s:%d", username, host, port)
+		}
+
+		reason := ""
+		if host == "" {
+			reason = "host 为空"
+		}
+
+		warning := ""
+		if len(p.Options.ForwardedPorts) > 0 {
+			warning = appendWarning(warning, "包含端口转发配置，暂不支持自动导入")
+		}
+
+		groupName := ""
+		var groupPath []string
+		if p.Group != "" {
+			groupName = tabbyGroupMap[p.Group]
+			if groupName != "" {
+				groupPath = []string{groupName}
+			}
+		}
+
+		privateKeys := tabbyPrivateKeys(p.Options)
+		authType := tabbyAuthType(p.Options)
+
+		var proxyCfg *asset_entity.ProxyConfig
+		if p.Options.SocksProxyHost != "" {
+			proxyPort := p.Options.SocksProxyPort
+			if proxyPort == 0 {
+				proxyPort = 1080
+			}
+			proxyCfg = &asset_entity.ProxyConfig{
+				Type: "socks5",
+				Host: p.Options.SocksProxyHost,
+				Port: proxyPort,
+			}
+		}
+
+		payload := &sshImportPayload{
+			Host:        host,
+			Port:        port,
+			Username:    username,
+			AuthType:    authType,
+			PrivateKeys: privateKeys,
+			Proxy:       proxyCfg,
+		}
+
+		hasPassword := hasVault
+		if vaultSecrets != nil {
+			hasPassword = false
+			if secret, ok := vaultSecrets[p.ID]; ok && secret.Value != "" {
+				hasPassword = true
+				if secret.Type == "ssh:key-passphrase" && authType == asset_entity.AuthTypeKey {
+					payload.PlainKeyPassphrase = secret.Value
+				} else {
+					payload.PlainPassword = secret.Value
+				}
+			}
+		}
+
+		entries = append(entries, ParsedEntry{
+			Index:       idx,
+			AssetType:   asset_entity.AssetTypeSSH,
+			Name:        name,
+			Host:        host,
+			Port:        port,
+			Username:    username,
+			AuthType:    authType,
+			HasPassword: hasPassword,
+			GroupID:     p.Group,
+			GroupName:   groupName,
+			GroupPath:   groupPath,
+			Reason:      reason,
+			Warning:     warning,
+			RefName:     p.Name,
+			JumpHostRef: p.Options.JumpHost,
+			payload:     payload,
+		})
+		idx++
+	}
+
+	return &ParsedBatch{
+		Groups:   groups,
+		Entries:  entries,
+		HasVault: hasVault,
+		target:   defaultSSHTarget,
+	}, nil
 }
 
 // tabbyConfig Tabby 配置文件顶层结构
@@ -135,288 +279,16 @@ type tabbyForwardedPort struct {
 	TargetPort int    `yaml:"targetPort"`
 }
 
-// PreviewTabbyConfig 解析 Tabby 配置，返回预览数据（不写数据库）
+// PreviewTabbyConfig 解析 Tabby 配置，返回预览数据（不写数据库）。
+// 保留旧签名作为新管道的薄包装，供 Stage 1 期间 settings.go 兼容编译。
 func PreviewTabbyConfig(ctx context.Context, data []byte) (*PreviewResult, error) {
-	var cfg tabbyConfig
-	if err := yaml.Unmarshal(data, &cfg); err != nil {
-		return nil, fmt.Errorf("解析 Tabby 配置失败: %w", err)
-	}
-
-	// 检测 vault
-	hasVault := cfg.Vault != nil && cfg.Vault.Contents != ""
-
-	// 构建 Tabby groupID → name 映射
-	tabbyGroupMap := make(map[string]string, len(cfg.Groups))
-	var groups []PreviewGroup
-	for _, g := range cfg.Groups {
-		tabbyGroupMap[g.ID] = g.Name
-		groups = append(groups, PreviewGroup(g))
-	}
-
-	// 加载已有资产用于重复检测
-	existingMap, err := existingSSHAssetMap(ctx)
-	if err != nil {
-		return nil, err
-	}
-
-	var items []PreviewItem
-	idx := 0
-	for _, p := range cfg.Profiles {
-		if p.Type != "ssh" {
-			continue
-		}
-		host := p.Options.Host
-		port := p.Options.Port
-		username := p.Options.User
-		if port == 0 {
-			port = 22
-		}
-		if username == "" {
-			username = "root"
-		}
-		name := p.Name
-		if name == "" {
-			name = fmt.Sprintf("%s@%s:%d", username, host, port)
-		}
-
-		exists := false
-		if host != "" {
-			exists = existingMap[sshAssetKey(host, port, username)] != nil
-		}
-
-		items = append(items, PreviewItem{
-			Index:       idx,
-			Name:        name,
-			Host:        host,
-			Port:        port,
-			Username:    username,
-			AuthType:    tabbyAuthType(p.Options),
-			GroupID:     p.Group,
-			Exists:      exists,
-			HasPassword: hasVault, // vault 存在时所有 profile 可能有密码
-		})
-		idx++
-	}
-
-	return &PreviewResult{Groups: groups, Items: items, HasVault: hasVault}, nil
+	return previewImporter(ctx, tabbyImporter{}, []SourceFile{{Name: "config.yaml", Content: data}})
 }
 
-// ImportTabbySelected 导入用户选中的 Tabby 连接
+// ImportTabbySelected 导入用户选中的 Tabby 连接。
+// 保留旧签名作为新管道的薄包装，供 Stage 1 期间 settings.go 兼容编译。
 func ImportTabbySelected(ctx context.Context, data []byte, selectedIndexes []int, opts ImportOptions) (*ImportResult, error) {
-	var cfg tabbyConfig
-	if err := yaml.Unmarshal(data, &cfg); err != nil {
-		return nil, fmt.Errorf("解析 Tabby 配置失败: %w", err)
-	}
-
-	// 解密 vault 获取密码映射
-	var vaultSecrets map[string]vaultSecretInfo
-	if opts.Passphrase != "" && cfg.Vault != nil && cfg.Vault.Contents != "" {
-		vault, err := decryptTabbyVault(cfg.Vault, opts.Passphrase)
-		if err != nil {
-			return nil, fmt.Errorf("解密 Tabby vault 失败: %w", err)
-		}
-		vaultSecrets = buildVaultSecretMap(vault)
-	}
-
-	// 筛选 SSH profiles
-	var sshProfiles []tabbyProfile
-	for _, p := range cfg.Profiles {
-		if p.Type == "ssh" {
-			sshProfiles = append(sshProfiles, p)
-		}
-	}
-
-	// 构建选中索引集合
-	selectedSet := make(map[int]bool, len(selectedIndexes))
-	for _, i := range selectedIndexes {
-		selectedSet[i] = true
-	}
-
-	// 筛选选中的 profiles
-	var toImport []tabbyProfile
-	for i, p := range sshProfiles {
-		if selectedSet[i] {
-			toImport = append(toImport, p)
-		}
-	}
-
-	result := &ImportResult{Total: len(toImport)}
-	if len(toImport) == 0 {
-		return result, nil
-	}
-
-	// 构建 Tabby groupID → name 映射
-	tabbyGroupMap := make(map[string]string, len(cfg.Groups))
-	for _, g := range cfg.Groups {
-		tabbyGroupMap[g.ID] = g.Name
-	}
-
-	// 加载已有资产用于重复检测和覆盖
-	existingAssets, err := listSSHAssets(ctx)
-	if err != nil {
-		return nil, err
-	}
-	existingMap := buildSSHAssetMap(existingAssets)
-
-	existingGroups, err := group_repo.Group().List(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("查询已有分组失败: %w", err)
-	}
-	groupCache := buildGroupCache(existingGroups)
-
-	tabbyNameToID := make(map[string]int64, len(toImport))
-	type jumpHostPending struct {
-		assetID      int64
-		jumpHostName string
-	}
-	var pendingJumpHosts []jumpHostPending
-
-	for _, profile := range toImport {
-		name := profile.Name
-		host := profile.Options.Host
-		port := profile.Options.Port
-		username := profile.Options.User
-
-		if port == 0 {
-			port = 22
-		}
-		if username == "" {
-			username = "root"
-		}
-		if name == "" {
-			name = fmt.Sprintf("%s@%s:%d", username, host, port)
-		}
-		if host == "" {
-			result.addFailed(name, "host 为空")
-			continue
-		}
-
-		dupKey := sshAssetKey(host, port, username)
-		existingAsset := existingMap[dupKey]
-
-		if existingAsset != nil && !opts.Overwrite {
-			result.addSkipped(name)
-			continue
-		}
-
-		groupID := int64(0)
-		if profile.Group != "" {
-			groupName := tabbyGroupMap[profile.Group]
-			if groupName != "" {
-				var err error
-				groupID, err = ensureGroupByName(ctx, groupName, groupCache)
-				if err != nil {
-					result.addFailed(name, fmt.Sprintf("创建分组失败: %v", err))
-					continue
-				}
-			}
-		}
-
-		privateKeys := tabbyPrivateKeys(profile.Options)
-		authType := tabbyAuthType(profile.Options)
-
-		var proxyCfg *asset_entity.ProxyConfig
-		if profile.Options.SocksProxyHost != "" {
-			proxyPort := profile.Options.SocksProxyPort
-			if proxyPort == 0 {
-				proxyPort = 1080
-			}
-			proxyCfg = &asset_entity.ProxyConfig{Type: "socks5", Host: profile.Options.SocksProxyHost, Port: proxyPort}
-		}
-
-		sshCfg := &asset_entity.SSHConfig{
-			Host: host, Port: port, Username: username, AuthType: authType,
-			PrivateKeys: privateKeys, Proxy: proxyCfg,
-		}
-		// 从 vault 中提取密码/passphrase 并加密存储
-		if secret, ok := vaultSecrets[profile.ID]; ok && secret.Value != "" {
-			encrypted, err := encryptPassword(secret.Value)
-			if err == nil {
-				if secret.Type == "ssh:key-passphrase" && authType == "key" {
-					sshCfg.PrivateKeyPassphrase = encrypted
-				} else {
-					sshCfg.Password = encrypted
-				}
-			}
-		}
-
-		if existingAsset != nil && opts.Overwrite {
-			// 覆盖模式：用旧配置补齐新数据缺失的敏感字段（密码/凭证/密钥/passphrase）
-			if oldCfg, err := existingAsset.GetSSHConfig(); err == nil {
-				preserveSSHSecretsOnOverwrite(oldCfg, sshCfg)
-			}
-			existingAsset.Name = name
-			if groupID != 0 {
-				existingAsset.GroupID = groupID
-			}
-			if err := existingAsset.SetSSHConfig(sshCfg); err != nil {
-				result.addFailed(name, fmt.Sprintf("序列化配置失败: %v", err))
-				continue
-			}
-			if err := asset_svc.Asset().Update(ctx, existingAsset); err != nil {
-				result.addFailed(name, fmt.Sprintf("更新资产失败: %v", err))
-				continue
-			}
-			tabbyNameToID[profile.Name] = existingAsset.ID
-			result.Success++
-		} else {
-			// 新建资产
-			asset := &asset_entity.Asset{
-				Name: name, Type: asset_entity.AssetTypeSSH, GroupID: groupID,
-				Icon: "server",
-			}
-			if err := asset.SetSSHConfig(sshCfg); err != nil {
-				result.addFailed(name, fmt.Sprintf("序列化配置失败: %v", err))
-				continue
-			}
-
-			if err := asset_svc.Asset().Create(ctx, asset); err != nil {
-				result.addFailed(name, fmt.Sprintf("创建资产失败: %v", err))
-				continue
-			}
-
-			existingMap[dupKey] = asset
-			tabbyNameToID[profile.Name] = asset.ID
-			result.Success++
-		}
-
-		if profile.Options.JumpHost != "" {
-			pendingJumpHosts = append(pendingJumpHosts, jumpHostPending{assetID: tabbyNameToID[profile.Name], jumpHostName: profile.Options.JumpHost})
-		}
-	}
-
-	// 回填 JumpHostID
-	for _, p := range pendingJumpHosts {
-		jumpAssetID, ok := tabbyNameToID[p.jumpHostName]
-		if !ok {
-			jumpAssetID = findAssetIDByName(existingAssets, p.jumpHostName)
-		}
-		if jumpAssetID == 0 {
-			continue
-		}
-		asset, err := asset_svc.Asset().Get(ctx, p.assetID)
-		if err != nil {
-			continue
-		}
-		sshCfg, err := asset.GetSSHConfig()
-		if err != nil {
-			continue
-		}
-		sshCfg.JumpHostID = jumpAssetID
-		if err := asset.SetSSHConfig(sshCfg); err != nil {
-			continue
-		}
-		if err := asset_svc.Asset().Update(ctx, asset); err != nil {
-			logger.Default().Warn("update asset jump host after tabby import", zap.Int64("assetID", asset.ID), zap.Error(err))
-		}
-	}
-
-	return result, nil
-}
-
-// encryptPassword 使用 credential_svc 加密密码
-func encryptPassword(password string) (string, error) {
-	return credential_svc.Default().Encrypt(password)
+	return executeImporter(ctx, tabbyImporter{}, []SourceFile{{Name: "config.yaml", Content: data}}, selectedIndexes, opts)
 }
 
 func mapAuthType(tabbyAuth string) string {
@@ -466,59 +338,4 @@ func normalizeTabbyPrivateKey(path string) string {
 
 func isASCIIAlpha(c byte) bool {
 	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
-}
-
-func groupCacheKey(parentID int64, name string) string {
-	return fmt.Sprintf("%d/%s", parentID, name)
-}
-
-func buildGroupCache(groups []*group_entity.Group) map[string]int64 {
-	cache := make(map[string]int64, len(groups))
-	for _, g := range groups {
-		cache[groupCacheKey(g.ParentID, g.Name)] = g.ID
-	}
-	return cache
-}
-
-func ensureGroupByName(ctx context.Context, name string, cache map[string]int64) (int64, error) {
-	return ensureGroupByParent(ctx, 0, name, cache)
-}
-
-func ensureGroupPath(ctx context.Context, path string, cache map[string]int64) (int64, error) {
-	parentID := int64(0)
-	for _, part := range strings.Split(path, ">") {
-		name := strings.TrimSpace(part)
-		if name == "" {
-			continue
-		}
-		id, err := ensureGroupByParent(ctx, parentID, name, cache)
-		if err != nil {
-			return 0, err
-		}
-		parentID = id
-	}
-	return parentID, nil
-}
-
-func ensureGroupByParent(ctx context.Context, parentID int64, name string, cache map[string]int64) (int64, error) {
-	key := groupCacheKey(parentID, name)
-	if id, ok := cache[key]; ok {
-		return id, nil
-	}
-	now := time.Now().Unix()
-	group := &group_entity.Group{Name: name, ParentID: parentID, Icon: "folder", Createtime: now, Updatetime: now}
-	if err := group_repo.Group().Create(ctx, group); err != nil {
-		return 0, err
-	}
-	cache[key] = group.ID
-	return group.ID, nil
-}
-
-func findAssetIDByName(assets []*asset_entity.Asset, name string) int64 {
-	for _, a := range assets {
-		if a.Name == name {
-			return a.ID
-		}
-	}
-	return 0
 }

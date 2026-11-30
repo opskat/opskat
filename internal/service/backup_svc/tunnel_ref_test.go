@@ -157,7 +157,7 @@ func TestImportRemapsTunnelRefsAcrossAllAssetTypes(t *testing.T) {
 			Status:      asset_entity.StatusActive,
 			SSHTunnelID: hop1.ID,
 			Config: fmt.Sprintf(
-				`{"kubeconfig":"enc","proxy_chain":{"layers":[{"id":"ssh-layer","name":"SSH Layer","enabled":true,"type":"ssh","order":1,"ssh_asset_id":%d}]}}`,
+				`{"kubeconfig":"src:enc","proxy_chain":{"layers":[{"id":"ssh-layer","name":"SSH Layer","enabled":true,"type":"ssh","order":1,"ssh_asset_id":%d}]}}`,
 				hop1.ID,
 			),
 			Createtime: 1,
@@ -167,7 +167,7 @@ func TestImportRemapsTunnelRefsAcrossAllAssetTypes(t *testing.T) {
 			Type:        asset_entity.AssetTypeK8s,
 			Status:      asset_entity.StatusActive,
 			SSHTunnelID: hop2.ID,
-			Config:      `{"kubeconfig":"enc"}`,
+			Config:      `{"kubeconfig":"src:enc"}`,
 			Createtime:  1,
 		},
 		{
@@ -247,7 +247,7 @@ func TestImportRemapsTunnelRefsAcrossAllAssetTypes(t *testing.T) {
 		require.NoError(t, asset_repo.Asset().Create(srcCtx, a))
 	}
 
-	data, err := Export(srcCtx, &ExportOptions{}, nil)
+	data, err := Export(srcCtx, &ExportOptions{IncludeCredentials: true}, taggedCredentialCrypto{tag: "src:"})
 	require.NoError(t, err)
 	// 反转备份中的资产顺序（子资产排在跳板机之前），确认回填不依赖资产在备份中的先后顺序。
 	for i, j := 0, len(data.Assets)-1; i < j; i, j = i+1, j-1 {
@@ -256,7 +256,7 @@ func TestImportRemapsTunnelRefsAcrossAllAssetTypes(t *testing.T) {
 
 	dstCtx := setupBackupTest(t)
 	seedDummyAssets(t, dstCtx, 20)
-	_, err = Import(dstCtx, data, &ImportOptions{ImportAssets: true, Mode: "replace"}, nil)
+	_, err = Import(dstCtx, data, &ImportOptions{ImportAssets: true, ImportCredentials: true, Mode: "replace"}, taggedCredentialCrypto{tag: "dst:"})
 	require.NoError(t, err)
 
 	newHop1 := findAssetByName(t, dstCtx, "hop-1")

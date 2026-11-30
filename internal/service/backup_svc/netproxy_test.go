@@ -1,6 +1,7 @@
 package backup_svc
 
 import (
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -37,6 +38,9 @@ func proxyScenario(t *testing.T, host string, mode netproxy.Mode, h http.Handler
 func TestGitHubBackupFollowsNetworkProxy(t *testing.T) {
 	const host = "github.backup.test"
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Drain request body before replying & closing so RecordingProxy's req.Write
+		// does not race with a server-side Connection: close TCP RST on Windows.
+		_, _ = io.Copy(io.Discard, r.Body)
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case r.URL.Path == "/login/device/code":
@@ -86,6 +90,7 @@ func TestGitHubBackupFollowsNetworkProxy(t *testing.T) {
 func TestWebDAVBackupFollowsNetworkProxy(t *testing.T) {
 	const host = "dav.backup.test"
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
 		w.WriteHeader(http.StatusCreated)
 	})
 	cfg := WebDAVConfig{URL: "http://" + host + "/dav/opskat/"}

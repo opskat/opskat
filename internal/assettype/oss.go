@@ -151,3 +151,40 @@ func (h *ossHandler) ApplyUpdateArgs(_ context.Context, a *asset_entity.Asset, a
 	}
 	return nil
 }
+
+func (h *ossHandler) VisitBackupCredentialRefs(a *asset_entity.Asset, fn BackupCredentialRefVisitor) error {
+	if a == nil || a.Config == "" {
+		return nil
+	}
+	cfg, err := a.GetOSSConfig()
+	if err != nil {
+		return nil //nolint:nilerr // malformed config preserves lenient backup traversal
+	}
+	changed := false
+	visitCredentialRef(&cfg.CredentialID, fn, &changed)
+	if !changed {
+		return nil
+	}
+	return a.SetOSSConfig(cfg)
+}
+
+func (h *ossHandler) VisitBackupSecrets(_ context.Context, a *asset_entity.Asset, _ BackupCodecOptions, fn BackupSecretVisitor) error {
+	if a == nil || a.Config == "" {
+		return nil
+	}
+	cfg, err := a.GetOSSConfig()
+	if err != nil {
+		return nil //nolint:nilerr // malformed config preserves lenient backup traversal
+	}
+	changed := false
+	if err := visitSecretField("secret_access_key", &cfg.SecretAccessKey, fn, &changed); err != nil {
+		return err
+	}
+	if err := visitProxyChainSecrets(cfg.ProxyChain, fn, &changed); err != nil {
+		return err
+	}
+	if !changed {
+		return nil
+	}
+	return a.SetOSSConfig(cfg)
+}

@@ -47,11 +47,26 @@ func TestLocalTarget(t *testing.T) {
 			So(err, ShouldBeNil)
 			So(dirNames(t, dir), ShouldResemble, []string{
 				"notes.txt",
-				"opskat-backup-auto-20261117T062803Z.encrypted.json",
+				"opskat-backup-auto-20261117T062803.000Z.encrypted.json",
 				"opskat-backup.encrypted.json",
 			})
 			got, _ := os.ReadFile(filepath.Join(dir, backup_svc.AutoBackupName(at))) //nolint:gosec // test temp dir
 			So(string(got), ShouldEqual, "enc")
+		})
+
+		Convey("同秒内不同毫秒写入不互相覆盖", func() {
+			at1 := at.Add(100 * time.Millisecond)
+			at2 := at.Add(600 * time.Millisecond)
+			_, err := target.Write(context.Background(), WriteRequest{Content: []byte("v1"), At: at1, Keep: 10, Settings: settings})
+			So(err, ShouldBeNil)
+			_, err = target.Write(context.Background(), WriteRequest{Content: []byte("v2"), At: at2, Keep: 10, Settings: settings})
+			So(err, ShouldBeNil)
+			So(dirNames(t, dir), ShouldResemble, []string{
+				"notes.txt",
+				"opskat-backup-auto-20261117T062803.100Z.encrypted.json",
+				"opskat-backup-auto-20261117T062803.600Z.encrypted.json",
+				"opskat-backup.encrypted.json",
+			})
 		})
 
 		Convey("只保留最新 N 份自动备份，其他文件不动", func() {
@@ -61,8 +76,8 @@ func TestLocalTarget(t *testing.T) {
 			}
 			So(dirNames(t, dir), ShouldResemble, []string{
 				"notes.txt",
-				"opskat-backup-auto-20261117T082803Z.encrypted.json",
-				"opskat-backup-auto-20261117T092803Z.encrypted.json",
+				"opskat-backup-auto-20261117T082803.000Z.encrypted.json",
+				"opskat-backup-auto-20261117T092803.000Z.encrypted.json",
 				"opskat-backup.encrypted.json",
 			})
 		})
@@ -83,10 +98,16 @@ func TestLocalTarget(t *testing.T) {
 func TestGistTarget(t *testing.T) {
 	Convey("Gist 位置", t, func() {
 		var calls []string
+		var gotCtx context.Context
+		var failErr error
 		target := gistTarget{
 			token: func() (string, error) { return "tok", nil },
-			upsert: func(token, id string, content []byte) (*backup_svc.GistInfo, error) {
+			upsert: func(ctx context.Context, token, id string, content []byte) (*backup_svc.GistInfo, error) {
+				gotCtx = ctx
 				calls = append(calls, id)
+				if failErr != nil {
+					return nil, failErr
+				}
 				if id == "gone" {
 					return nil, fmt.Errorf("wrap: %w", backup_svc.ErrGistNotFound)
 				}
@@ -97,11 +118,13 @@ func TestGistTarget(t *testing.T) {
 			},
 		}
 
-		Convey("第一次创建并返回 ID，之后更新同一个", func() {
-			ref, err := target.Write(context.Background(), WriteRequest{Content: []byte("x")})
+		Convey("第一次创建并返回 ID，之后更新同一个并透传 ctx", func() {
+			ctx := context.WithValue(context.Background(), struct{}{}, "gist")
+			ref, err := target.Write(ctx, WriteRequest{Content: []byte("x")})
 			So(err, ShouldBeNil)
+			So(gotCtx, ShouldEqual, ctx)
 			So(ref, ShouldEqual, "new-id")
-			ref, err = target.Write(context.Background(), WriteRequest{Content: []byte("x"), Ref: ref})
+			ref, err = target.Write(ctx, WriteRequest{Content: []byte("x"), Ref: ref})
 			So(err, ShouldBeNil)
 			So(ref, ShouldEqual, "new-id")
 			So(calls, ShouldResemble, []string{"", "new-id"})
@@ -112,6 +135,22 @@ func TestGistTarget(t *testing.T) {
 			So(err, ShouldBeNil)
 			So(ref, ShouldEqual, "new-id")
 			So(calls, ShouldResemble, []string{"gone", ""})
+		})
+
+		Convey("401 Token 失效标记映射为 ErrCodeGitHubSignedOut", func() {
+			failErr = fmt.Errorf("%w GitHub API 错误 401", backup_svc.ErrGitHubTokenInvalid)
+			ref, err := target.Write(context.Background(), WriteRequest{Content: []byte("x"), Ref: "existing-id"})
+			So(ref, ShouldEqual, "existing-id")
+			var e *Error
+			So(errors.As(err, &e), ShouldBeTrue)
+			So(e.Code, ShouldEqual, ErrCodeGitHubSignedOut)
+		})
+
+		Convey("未加载配置时 gistTarget 与 webdavTarget 的 Destination 均安全返回空串不 Panic", func() {
+			So(func() {
+				_ = (gistTarget{}).Destination(Settings{})
+				_ = (webdavTarget{}).Destination(Settings{})
+			}, ShouldNotPanic)
 		})
 	})
 }

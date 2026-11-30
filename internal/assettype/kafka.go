@@ -182,3 +182,59 @@ func kafkaTLSCertStore(cfg *asset_entity.KafkaConfig) tlsCertStore {
 		caPEM: &cfg.TLSCAPEM, certPEM: &cfg.TLSCertPEM, keyPEM: &cfg.TLSKeyPEM,
 	}
 }
+
+func (h *kafkaHandler) VisitBackupCredentialRefs(a *asset_entity.Asset, fn BackupCredentialRefVisitor) error {
+	if a == nil || a.Config == "" {
+		return nil
+	}
+	cfg, err := a.GetKafkaConfig()
+	if err != nil {
+		return nil //nolint:nilerr // malformed config preserves lenient backup traversal
+	}
+	changed := false
+	visitCredentialRef(&cfg.CredentialID, fn, &changed)
+	visitCredentialRef(&cfg.SchemaRegistry.CredentialID, fn, &changed)
+	for i := range cfg.Connect.Clusters {
+		visitCredentialRef(&cfg.Connect.Clusters[i].CredentialID, fn, &changed)
+	}
+	if !changed {
+		return nil
+	}
+	return a.SetKafkaConfig(cfg)
+}
+
+func (h *kafkaHandler) VisitBackupSecrets(_ context.Context, a *asset_entity.Asset, _ BackupCodecOptions, fn BackupSecretVisitor) error {
+	if a == nil || a.Config == "" {
+		return nil
+	}
+	cfg, err := a.GetKafkaConfig()
+	if err != nil {
+		return nil //nolint:nilerr // malformed config preserves lenient backup traversal
+	}
+	changed := false
+	if err := visitSecretField("password", &cfg.Password, fn, &changed); err != nil {
+		return err
+	}
+	if err := visitSecretField("tls_key_pem", &cfg.TLSKeyPEM, fn, &changed); err != nil {
+		return err
+	}
+	if err := visitSecretField("schema_registry.password", &cfg.SchemaRegistry.Password, fn, &changed); err != nil {
+		return err
+	}
+	for i := range cfg.Connect.Clusters {
+		field := fmt.Sprintf("connect.clusters[%d].password", i)
+		if err := visitSecretField(field, &cfg.Connect.Clusters[i].Password, fn, &changed); err != nil {
+			return err
+		}
+	}
+	if err := visitProxySecrets(cfg.Proxy, fn, &changed); err != nil {
+		return err
+	}
+	if err := visitProxyChainSecrets(cfg.ProxyChain, fn, &changed); err != nil {
+		return err
+	}
+	if !changed {
+		return nil
+	}
+	return a.SetKafkaConfig(cfg)
+}

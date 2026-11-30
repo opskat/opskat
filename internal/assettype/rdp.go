@@ -145,3 +145,43 @@ func (h *rdpHandler) ApplyUpdateArgs(_ context.Context, a *asset_entity.Asset, a
 	}
 	return a.SetRDPConfig(cfg)
 }
+
+func (h *rdpHandler) VisitBackupCredentialRefs(a *asset_entity.Asset, fn BackupCredentialRefVisitor) error {
+	if a == nil || a.Config == "" {
+		return nil
+	}
+	cfg, err := a.GetRDPConfig()
+	if err != nil {
+		return nil //nolint:nilerr // malformed config preserves lenient backup traversal
+	}
+	changed := false
+	visitCredentialRef(&cfg.CredentialID, fn, &changed)
+	if !changed {
+		return nil
+	}
+	return a.SetRDPConfig(cfg)
+}
+
+func (h *rdpHandler) VisitBackupSecrets(_ context.Context, a *asset_entity.Asset, _ BackupCodecOptions, fn BackupSecretVisitor) error {
+	if a == nil || a.Config == "" {
+		return nil
+	}
+	cfg, err := a.GetRDPConfig()
+	if err != nil {
+		return nil //nolint:nilerr // malformed config preserves lenient backup traversal
+	}
+	changed := false
+	if err := visitSecretField("password", &cfg.Password, fn, &changed); err != nil {
+		return err
+	}
+	if err := visitProxySecrets(cfg.Proxy, fn, &changed); err != nil {
+		return err
+	}
+	if err := visitProxyChainSecrets(cfg.ProxyChain, fn, &changed); err != nil {
+		return err
+	}
+	if !changed {
+		return nil
+	}
+	return a.SetRDPConfig(cfg)
+}

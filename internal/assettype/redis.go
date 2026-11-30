@@ -251,3 +251,49 @@ func applyRedisUpdateFields(cfg *asset_entity.RedisConfig, args map[string]any) 
 		cfg.NodeAddressMap = v
 	}
 }
+
+func (h *redisHandler) VisitBackupCredentialRefs(a *asset_entity.Asset, fn BackupCredentialRefVisitor) error {
+	if a == nil || a.Config == "" {
+		return nil
+	}
+	cfg, err := a.GetRedisConfig()
+	if err != nil {
+		return nil //nolint:nilerr // malformed config preserves lenient backup traversal
+	}
+	changed := false
+	visitCredentialRef(&cfg.CredentialID, fn, &changed)
+	if !changed {
+		return nil
+	}
+	return a.SetRedisConfig(cfg)
+}
+
+func (h *redisHandler) VisitBackupSecrets(_ context.Context, a *asset_entity.Asset, _ BackupCodecOptions, fn BackupSecretVisitor) error {
+	if a == nil || a.Config == "" {
+		return nil
+	}
+	cfg, err := a.GetRedisConfig()
+	if err != nil {
+		return nil //nolint:nilerr // malformed config preserves lenient backup traversal
+	}
+	changed := false
+	if err := visitSecretField("password", &cfg.Password, fn, &changed); err != nil {
+		return err
+	}
+	if err := visitSecretField("sentinel_password", &cfg.SentinelPassword, fn, &changed); err != nil {
+		return err
+	}
+	if err := visitSecretField("tls_key_pem", &cfg.TLSKeyPEM, fn, &changed); err != nil {
+		return err
+	}
+	if err := visitProxySecrets(cfg.Proxy, fn, &changed); err != nil {
+		return err
+	}
+	if err := visitProxyChainSecrets(cfg.ProxyChain, fn, &changed); err != nil {
+		return err
+	}
+	if !changed {
+		return nil
+	}
+	return a.SetRedisConfig(cfg)
+}

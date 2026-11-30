@@ -32,6 +32,27 @@ func TestWindTermWindowsKeyPath(t *testing.T) {
 			So(entry.AuthType, ShouldEqual, asset_entity.AuthTypeKey)
 			So(len(entry.PrivateKeys), ShouldEqual, 1)
 		})
+
+		Convey("解析 macOS / Linux / 通用密钥路径及 target 中的用户名", func() {
+			data := []byte(`[
+  {"session.label":"mac-box","session.protocol":"SSH","session.target":"deploy@10.0.0.2","ssh.identityFilePath.macos":"~/.ssh/id_mac"},
+  {"session.label":"linux-box","session.protocol":"SSH","session.target":"10.0.0.3","ssh.identityFilePath.linux":"~/.ssh/id_linux"}
+]`)
+			sessions, err := parseWindTermSessions(data)
+			So(err, ShouldBeNil)
+			So(sessions, ShouldHaveLength, 2)
+
+			mac := normalizeWindTermSession(sessions[0])
+			So(mac.Host, ShouldEqual, "10.0.0.2")
+			So(mac.Username, ShouldEqual, "deploy")
+			So(mac.AuthType, ShouldEqual, asset_entity.AuthTypeKey)
+			So(mac.PrivateKeys, ShouldHaveLength, 1)
+
+			lin := normalizeWindTermSession(sessions[1])
+			So(lin.Host, ShouldEqual, "10.0.0.3")
+			So(lin.AuthType, ShouldEqual, asset_entity.AuthTypeKey)
+			So(lin.PrivateKeys, ShouldHaveLength, 1)
+		})
 	})
 }
 
@@ -132,7 +153,7 @@ func TestPreviewWindTermConfig(t *testing.T) {
 }
 
 func TestImportWindTermSelected(t *testing.T) {
-	ctx := context.Background()
+	ctx := testTxCtx()
 
 	Convey("WindTerm 导入", t, func() {
 		Convey("创建嵌套分组并导入 key 资产", func() {

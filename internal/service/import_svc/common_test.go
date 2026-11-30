@@ -1,11 +1,19 @@
 package import_svc
 
 import (
+	"context"
 	"testing"
 
 	"github.com/opskat/opskat/internal/model/entity/asset_entity"
+	"github.com/opskat/opskat/internal/pkg/dbutil"
 	. "github.com/smartystreets/goconvey/convey"
 )
+
+func testTxCtx() context.Context {
+	return dbutil.WithTransactionRunner(context.Background(), func(ctx context.Context, fn func(context.Context) error) error {
+		return fn(ctx)
+	})
+}
 
 func TestPreserveSSHSecretsOnOverwrite(t *testing.T) {
 	Convey("覆盖导入时补齐缺失的敏感字段", t, func() {
@@ -55,6 +63,45 @@ func TestPreserveSSHSecretsOnOverwrite(t *testing.T) {
 			preserveSSHSecretsOnOverwrite(oldCfg, newCfg)
 
 			So(newCfg.PrivateKeyPassphrase, ShouldEqual, "old-pp")
+		})
+
+		Convey("覆盖导入非破坏性保留 OpsKat 高级配置字段", func() {
+			oldCfg := &asset_entity.SSHConfig{
+				Host: "10.0.0.1", Port: 22, Username: "ops",
+				AuthType:                 asset_entity.AuthTypeAgent,
+				AgentSourceID:            5,
+				AgentKeyFingerprint:      "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+				JumpHostID:               12,
+				Proxy:                    &asset_entity.ProxyConfig{Type: "socks5", Host: "127.0.0.1", Port: 1080},
+				ProxyChain:               &asset_entity.ProxyChainConfig{Layers: []asset_entity.ProxyChainLayer{{Type: asset_entity.ProxyChainLayerSSH, SSHAssetID: 88}}},
+				AgentForwarding:          true,
+				AgentForwardSourceID:     6,
+				KeepAliveIntervalSeconds: 30,
+				RestoreCwdOnReconnect:    true,
+				StartupCommand:           "tmux attach || tmux",
+				Shell:                    asset_entity.SSHShellPowerShell,
+			}
+			newCfg := &asset_entity.SSHConfig{
+				Host: "10.0.0.1", Port: 22, Username: "ops",
+				AuthType: asset_entity.AuthTypePassword,
+			}
+
+			preserveSSHSecretsOnOverwrite(oldCfg, newCfg)
+
+			So(newCfg.AuthType, ShouldEqual, asset_entity.AuthTypeAgent)
+			So(newCfg.AgentSourceID, ShouldEqual, 5)
+			So(newCfg.AgentKeyFingerprint, ShouldEqual, "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
+			So(newCfg.JumpHostID, ShouldEqual, 12)
+			So(newCfg.Proxy, ShouldNotBeNil)
+			So(newCfg.Proxy.Host, ShouldEqual, "127.0.0.1")
+			So(newCfg.ProxyChain, ShouldNotBeNil)
+			So(newCfg.ProxyChain.Layers, ShouldHaveLength, 1)
+			So(newCfg.AgentForwarding, ShouldBeTrue)
+			So(newCfg.AgentForwardSourceID, ShouldEqual, 6)
+			So(newCfg.KeepAliveIntervalSeconds, ShouldEqual, 30)
+			So(newCfg.RestoreCwdOnReconnect, ShouldBeTrue)
+			So(newCfg.StartupCommand, ShouldEqual, "tmux attach || tmux")
+			So(newCfg.Shell, ShouldEqual, asset_entity.SSHShellPowerShell)
 		})
 	})
 }

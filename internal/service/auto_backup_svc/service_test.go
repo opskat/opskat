@@ -22,6 +22,7 @@ type fakeTarget struct {
 	ref       string
 	dest      string
 	onWrite   func() // 在写入时调用，用来模拟写入进行中发生的操作
+	onWriteCx func(ctx context.Context) error
 }
 
 func (f *fakeTarget) ID() string                  { return f.id }
@@ -36,7 +37,12 @@ func (f *fakeTarget) last() WriteRequest {
 	return f.writes[len(f.writes)-1]
 }
 func (f *fakeTarget) setErr(err error) { f.mu.Lock(); defer f.mu.Unlock(); f.err = err }
-func (f *fakeTarget) Write(_ context.Context, req WriteRequest) (string, error) {
+func (f *fakeTarget) Write(ctx context.Context, req WriteRequest) (string, error) {
+	if f.onWriteCx != nil {
+		if err := f.onWriteCx(ctx); err != nil {
+			return req.Ref, err
+		}
+	}
 	if f.onWrite != nil {
 		f.onWrite()
 	}
@@ -423,9 +429,57 @@ func TestLoopRunsAfterFirstSnapshot(t *testing.T) {
 
 		svc.SetClientSnapshot(ClientSnapshot{Shortcuts: `{"k":1}`})
 		deadline := time.Now().Add(20 * time.Second)
-		for a.count() == 0 && time.Now().Before(deadline) {
+		for (a.count() == 0 || svc.Status().Running) && time.Now().Before(deadline) {
 			time.Sleep(50 * time.Millisecond)
 		}
 		So(a.count(), ShouldEqual, 1)
+		svc.Stop()
+	})
+}
+
+func TestRunCheck_ConcurrentTargetsAndEmptyPassword(t *testing.T) {
+	Convey("自动备份并发写入与空密码校验", t, func() {
+		Convey("多个启用目标并发执行，单目标阻塞不阻塞其他目标且透传 ctx", func() {
+			f := newFixture(t)
+			bStarted := make(chan struct{})
+			aDone := make(chan struct{})
+			ctxWithVal := context.WithValue(context.Background(), struct{}{}, "trace")
+			var gotCtxA, gotCtxB context.Context
+
+			f.a.onWriteCx = func(ctx context.Context) error {
+				gotCtxA = ctx
+				select {
+				case <-bStarted:
+					close(aDone)
+					return nil
+				case <-time.After(3 * time.Second):
+					return errors.New("target a blocked waiting for target b (targets not concurrent)")
+				}
+			}
+			f.b.onWriteCx = func(ctx context.Context) error {
+				gotCtxB = ctx
+				close(bStarted)
+				<-aDone
+				return nil
+			}
+
+			f.svc.RunCheck(ctxWithVal, false)
+			So(f.a.count(), ShouldEqual, 1)
+			So(f.b.count(), ShouldEqual, 1)
+			So(gotCtxA, ShouldEqual, ctxWithVal)
+			So(gotCtxB, ShouldEqual, ctxWithVal)
+			So(f.svc.Status().LastCheckResult, ShouldEqual, CheckWritten)
+		})
+
+		Convey("空密码时拒绝执行备份并记录加密失败码", func() {
+			f := newFixture(t)
+			f.settings.Password = ""
+			f.check()
+			So(f.a.count(), ShouldEqual, 0)
+			So(f.b.count(), ShouldEqual, 0)
+			st := f.svc.Status()
+			So(st.LastCheckResult, ShouldEqual, CheckFailed)
+			So(st.LastCheckErrorCode, ShouldEqual, ErrCodeEncryptFailed)
+		})
 	})
 }

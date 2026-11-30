@@ -2,6 +2,7 @@ package system
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -198,4 +199,148 @@ func hasHan(s string) bool {
 		}
 	}
 	return false
+}
+
+func TestNotifyAutoBackupAvailabilityReschedules(t *testing.T) {
+	initBootstrapForSystemTest(t)
+	if err := bootstrap.SaveConfig(&bootstrap.AppConfig{}); err != nil {
+		t.Fatalf("SaveConfig: %v", err)
+	}
+	now := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
+	s := New(t.Context(), SkillContent{})
+	emitted := 0
+	s.emit = func(event string, _ ...any) {
+		if event == autoBackupStatusEvent {
+			emitted++
+		}
+	}
+	s.autoBackup = auto_backup_svc.New(auto_backup_svc.Options{
+		Now: func() time.Time { return now },
+		LoadSettings: func() (auto_backup_svc.Settings, error) {
+			return auto_backup_svc.Settings{
+				Enabled:  true,
+				Password: "pw",
+				Interval: 30 * time.Minute,
+				Keep:     10,
+				Targets:  []string{"webdav"},
+			}, nil
+		},
+		Export: func(context.Context, auto_backup_svc.ClientSnapshot) (*backup_svc.BackupData, error) {
+			return &backup_svc.BackupData{Version: "1.0"}, nil
+		},
+		Targets:   auto_backup_svc.Targets(),
+		StatePath: filepath.Join(t.TempDir(), "state.json"),
+	})
+	s.autoBackup.SetClientSnapshot(auto_backup_svc.ClientSnapshot{})
+	// First check runs while WebDAV is unavailable -> next check is scheduled 30 minutes later.
+	s.autoBackup.RunCheck(context.Background(), false)
+	before := s.autoBackup.Status().NextCheckAt
+	if before != now.Add(30*time.Minute).Unix() {
+		t.Fatalf("before configuring remote: want NextCheckAt=%d, got %d", now.Add(30*time.Minute).Unix(), before)
+	}
+
+	// Configuring WebDAV must reschedule auto backup immediately (NextCheckAt == now).
+	if err := s.SaveWebDAVConfig(WebDAVSaveInput{
+		URL:      "https://dav.example.com/opskat/",
+		AuthType: string(backup_svc.WebDAVAuthNone),
+	}); err != nil {
+		t.Fatalf("SaveWebDAVConfig: %v", err)
+	}
+	after := s.autoBackup.Status().NextCheckAt
+	if after != now.Unix() {
+		t.Fatalf("after SaveWebDAVConfig: expected immediate reschedule NextCheckAt=%d, got %d", now.Unix(), after)
+	}
+	if emitted == 0 {
+		t.Fatalf("expected autobackup:status event to be emitted")
+	}
+
+	// Similarly, SaveGitHubToken must reschedule after a subsequent check.
+	s.autoBackup.RunCheck(context.Background(), false)
+	if err := s.SaveGitHubToken("gho_token", "octocat"); err != nil {
+		t.Fatalf("SaveGitHubToken: %v", err)
+	}
+	if got := s.autoBackup.Status().NextCheckAt; got != now.Unix() {
+		t.Fatalf("after SaveGitHubToken: expected immediate reschedule NextCheckAt=%d, got %d", now.Unix(), got)
+	}
+}
+
+func TestListLocalAutoBackups(t *testing.T) {
+	s := newAutoBackupTestSystem(t)
+
+	// 1. 未配置本地目录返回空切片而非错误
+	list, err := s.ListLocalAutoBackups()
+	if err != nil {
+		t.Fatalf("unconfigured dir: %v", err)
+	}
+	if list == nil || len(list) != 0 {
+		t.Fatalf("unconfigured dir: want empty non-nil slice, got %#v", list)
+	}
+
+	// 2. 目录不存在同样返回空切片而非错误
+	missingDir := filepath.Join(t.TempDir(), "does-not-exist")
+	if err := bootstrap.UpdateConfig(func(c *bootstrap.AppConfig) { c.AutoBackupLocalDir = missingDir }); err != nil {
+		t.Fatal(err)
+	}
+	list, err = s.ListLocalAutoBackups()
+	if err != nil {
+		t.Fatalf("missing dir: %v", err)
+	}
+	if list == nil || len(list) != 0 {
+		t.Fatalf("missing dir: want empty non-nil slice, got %#v", list)
+	}
+
+	// 3. 过滤非自动备份/临时文件/目录，并按修改时间倒序返回
+	dir := t.TempDir()
+	if err := bootstrap.UpdateConfig(func(c *bootstrap.AppConfig) { c.AutoBackupLocalDir = dir }); err != nil {
+		t.Fatal(err)
+	}
+
+	writeSnap := func(name, body string, mtime time.Time) {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+		if err := os.Chtimes(p, mtime, mtime); err != nil {
+			t.Fatalf("chtimes %s: %v", name, err)
+		}
+	}
+
+	t1 := time.Date(2026, 11, 29, 9, 0, 0, 0, time.UTC)
+	t2 := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
+	t3 := time.Date(2026, 11, 30, 11, 0, 0, 0, time.UTC)
+
+	legacyName := "opskat-backup-auto-20261129T090000Z.encrypted.json"
+	olderName := backup_svc.AutoBackupName(t2)
+	newestName := backup_svc.AutoBackupName(t3)
+
+	writeSnap(legacyName, "legacy-body", t1)
+	writeSnap(olderName, "older-body-123", t2)
+	writeSnap(newestName, "newest", t3)
+	// 不应入选的文件与目录
+	writeSnap("opskat-backup.encrypted.json", "manual", t3.Add(time.Minute))
+	writeSnap(backup_svc.AutoBackupTempName(newestName), "tmp", t3.Add(2*time.Minute))
+	writeSnap("readme.txt", "note", t3.Add(3*time.Minute))
+	if err := os.Mkdir(filepath.Join(dir, "opskat-backup-auto-20261201T000000.000Z.encrypted.json"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	list, err = s.ListLocalAutoBackups()
+	if err != nil {
+		t.Fatalf("ListLocalAutoBackups: %v", err)
+	}
+	if len(list) != 3 {
+		t.Fatalf("want 3 snapshots, got %d: %#v", len(list), list)
+	}
+	if list[0].Name != newestName || list[1].Name != olderName || list[2].Name != legacyName {
+		t.Fatalf("unexpected order: %q, %q, %q", list[0].Name, list[1].Name, list[2].Name)
+	}
+	if list[0].Path != filepath.Join(dir, newestName) || list[0].Size != int64(len("newest")) || list[0].UpdatedAt != t3.Format(time.RFC3339) {
+		t.Fatalf("unexpected newest snapshot metadata: %+v", list[0])
+	}
+	if list[1].Size != int64(len("older-body-123")) || list[1].UpdatedAt != t2.Format(time.RFC3339) {
+		t.Fatalf("unexpected middle snapshot metadata: %+v", list[1])
+	}
+	if list[2].UpdatedAt != t1.Format(time.RFC3339) {
+		t.Fatalf("unexpected legacy snapshot metadata: %+v", list[2])
+	}
 }

@@ -67,3 +67,13 @@ func (h *localHandler) ApplyUpdateArgs(_ context.Context, a *asset_entity.Asset,
 	}
 	return a.SetLocalConfig(cfg)
 }
+
+// VisitBackupCredentialRefs: local terminal assets hold no managed credentials.
+func (h *localHandler) VisitBackupCredentialRefs(_ *asset_entity.Asset, _ BackupCredentialRefVisitor) error {
+	return nil
+}
+
+// VisitBackupSecrets: local terminal assets hold no secret fields.
+func (h *localHandler) VisitBackupSecrets(_ context.Context, _ *asset_entity.Asset, _ BackupCodecOptions, _ BackupSecretVisitor) error {
+	return nil
+}

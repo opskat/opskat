@@ -2,6 +2,7 @@ package backup_svc
 
 import (
 	"bytes"
+	"context"
 	"encoding/xml"
 	"fmt"
 	"io"
@@ -19,6 +20,7 @@ import (
 const (
 	webDAVBackupFilename   = gistBackupFilename
 	webDAVDefaultDirectory = "opskat"
+	maxWebDAVMkcolDepth    = 16
 )
 
 // WebDAVAuthType 描述 WebDAV 服务器接受的鉴权方式。
@@ -31,7 +33,7 @@ const (
 )
 
 // webDAVHTTPClient 不跟随重定向：3xx 会把 PUT/PROPFIND/MKCOL/DELETE 改写成 GET，导致难以排查的失败；
-// 由 webDAVRequest 显式处理 3xx 并要求用户修正 URL。
+// 由 webDAVRequestContext 显式处理 3xx 并要求用户修正 URL。
 var webDAVHTTPClient = &http.Client{
 	Timeout:   30 * time.Second,
 	Transport: netproxy.Transport(),
@@ -96,11 +98,16 @@ type WebDAVBackupInfo struct {
 
 // CreateOrUpdateWebDAVBackup uploads the canonical encrypted backup file to WebDAV.
 func CreateOrUpdateWebDAVBackup(cfg WebDAVConfig, content []byte) (*WebDAVBackupInfo, error) {
+	return CreateOrUpdateWebDAVBackupContext(context.Background(), cfg, content)
+}
+
+// CreateOrUpdateWebDAVBackupContext uploads the canonical encrypted backup file to WebDAV with ctx.
+func CreateOrUpdateWebDAVBackupContext(ctx context.Context, cfg WebDAVConfig, content []byte) (*WebDAVBackupInfo, error) {
 	dirURL, err := webDAVDirectoryURL(cfg.URL)
 	if err != nil {
 		return nil, err
 	}
-	if err := ensureWebDAVDirectory(cfg, dirURL); err != nil {
+	if err := ensureWebDAVDirectoryContext(ctx, cfg, dirURL); err != nil {
 		return nil, err
 	}
 
@@ -108,7 +115,7 @@ func CreateOrUpdateWebDAVBackup(cfg WebDAVConfig, content []byte) (*WebDAVBackup
 	if err != nil {
 		return nil, err
 	}
-	status, body, err := webDAVRequest(cfg, http.MethodPut, fileURL, content, nil)
+	status, body, err := webDAVRequestContext(ctx, cfg, http.MethodPut, fileURL, content, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -124,14 +131,18 @@ func CreateOrUpdateWebDAVBackup(cfg WebDAVConfig, content []byte) (*WebDAVBackup
 }
 
 // UploadWebDAVAutoBackup 把一份自动备份写成 at 时刻命名的新文件：先 PUT 到临时文件，成功后
-// MOVE 成正式文件名；PUT 或 MOVE 失败时删掉临时文件（每次的临时文件名不同，留下就不会再被清理），
-// 目录里已有的版本不受影响。
+// MOVE 成正式文件名；PUT 或 MOVE 失败时删掉临时文件，目录里已有的版本不受影响。
 func UploadWebDAVAutoBackup(cfg WebDAVConfig, content []byte, at time.Time) (*WebDAVBackupInfo, error) {
+	return UploadWebDAVAutoBackupContext(context.Background(), cfg, content, at)
+}
+
+// UploadWebDAVAutoBackupContext uploads a timestamped auto-backup with ctx.
+func UploadWebDAVAutoBackupContext(ctx context.Context, cfg WebDAVConfig, content []byte, at time.Time) (*WebDAVBackupInfo, error) {
 	dirURL, err := webDAVDirectoryURL(cfg.URL)
 	if err != nil {
 		return nil, err
 	}
-	if err := ensureWebDAVDirectory(cfg, dirURL); err != nil {
+	if err := ensureWebDAVDirectoryContext(ctx, cfg, dirURL); err != nil {
 		return nil, err
 	}
 	name := AutoBackupName(at)
@@ -145,7 +156,7 @@ func UploadWebDAVAutoBackup(cfg WebDAVConfig, content []byte, at time.Time) (*We
 	}
 
 	removeTemp := func(err error) error {
-		delStatus, _, delErr := webDAVRequest(cfg, http.MethodDelete, tempURL, nil, nil)
+		delStatus, _, delErr := webDAVRequestContext(ctx, cfg, http.MethodDelete, tempURL, nil, nil)
 		if delErr != nil {
 			return fmt.Errorf("%w (cleanup temp file: %v)", err, delErr)
 		}
@@ -155,7 +166,7 @@ func UploadWebDAVAutoBackup(cfg WebDAVConfig, content []byte, at time.Time) (*We
 		return err
 	}
 
-	status, body, err := webDAVRequest(cfg, http.MethodPut, tempURL, content, nil)
+	status, body, err := webDAVRequestContext(ctx, cfg, http.MethodPut, tempURL, content, nil)
 	if err == nil && status != http.StatusOK && status != http.StatusCreated && status != http.StatusNoContent {
 		err = fmt.Errorf("WebDAV upload failed: HTTP %d: %s", status, string(body))
 	}
@@ -163,7 +174,7 @@ func UploadWebDAVAutoBackup(cfg WebDAVConfig, content []byte, at time.Time) (*We
 		return nil, removeTemp(err)
 	}
 
-	status, body, err = webDAVRequest(cfg, "MOVE", tempURL, nil, map[string]string{
+	status, body, err = webDAVRequestContext(ctx, cfg, "MOVE", tempURL, nil, map[string]string{
 		"Destination": fileURL,
 		"Overwrite":   "T",
 	})
@@ -179,13 +190,18 @@ func UploadWebDAVAutoBackup(cfg WebDAVConfig, content []byte, at time.Time) (*We
 		UpdatedAt: time.Now().Format(time.RFC3339),
 		Size:      int64(len(content)),
 		Auto:      true,
-		CreatedAt: at.UTC().Format(time.RFC3339),
+		CreatedAt: at.UTC().Format(time.RFC3339Nano),
 	}, nil
 }
 
 // PruneWebDAVAutoBackups 只在自动备份命名范围内保留最新 keep 份，删除更早的。
 func PruneWebDAVAutoBackups(cfg WebDAVConfig, keep int) error {
-	list, err := ListWebDAVBackups(cfg)
+	return PruneWebDAVAutoBackupsContext(context.Background(), cfg, keep)
+}
+
+// PruneWebDAVAutoBackupsContext prunes older auto-backups on WebDAV with ctx.
+func PruneWebDAVAutoBackupsContext(ctx context.Context, cfg WebDAVConfig, keep int) error {
+	list, err := ListWebDAVBackupsContext(ctx, cfg)
 	if err != nil {
 		return err
 	}
@@ -198,7 +214,7 @@ func PruneWebDAVAutoBackups(cfg WebDAVConfig, keep int) error {
 		if err != nil {
 			return err
 		}
-		status, body, err := webDAVRequest(cfg, http.MethodDelete, fileURL, nil, nil)
+		status, body, err := webDAVRequestContext(ctx, cfg, http.MethodDelete, fileURL, nil, nil)
 		if err != nil {
 			return err
 		}
@@ -211,12 +227,17 @@ func PruneWebDAVAutoBackups(cfg WebDAVConfig, keep int) error {
 
 // ListWebDAVBackups lists OpsKat backup files from the configured WebDAV directory.
 func ListWebDAVBackups(cfg WebDAVConfig) ([]*WebDAVBackupInfo, error) {
+	return ListWebDAVBackupsContext(context.Background(), cfg)
+}
+
+// ListWebDAVBackupsContext lists OpsKat backup files from WebDAV with ctx.
+func ListWebDAVBackupsContext(ctx context.Context, cfg WebDAVConfig) ([]*WebDAVBackupInfo, error) {
 	dirURL, err := webDAVDirectoryURL(cfg.URL)
 	if err != nil {
 		return nil, err
 	}
 	body := []byte(`<?xml version="1.0" encoding="utf-8"?><propfind xmlns="DAV:"><prop><getlastmodified/><getcontentlength/><resourcetype/></prop></propfind>`)
-	status, respBody, err := webDAVRequest(cfg, "PROPFIND", dirURL, body, map[string]string{
+	status, respBody, err := webDAVRequestContext(ctx, cfg, "PROPFIND", dirURL, body, map[string]string{
 		"Depth":        "1",
 		"Content-Type": "application/xml; charset=utf-8",
 	})
@@ -234,11 +255,16 @@ func ListWebDAVBackups(cfg WebDAVConfig) ([]*WebDAVBackupInfo, error) {
 
 // GetWebDAVBackupContent downloads a selected OpsKat backup file from WebDAV.
 func GetWebDAVBackupContent(cfg WebDAVConfig, name string) ([]byte, error) {
+	return GetWebDAVBackupContentContext(context.Background(), cfg, name)
+}
+
+// GetWebDAVBackupContentContext downloads a selected OpsKat backup file from WebDAV with ctx.
+func GetWebDAVBackupContentContext(ctx context.Context, cfg WebDAVConfig, name string) ([]byte, error) {
 	fileURL, err := webDAVFileURL(cfg.URL, name)
 	if err != nil {
 		return nil, err
 	}
-	status, body, err := webDAVRequest(cfg, http.MethodGet, fileURL, nil, nil)
+	status, body, err := webDAVRequestContext(ctx, cfg, http.MethodGet, fileURL, nil, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -248,25 +274,35 @@ func GetWebDAVBackupContent(cfg WebDAVConfig, name string) ([]byte, error) {
 	return body, nil
 }
 
-// TestWebDAVConnection verifies that the configured WebDAV directory is reachable AND writable.
-// 仅靠 PROPFIND/列表无法验证写权限：只读只读账号或路径配置错误时也可能返回 200/207 或 404，
-// 因此这里走一遍 MKCOL → PUT(probe) → DELETE(probe) 探测，让 UI 的“测试连接”能给出真实结果。
+// TestWebDAVConnection verifies that the configured WebDAV directory is reachable, writable,
+// and supports MOVE (matching UploadWebDAVAutoBackup's atomic PUT -> MOVE workflow).
 func TestWebDAVConnection(cfg WebDAVConfig) error {
+	return TestWebDAVConnectionContext(context.Background(), cfg)
+}
+
+// TestWebDAVConnectionContext verifies WebDAV connectivity, PUT, MOVE, and DELETE with ctx.
+func TestWebDAVConnectionContext(ctx context.Context, cfg WebDAVConfig) error {
 	dirURL, err := webDAVDirectoryURL(cfg.URL)
 	if err != nil {
 		return err
 	}
-	if err := ensureWebDAVDirectory(cfg, dirURL); err != nil {
+	if err := ensureWebDAVDirectoryContext(ctx, cfg, dirURL); err != nil {
 		return err
 	}
 
-	probeName := ".opskat-webdav-connection-test-" + strconv.FormatInt(time.Now().UnixNano(), 10)
-	probeURL, err := webDAVFileURL(cfg.URL, probeName)
+	stamp := strconv.FormatInt(time.Now().UnixNano(), 10)
+	probeTempName := ".opskat-webdav-connection-test-" + stamp + ".tmp"
+	probeDestName := ".opskat-webdav-connection-test-" + stamp
+	probeTempURL, err := webDAVFileURL(cfg.URL, probeTempName)
+	if err != nil {
+		return err
+	}
+	probeDestURL, err := webDAVFileURL(cfg.URL, probeDestName)
 	if err != nil {
 		return err
 	}
 
-	status, body, err := webDAVRequest(cfg, http.MethodPut, probeURL, []byte("ok"), nil)
+	status, body, err := webDAVRequestContext(ctx, cfg, http.MethodPut, probeTempURL, []byte("ok"), nil)
 	if err != nil {
 		return err
 	}
@@ -274,7 +310,20 @@ func TestWebDAVConnection(cfg WebDAVConfig) error {
 		return fmt.Errorf("WebDAV connection test upload failed: HTTP %d: %s", status, string(body))
 	}
 
-	status, body, err = webDAVRequest(cfg, http.MethodDelete, probeURL, nil, nil)
+	status, body, err = webDAVRequestContext(ctx, cfg, "MOVE", probeTempURL, nil, map[string]string{
+		"Destination": probeDestURL,
+		"Overwrite":   "T",
+	})
+	if err != nil {
+		_, _, _ = webDAVRequestContext(ctx, cfg, http.MethodDelete, probeTempURL, nil, nil)
+		return fmt.Errorf("WebDAV connection test MOVE failed: %w", err)
+	}
+	if status != http.StatusOK && status != http.StatusCreated && status != http.StatusNoContent {
+		_, _, _ = webDAVRequestContext(ctx, cfg, http.MethodDelete, probeTempURL, nil, nil)
+		return fmt.Errorf("WebDAV connection test MOVE failed: HTTP %d: %s", status, string(body))
+	}
+
+	status, body, err = webDAVRequestContext(ctx, cfg, http.MethodDelete, probeDestURL, nil, nil)
 	if err != nil {
 		return err
 	}
@@ -289,29 +338,115 @@ func TestWebDAVConnection(cfg WebDAVConfig) error {
 }
 
 func ensureWebDAVDirectory(cfg WebDAVConfig, dirURL string) error {
-	status, body, err := webDAVRequest(cfg, "MKCOL", dirURL, nil, nil)
+	return ensureWebDAVDirectoryContext(context.Background(), cfg, dirURL)
+}
+
+func ensureWebDAVDirectoryContext(ctx context.Context, cfg WebDAVConfig, dirURL string) error {
+	return ensureWebDAVDirectoryDepth(ctx, cfg, dirURL, 0)
+}
+
+func ensureWebDAVDirectoryDepth(ctx context.Context, cfg WebDAVConfig, dirURL string, depth int) error {
+	status, body, err := webDAVRequestContext(ctx, cfg, "MKCOL", dirURL, nil, nil)
 	if err != nil {
 		return err
 	}
-	// 405 = MKCOL on existing collection (RFC 4918 §9.3.1)。
-	// 部分服务器（Nextcloud/ownCloud）在目录已存在时会返回 409 Conflict，也视作成功。
+	// 405 = MKCOL on existing collection (RFC 4918 §9.3.1).
 	if status == http.StatusOK ||
 		status == http.StatusCreated ||
 		status == http.StatusNoContent ||
-		status == http.StatusMethodNotAllowed ||
-		status == http.StatusConflict {
+		status == http.StatusMethodNotAllowed {
 		return nil
+	}
+	// 409 Conflict can mean either missing parent collection (RFC 4918 §9.3.1) or an existing
+	// resource (Nextcloud/ownCloud quirk). Verify via PROPFIND instead of swallowing 409 blindly.
+	if status == http.StatusConflict {
+		exists, isCollection, probeErr := probeWebDAVCollection(ctx, cfg, dirURL)
+		if probeErr != nil {
+			return fmt.Errorf("WebDAV create directory failed (HTTP 409, probe failed: %v): %s", probeErr, string(body))
+		}
+		if exists {
+			if isCollection {
+				return nil
+			}
+			return fmt.Errorf("WebDAV target path exists but is not a directory")
+		}
+		// Parent collection is missing; create parent progressively and retry MKCOL.
+		parentURL := webDAVParentURL(dirURL)
+		if parentURL != "" && depth < maxWebDAVMkcolDepth {
+			if parentErr := ensureWebDAVDirectoryDepth(ctx, cfg, parentURL, depth+1); parentErr != nil {
+				return parentErr
+			}
+			retryStatus, retryBody, retryErr := webDAVRequestContext(ctx, cfg, "MKCOL", dirURL, nil, nil)
+			if retryErr != nil {
+				return retryErr
+			}
+			if retryStatus == http.StatusOK ||
+				retryStatus == http.StatusCreated ||
+				retryStatus == http.StatusNoContent ||
+				retryStatus == http.StatusMethodNotAllowed {
+				return nil
+			}
+			return fmt.Errorf("WebDAV create directory failed: HTTP %d: %s", retryStatus, string(retryBody))
+		}
 	}
 	return fmt.Errorf("WebDAV create directory failed: HTTP %d: %s", status, string(body))
 }
 
-// webDAVRequest 只暴露状态码 + 响应体，避免把已 Close 的 *http.Response 抛回给调用方造成误用。
+func probeWebDAVCollection(ctx context.Context, cfg WebDAVConfig, dirURL string) (exists bool, isCollection bool, err error) {
+	body := []byte(`<?xml version="1.0" encoding="utf-8"?><propfind xmlns="DAV:"><prop><resourcetype/></prop></propfind>`)
+	status, respBody, reqErr := webDAVRequestContext(ctx, cfg, "PROPFIND", dirURL, body, map[string]string{
+		"Depth":        "0",
+		"Content-Type": "application/xml; charset=utf-8",
+	})
+	if reqErr != nil {
+		return false, false, reqErr
+	}
+	if status == http.StatusNotFound {
+		return false, false, nil
+	}
+	if status != 207 && status != http.StatusOK {
+		return false, false, fmt.Errorf("PROPFIND HTTP %d", status)
+	}
+	var ms webDAVMultiStatus
+	if err := xml.Unmarshal(respBody, &ms); err != nil {
+		return false, false, fmt.Errorf("parse PROPFIND response: %w", err)
+	}
+	if len(ms.Responses) == 0 {
+		return false, false, fmt.Errorf("empty PROPFIND response")
+	}
+	prop := ms.Responses[0].bestProp()
+	return true, prop.ResourceType.Collection != nil, nil
+}
+
+func webDAVParentURL(dirURL string) string {
+	u, err := url.Parse(dirURL)
+	if err != nil {
+		return ""
+	}
+	trimmed := strings.TrimRight(u.Path, "/")
+	if trimmed == "" || trimmed == "/" {
+		return ""
+	}
+	parentPath := path.Dir(trimmed)
+	if parentPath == "." || parentPath == "/" || parentPath == trimmed {
+		return ""
+	}
+	u.Path = parentPath + "/"
+	u.RawPath = ""
+	return u.String()
+}
+
 func webDAVRequest(cfg WebDAVConfig, method, target string, body []byte, headers map[string]string) (int, []byte, error) {
+	return webDAVRequestContext(context.Background(), cfg, method, target, body, headers)
+}
+
+// webDAVRequestContext 只暴露状态码 + 响应体，避免把已 Close 的 *http.Response 抛回给调用方造成误用。
+func webDAVRequestContext(ctx context.Context, cfg WebDAVConfig, method, target string, body []byte, headers map[string]string) (int, []byte, error) {
 	var reader io.Reader
 	if body != nil {
 		reader = bytes.NewReader(body)
 	}
-	req, err := http.NewRequest(method, target, reader)
+	req, err := http.NewRequestWithContext(ctx, method, target, reader)
 	if err != nil {
 		return 0, nil, fmt.Errorf("create WebDAV request: %w", err)
 	}
@@ -324,7 +459,7 @@ func webDAVRequest(cfg WebDAVConfig, method, target string, body []byte, headers
 		return 0, nil, fmt.Errorf("request WebDAV: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	respBody, err := io.ReadAll(resp.Body)
+	respBody, err := readBounded(resp.Body, maxBackupResponseBytes)
 	if err != nil {
 		return 0, nil, fmt.Errorf("read WebDAV response: %w", err)
 	}
@@ -359,6 +494,7 @@ func webDAVDirectoryURL(raw string) (string, error) {
 		return "", err
 	}
 	u.Path = webDAVStoragePath(u.Path)
+	u.RawPath = ""
 	return u.String(), nil
 }
 
@@ -375,7 +511,9 @@ func webDAVFileURL(raw, name string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	u.Path = strings.TrimRight(webDAVStoragePath(u.Path), "/") + "/" + url.PathEscape(name)
+	// url.URL.Path 存未转义路径，由 u.String() 统一编码一次，避免把 url.PathEscape 写入 u.Path 导致二次转义。
+	u.Path = strings.TrimRight(webDAVStoragePath(u.Path), "/") + "/" + name
+	u.RawPath = ""
 	return u.String(), nil
 }
 
@@ -445,7 +583,11 @@ func parseWebDAVBackupList(data []byte) ([]*WebDAVBackupInfo, error) {
 	if err := xml.Unmarshal(data, &ms); err != nil {
 		return nil, fmt.Errorf("parse WebDAV list: %w", err)
 	}
-	result := make([]*WebDAVBackupInfo, 0)
+	type item struct {
+		info *WebDAVBackupInfo
+		at   time.Time
+	}
+	items := make([]item, 0)
 	for _, response := range ms.Responses {
 		if response.Href == "" {
 			continue
@@ -465,19 +607,28 @@ func parseWebDAVBackupList(data []byte) ([]*WebDAVBackupInfo, error) {
 			UpdatedAt: strings.TrimSpace(prop.GetLastModified),
 			Size:      size,
 		}
+		var parsedAt time.Time
 		if at, ok := ParseAutoBackupName(name); ok {
 			info.Auto = true
-			info.CreatedAt = at.Format(time.RFC3339)
+			info.CreatedAt = at.UTC().Format(time.RFC3339Nano)
+			parsedAt = at
 		}
-		result = append(result, info)
+		items = append(items, item{info: info, at: parsedAt})
 	}
-	// 手动备份在前（保持服务器返回的顺序），自动备份按时间倒序在后。
-	sort.SliceStable(result, func(i, j int) bool {
-		if result[i].Auto != result[j].Auto {
-			return !result[i].Auto
+	// 手动备份在前（保持服务器返回的顺序），自动备份按真实时间戳倒序在后。
+	sort.SliceStable(items, func(i, j int) bool {
+		if items[i].info.Auto != items[j].info.Auto {
+			return !items[i].info.Auto
 		}
-		return result[i].Auto && result[i].CreatedAt > result[j].CreatedAt
+		if items[i].info.Auto {
+			return items[i].at.After(items[j].at)
+		}
+		return false
 	})
+	result := make([]*WebDAVBackupInfo, len(items))
+	for i, it := range items {
+		result[i] = it.info
+	}
 	return result, nil
 }
 

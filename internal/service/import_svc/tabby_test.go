@@ -2,6 +2,9 @@ package import_svc
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/opskat/opskat/internal/model/entity/asset_entity"
@@ -9,6 +12,7 @@ import (
 	"github.com/opskat/opskat/internal/repository/asset_repo/mock_asset_repo"
 	"github.com/opskat/opskat/internal/repository/group_repo"
 	"github.com/opskat/opskat/internal/repository/group_repo/mock_group_repo"
+	"github.com/opskat/opskat/internal/service/credential_svc"
 	. "github.com/smartystreets/goconvey/convey"
 	"go.uber.org/mock/gomock"
 	"gopkg.in/yaml.v3"
@@ -276,6 +280,55 @@ profiles:
 			So(sshCfg.PrivateKeys, ShouldResemble, []string{"/home/user/.ssh/id_rsa"})
 			So(sshCfg.Password, ShouldEqual, "")
 		})
+
+		Convey("加密 vault 密码失败时不静默吞错写入空密码", func() {
+			prevCred := credential_svc.Default()
+			credential_svc.SetDefault(credential_svc.NewLazy(func() (string, error) {
+				return "", errors.New("keychain unavailable")
+			}, []byte("1234567890abcdef")))
+			t.Cleanup(func() { credential_svc.SetDefault(prevCred) })
+
+			vaultPayload, _ := json.Marshal(tabbyVault{
+				Secrets: []tabbySecret{
+					{Type: "ssh:password", Key: json.RawMessage(`"prof-1"`), Value: "super-secret"},
+				},
+			})
+			storedVault := encryptForTest(string(vaultPayload), "vault-pass")
+			data := []byte(fmt.Sprintf(`
+profiles:
+  - type: ssh
+    id: prof-1
+    name: vault-server
+    options:
+      host: 10.0.0.5
+      user: admin
+      auth: password
+vault:
+  version: %d
+  contents: %q
+  keySalt: %q
+  iv: %q
+`, storedVault.Version, storedVault.Contents, storedVault.KeySalt, storedVault.IV))
+
+			assetRepo := &windTermAssetRepo{}
+			groupRepo := &windTermGroupRepo{}
+			origAsset := asset_repo.Asset()
+			origGroup := group_repo.Group()
+			asset_repo.RegisterAsset(assetRepo)
+			group_repo.RegisterGroup(groupRepo)
+			t.Cleanup(func() {
+				asset_repo.RegisterAsset(origAsset)
+				group_repo.RegisterGroup(origGroup)
+			})
+
+			result, err := ImportTabbySelected(testTxCtx(), data, []int{0}, ImportOptions{Passphrase: "vault-pass"})
+			So(err, ShouldBeNil)
+			So(result.Success, ShouldEqual, 0)
+			So(result.Failed, ShouldEqual, 1)
+			So(assetRepo.assets, ShouldBeEmpty)
+			So(result.Errors, ShouldHaveLength, 1)
+			So(result.Errors[0].Status, ShouldEqual, "failed")
+		})
 	})
 }
 
@@ -298,7 +351,6 @@ func importSingleTabbySSHProfile(t *testing.T, data []byte) *asset_entity.SSHCon
 	mockAssetRepo.EXPECT().
 		List(gomock.Any(), asset_repo.ListOptions{Type: asset_entity.AssetTypeSSH, GroupID: 0}).
 		Return(nil, nil)
-	mockGroupRepo.EXPECT().List(gomock.Any()).Return(nil, nil)
 	mockAssetRepo.EXPECT().
 		Create(gomock.Any(), gomock.AssignableToTypeOf(&asset_entity.Asset{})).
 		DoAndReturn(func(_ context.Context, asset *asset_entity.Asset) error {
@@ -307,7 +359,7 @@ func importSingleTabbySSHProfile(t *testing.T, data []byte) *asset_entity.SSHCon
 			return nil
 		})
 
-	result, err := ImportTabbySelected(context.Background(), data, []int{0}, ImportOptions{})
+	result, err := ImportTabbySelected(testTxCtx(), data, []int{0}, ImportOptions{})
 	So(err, ShouldBeNil)
 	So(result.Success, ShouldEqual, 1)
 	So(created, ShouldNotBeNil)

@@ -95,14 +95,26 @@ func (f *fakeWebDAV) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func TestAutoBackupName(t *testing.T) {
 	Convey("自动备份文件名", t, func() {
-		at := time.Date(2026, 11, 17, 14, 28, 3, 0, time.FixedZone("CST", 8*3600))
+		at := time.Date(2026, 11, 17, 14, 28, 3, 250_000_000, time.FixedZone("CST", 8*3600))
 		name := AutoBackupName(at)
-		So(name, ShouldEqual, "opskat-backup-auto-20261117T062803Z.encrypted.json")
+		So(name, ShouldEqual, "opskat-backup-auto-20261117T062803.250Z.encrypted.json")
 		So(isOpsKatBackupName(name), ShouldBeTrue)
+
+		// 同秒内不同毫秒生成不同文件名，防同秒覆盖
+		atLater := at.Add(500 * time.Millisecond)
+		nameLater := AutoBackupName(atLater)
+		So(nameLater, ShouldEqual, "opskat-backup-auto-20261117T062803.750Z.encrypted.json")
+		So(nameLater, ShouldNotEqual, name)
+		So(name < nameLater, ShouldBeTrue)
 
 		parsed, ok := ParseAutoBackupName(name)
 		So(ok, ShouldBeTrue)
 		So(parsed.Equal(at), ShouldBeTrue)
+
+		// 兼容解析旧版秒级文件名
+		legacyAt, ok := ParseAutoBackupName("opskat-backup-auto-20261117T062803Z.encrypted.json")
+		So(ok, ShouldBeTrue)
+		So(legacyAt.Equal(time.Date(2026, 11, 17, 6, 28, 3, 0, time.UTC)), ShouldBeTrue)
 
 		for _, other := range []string{
 			"opskat-backup.encrypted.json",
@@ -115,13 +127,13 @@ func TestAutoBackupName(t *testing.T) {
 		}
 	})
 
-	Convey("超出保留份数的自动备份按时间从旧到新选出，非自动备份文件从不入选", t, func() {
+	Convey("超出保留份数的自动备份按时间从旧到新选出（兼容新旧精度），非自动备份文件从不入选", t, func() {
 		names := []string{
 			"opskat-backup.encrypted.json",
-			"opskat-backup-auto-20261117T060000Z.encrypted.json",
+			"opskat-backup-auto-20261117T060000.500Z.encrypted.json",
 			"notes.txt",
 			"opskat-backup-auto-20261115T060000Z.encrypted.json",
-			"opskat-backup-auto-20261116T060000Z.encrypted.json",
+			"opskat-backup-auto-20261117T060000.100Z.encrypted.json",
 		}
 		So(AutoBackupsToPrune(names, 2), ShouldResemble, []string{"opskat-backup-auto-20261115T060000Z.encrypted.json"})
 		So(AutoBackupsToPrune(names, 3), ShouldBeEmpty)
@@ -140,12 +152,12 @@ func TestUploadWebDAVAutoBackup(t *testing.T) {
 		Convey("先上传临时文件再 MOVE 成正式名，目录里只剩正式文件", func() {
 			info, err := UploadWebDAVAutoBackup(cfg, []byte("v1"), at)
 			So(err, ShouldBeNil)
-			So(info.Name, ShouldEqual, "opskat-backup-auto-20261117T062803Z.encrypted.json")
+			So(info.Name, ShouldEqual, "opskat-backup-auto-20261117T062803.000Z.encrypted.json")
 			So(dav.methods, ShouldContain, "MOVE")
 			So(dav.moveOver, ShouldEqual, "T")
-			So(dav.moveDest, ShouldEndWith, "/dav/opskat/opskat-backup-auto-20261117T062803Z.encrypted.json")
+			So(dav.moveDest, ShouldEndWith, "/dav/opskat/opskat-backup-auto-20261117T062803.000Z.encrypted.json")
 			So(dav.names(), ShouldResemble, []string{
-				"opskat-backup-auto-20261117T062803Z.encrypted.json",
+				"opskat-backup-auto-20261117T062803.000Z.encrypted.json",
 				"opskat-backup.encrypted.json",
 			})
 			So(string(dav.files[info.Name]), ShouldEqual, "v1")

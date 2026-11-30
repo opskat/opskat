@@ -384,3 +384,60 @@ func (h *extensionHandler) decodeConfig(a *asset_entity.Asset) map[string]any {
 	}
 	return cfg
 }
+
+// defaultExtensionConnectionKey matches pkg/extension.HostConnectionConfigKey without
+// importing pkg/extension (see package-level comment on ExtensionTypeSpec).
+const defaultExtensionConnectionKey = "__opskat_connection"
+
+func (h *extensionHandler) VisitBackupCredentialRefs(_ *asset_entity.Asset, _ BackupCredentialRefVisitor) error {
+	return nil
+}
+
+func (h *extensionHandler) VisitBackupSecrets(_ context.Context, a *asset_entity.Asset, _ BackupCodecOptions, fn BackupSecretVisitor) error {
+	if a == nil || a.Config == "" {
+		return nil
+	}
+	var cfg map[string]any
+	if err := json.Unmarshal([]byte(a.Config), &cfg); err != nil {
+		return nil //nolint:nilerr // malformed config preserves lenient backup traversal
+	}
+	changed := false
+	secretFields := sortedUnique(h.spec.SecretFields)
+	for _, field := range secretFields {
+		raw, ok := cfg[field]
+		if !ok {
+			continue
+		}
+		val, isStr := raw.(string)
+		if !isStr || val == "" {
+			continue
+		}
+		next, err := fn(field, val)
+		if err != nil {
+			return fmt.Errorf("field %s: %w", field, err)
+		}
+		if next != val {
+			if next == "" {
+				delete(cfg, field)
+			} else {
+				cfg[field] = next
+			}
+			changed = true
+		}
+	}
+	connKey := h.spec.Connection.ConfigKey
+	if connKey == "" {
+		connKey = defaultExtensionConnectionKey
+	}
+	connChanged, err := visitExtensionConnectionMap(cfg, connKey, fn)
+	if err != nil {
+		return err
+	}
+	if connChanged {
+		changed = true
+	}
+	if !changed {
+		return nil
+	}
+	return h.storeConfig(a, cfg)
+}

@@ -328,3 +328,94 @@ func requirePasswordCredential(ctx context.Context, id int64) error {
 	_, err := credential_mgr_svc.RequireType(ctx, id, []string{credential_entity.TypePassword})
 	return err
 }
+
+func (h *genericHandler) VisitBackupCredentialRefs(a *asset_entity.Asset, fn BackupCredentialRefVisitor) error {
+	if a == nil || a.Config == "" {
+		return nil
+	}
+	cfg, err := a.GetGenericConfig()
+	if err != nil {
+		return nil //nolint:nilerr // malformed config preserves lenient backup traversal
+	}
+	if len(cfg.Values) == 0 {
+		return nil
+	}
+	names := make([]string, 0, len(cfg.Values))
+	for name := range cfg.Values {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	changed := false
+	for _, name := range names {
+		v := cfg.Values[name]
+		if v.CredentialID <= 0 {
+			continue
+		}
+		next := fn(v.CredentialID)
+		if next != v.CredentialID {
+			v.CredentialID = next
+			cfg.Values[name] = v
+			changed = true
+		}
+	}
+	if !changed {
+		return nil
+	}
+	return a.SetGenericConfig(cfg)
+}
+
+func (h *genericHandler) VisitBackupSecrets(ctx context.Context, a *asset_entity.Asset, opts BackupCodecOptions, fn BackupSecretVisitor) error {
+	if a == nil || a.Config == "" {
+		return nil
+	}
+	cfg, err := a.GetGenericConfig()
+	if err != nil {
+		return nil //nolint:nilerr // malformed config preserves lenient backup traversal
+	}
+	changed := false
+	if err := visitSecretField("tls_key_pem", &cfg.TLSKeyPEM, fn, &changed); err != nil {
+		return err
+	}
+	if err := visitProxyChainSecrets(cfg.ProxyChain, fn, &changed); err != nil {
+		return err
+	}
+	var ct *custom_type_entity.CustomType
+	if opts.CustomType != nil {
+		ct, err = opts.CustomType(cfg.CustomType)
+		if err != nil {
+			return err
+		}
+	} else if cfg.CustomType != "" {
+		ct, err = custom_type_svc.CustomType().GetBySlug(ctx, cfg.CustomType)
+		if custom_type_svc.IsNotFound(err) {
+			ct, err = nil, nil
+		}
+		if err != nil {
+			return err
+		}
+	}
+	if ct != nil && len(cfg.Values) > 0 {
+		for _, f := range ct.Fields {
+			if !f.Secret {
+				continue
+			}
+			v, ok := cfg.Values[f.Name]
+			if !ok || v.CredentialID > 0 || v.Value == "" {
+				continue
+			}
+			next, visitErr := fn(f.Name, v.Value)
+			if visitErr != nil {
+				return fmt.Errorf("field %s: %w", f.Name, visitErr)
+			}
+			if next != v.Value {
+				v.Value = next
+				cfg.Values[f.Name] = v
+				changed = true
+			}
+		}
+	}
+	if !changed {
+		return nil
+	}
+	return a.SetGenericConfig(cfg)
+}

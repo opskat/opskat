@@ -196,7 +196,7 @@ func TestImportRDPSelected(t *testing.T) {
 					return nil
 				})
 
-			result, err := ImportRDPSelected(context.Background(), []RDPFileData{
+			result, err := ImportRDPSelected(testTxCtx(), []RDPFileData{
 				{Filename: "/tmp/jump.rdp", Content: []byte(
 					"full address:s:10.1.1.1\nusername:s:ops\ndesktopwidth:i:800\ndesktopheight:i:600\n")},
 			}, []int{0}, ImportOptions{})
@@ -226,7 +226,7 @@ func TestImportRDPSelected(t *testing.T) {
 					return nil
 				})
 
-			_, err := ImportRDPSelected(context.Background(), []RDPFileData{
+			_, err := ImportRDPSelected(testTxCtx(), []RDPFileData{
 				{Filename: "a.rdp", Content: []byte("full address:s:10.1.1.2\nusername:s:ops\n")},
 			}, []int{0}, ImportOptions{})
 			So(err, ShouldBeNil)
@@ -245,7 +245,7 @@ func TestImportRDPSelected(t *testing.T) {
 				List(gomock.Any(), asset_repo.ListOptions{Type: asset_entity.AssetTypeRDP, GroupID: 0}).
 				Return([]*asset_entity.Asset{existing}, nil)
 
-			result, err := ImportRDPSelected(context.Background(), []RDPFileData{
+			result, err := ImportRDPSelected(testTxCtx(), []RDPFileData{
 				{Filename: "a.rdp", Content: []byte("full address:s:10.1.1.1\nusername:s:ops\n")},
 			}, []int{0}, ImportOptions{})
 			So(err, ShouldBeNil)
@@ -275,7 +275,7 @@ func TestImportRDPSelected(t *testing.T) {
 					return nil
 				})
 
-			result, err := ImportRDPSelected(context.Background(), []RDPFileData{
+			result, err := ImportRDPSelected(testTxCtx(), []RDPFileData{
 				{Filename: "renamed.rdp", Content: []byte(
 					"full address:s:10.1.1.1\nusername:s:ops\ndomain:s:NEW\nredirectclipboard:i:0\n")},
 			}, []int{0}, ImportOptions{Overwrite: true})
@@ -301,7 +301,7 @@ func TestImportRDPSelected(t *testing.T) {
 				List(gomock.Any(), asset_repo.ListOptions{Type: asset_entity.AssetTypeRDP, GroupID: 0}).
 				Return(nil, nil)
 
-			result, err := ImportRDPSelected(context.Background(), []RDPFileData{
+			result, err := ImportRDPSelected(testTxCtx(), []RDPFileData{
 				{Filename: "no-user.rdp", Content: []byte("full address:s:10.1.1.3\n")},
 			}, []int{0}, ImportOptions{})
 			So(err, ShouldBeNil)
@@ -352,7 +352,7 @@ func TestRDPFileServerPortInvalid(t *testing.T) {
 			So(preview.Preview.Items, ShouldHaveLength, 1)
 			So(preview.Preview.Items[0].Reason, ShouldNotBeEmpty)
 
-			result, err := ImportRDPSelected(context.Background(), files, []int{0}, ImportOptions{})
+			result, err := ImportRDPSelected(testTxCtx(), files, []int{0}, ImportOptions{})
 			So(err, ShouldBeNil)
 			So(result.Failed, ShouldEqual, 1)
 			So(result.Errors, ShouldHaveLength, 1)
@@ -410,7 +410,7 @@ func TestExistingRDPAssetMapLegacyDomainUser(t *testing.T) {
 		So(preview.Preview.Items, ShouldHaveLength, 1)
 		So(preview.Preview.Items[0].Exists, ShouldBeTrue)
 
-		result, err := ImportRDPSelected(context.Background(), files, []int{0}, ImportOptions{})
+		result, err := ImportRDPSelected(testTxCtx(), files, []int{0}, ImportOptions{})
 		So(err, ShouldBeNil)
 		So(result.Skipped, ShouldEqual, 1)
 		So(result.Success, ShouldEqual, 0)

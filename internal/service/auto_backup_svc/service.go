@@ -80,6 +80,7 @@ type Service struct {
 	phases        map[string]string
 	wake          chan struct{}
 	cancel        context.CancelFunc
+	done          chan struct{}
 	notify        func()
 }
 
@@ -107,23 +108,32 @@ func (s *Service) SetNotifier(fn func()) {
 
 // Start 启动后台调度；ctx 取消或 Stop 后退出。
 func (s *Service) Start(ctx context.Context) {
+	s.Stop()
 	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
 	s.mu.Lock()
-	if s.cancel != nil {
-		s.cancel()
-	}
 	s.cancel = cancel
+	s.done = done
 	s.mu.Unlock()
-	go s.loop(ctx)
+	go func() {
+		defer close(done)
+		s.loop(ctx)
+	}()
 }
 
-// Stop 停止后台调度。
+// Stop 停止后台调度并等待后台循环退出。
 func (s *Service) Stop() {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.cancel != nil {
-		s.cancel()
-		s.cancel = nil
+	cancel := s.cancel
+	done := s.done
+	s.cancel = nil
+	s.done = nil
+	s.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if done != nil {
+		<-done
 	}
 }
 
@@ -353,6 +363,11 @@ func (s *Service) RunCheck(ctx context.Context, force bool) {
 		log.Info("auto backup: check finished, no available target", zap.Duration("took", s.opts.Now().Sub(started)))
 		return
 	}
+	if settings.Password == "" {
+		s.finishCheck(started, settings, CheckFailed, &Error{Code: ErrCodeEncryptFailed, Detail: "auto backup password is empty"}, true)
+		log.Warn("auto backup: password is empty")
+		return
+	}
 
 	data, err := s.opts.Export(ctx, snap)
 	var fp string
@@ -412,7 +427,11 @@ func (s *Service) RunCheck(ctx context.Context, force bool) {
 		return
 	}
 
-	var written, failedIDs []string
+	var (
+		wg        sync.WaitGroup
+		written   []string
+		failedIDs []string
+	)
 	for _, t := range toWrite {
 		id := t.ID()
 		s.mu.Lock()
@@ -421,37 +440,50 @@ func (s *Service) RunCheck(ctx context.Context, force bool) {
 		s.mu.Unlock()
 		s.emit()
 
-		begin := s.opts.Now()
-		newRef, werr := t.Write(ctx, WriteRequest{Content: content, At: started, Keep: settings.Keep, Settings: settings, Ref: ref})
-		now := s.opts.Now()
+		wg.Add(1)
+		go func(target Target, targetID, initialRef string) {
+			defer wg.Done()
 
-		s.mu.Lock()
-		ts := s.state.target(id)
-		ts.Ref = newRef
-		if werr != nil {
-			failedIDs = append(failedIDs, id)
-			ts.Failures++
-			ts.ErrorCode, ts.ErrorDetail = describe(werr)
-			ts.LastErrorAt = now.Unix()
-			ts.RetryAt = now.Add(backoff(ts.Failures, settings.Interval)).Unix()
-		} else {
-			written = append(written, id)
-			// 这一轮进行中改了密码：写的是旧密码加密的内容，不记指纹，下一轮用新密码重写。
-			if s.passwordEpoch == epoch {
-				ts.Fingerprint = fp
+			begin := s.opts.Now()
+			newRef, werr := target.Write(ctx, WriteRequest{
+				Content:  content,
+				At:       started,
+				Keep:     settings.Keep,
+				Settings: settings,
+				Ref:      initialRef,
+			})
+			now := s.opts.Now()
+
+			s.mu.Lock()
+			ts := s.state.target(targetID)
+			ts.Ref = newRef
+			if werr != nil {
+				failedIDs = append(failedIDs, targetID)
+				ts.Failures++
+				ts.ErrorCode, ts.ErrorDetail = describe(werr)
+				ts.LastErrorAt = now.Unix()
+				ts.RetryAt = now.Add(backoff(ts.Failures, settings.Interval)).Unix()
+			} else {
+				written = append(written, targetID)
+				// 这一轮进行中改了密码：写的是旧密码加密的内容，不记指纹，下一轮用新密码重写。
+				if s.passwordEpoch == epoch {
+					ts.Fingerprint = fp
+				}
+				ts.LastSuccessAt = now.Unix()
+				ts.ErrorCode, ts.ErrorDetail, ts.LastErrorAt, ts.Failures, ts.RetryAt = "", "", 0, 0, 0
 			}
-			ts.LastSuccessAt = now.Unix()
-			ts.ErrorCode, ts.ErrorDetail, ts.LastErrorAt, ts.Failures, ts.RetryAt = "", "", 0, 0, 0
-		}
-		delete(s.phases, id)
-		s.mu.Unlock()
+			delete(s.phases, targetID)
+			s.mu.Unlock()
+			s.emit()
 
-		if werr != nil {
-			log.Warn("auto backup: target failed", zap.String("target", id), zap.Duration("took", now.Sub(begin)), zap.Error(werr))
-		} else {
-			log.Info("auto backup: target written", zap.String("target", id), zap.Duration("took", now.Sub(begin)), zap.Int("bytes", len(content)))
-		}
+			if werr != nil {
+				log.Warn("auto backup: target failed", zap.String("target", targetID), zap.Duration("took", now.Sub(begin)), zap.Error(werr))
+			} else {
+				log.Info("auto backup: target written", zap.String("target", targetID), zap.Duration("took", now.Sub(begin)), zap.Int("bytes", len(content)))
+			}
+		}(t, id, ref)
 	}
+	wg.Wait()
 
 	result := CheckWritten
 	if len(failedIDs) > 0 {

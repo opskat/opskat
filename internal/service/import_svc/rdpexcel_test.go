@@ -3,6 +3,7 @@ package import_svc
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 
 	"github.com/opskat/opskat/internal/model/entity/asset_entity"
@@ -291,7 +292,7 @@ func TestImportRDPExcelSelected(t *testing.T) {
 				[][]interface{}{
 					{"srv", "生产", "10.0.0.8", 3390, "administrator", "Secret@1", "CORP"},
 				})
-			result, err := ImportRDPExcelSelected(context.Background(), data, []int{0}, ImportOptions{})
+			result, err := ImportRDPExcelSelected(testTxCtx(), data, []int{0}, ImportOptions{})
 			So(err, ShouldBeNil)
 			So(result.Success, ShouldEqual, 1)
 
@@ -341,7 +342,7 @@ func TestImportRDPExcelSelected(t *testing.T) {
 			data := buildRDPExcel(t,
 				[]string{"名称", "地址", "用户名"},
 				[][]interface{}{{"renamed", "10.0.0.8", "ops"}})
-			result, err := ImportRDPExcelSelected(context.Background(), data, []int{0}, ImportOptions{Overwrite: true})
+			result, err := ImportRDPExcelSelected(testTxCtx(), data, []int{0}, ImportOptions{Overwrite: true})
 			So(err, ShouldBeNil)
 			So(result.Success, ShouldEqual, 1)
 			cfg, _ := updated.GetRDPConfig()
@@ -371,7 +372,7 @@ func TestImportRDPExcelSelected(t *testing.T) {
 			data2 := buildRDPExcel(t,
 				[]string{"名称", "地址", "用户名", "密码"},
 				[][]interface{}{{"again", "10.0.0.9", "ops", "NewPass@9"}})
-			result2, err := ImportRDPExcelSelected(context.Background(), data2, []int{0}, ImportOptions{Overwrite: true})
+			result2, err := ImportRDPExcelSelected(testTxCtx(), data2, []int{0}, ImportOptions{Overwrite: true})
 			So(err, ShouldBeNil)
 			So(result2.Success, ShouldEqual, 1)
 			cfg2, _ := updated2.GetRDPConfig()
@@ -391,7 +392,7 @@ func TestImportRDPExcelSelected(t *testing.T) {
 			data := buildRDPExcel(t,
 				[]string{"名称", "地址"},
 				[][]interface{}{{"no-user", "10.0.0.3"}})
-			result, err := ImportRDPExcelSelected(context.Background(), data, []int{0}, ImportOptions{})
+			result, err := ImportRDPExcelSelected(testTxCtx(), data, []int{0}, ImportOptions{})
 			So(err, ShouldBeNil)
 			So(result.Failed, ShouldEqual, 1)
 			So(result.Errors, ShouldHaveLength, 1)
@@ -414,7 +415,7 @@ func TestImportRDPExcelSelected(t *testing.T) {
 			data := buildRDPExcel(t,
 				[]string{"名称", "分组", "地址", "用户名"},
 				[][]interface{}{{"dup", "不应创建", "10.0.0.8", "ops"}})
-			result, err := ImportRDPExcelSelected(context.Background(), data, []int{0}, ImportOptions{})
+			result, err := ImportRDPExcelSelected(testTxCtx(), data, []int{0}, ImportOptions{})
 			So(err, ShouldBeNil)
 			So(result.Skipped, ShouldEqual, 1)
 			So(result.Errors, ShouldHaveLength, 1)
@@ -439,7 +440,7 @@ func TestImportRDPExcelSelected(t *testing.T) {
 			data := buildRDPExcel(t,
 				[]string{"名称", "地址", "用户名", "域"},
 				[][]interface{}{{"other", "10.0.0.8", "ops", "OTHER"}})
-			result, err := ImportRDPExcelSelected(context.Background(), data, []int{0}, ImportOptions{})
+			result, err := ImportRDPExcelSelected(testTxCtx(), data, []int{0}, ImportOptions{})
 			So(err, ShouldBeNil)
 			So(result.Success, ShouldEqual, 1)
 			So(result.Skipped, ShouldEqual, 0)
@@ -453,10 +454,28 @@ func TestImportRDPExcelSelected(t *testing.T) {
 			data := buildRDPExcel(t,
 				[]string{"名称", "地址", "端口", "用户名"},
 				[][]interface{}{{"bad", "10.0.0.9", "abc", "ops"}})
-			result, err := ImportRDPExcelSelected(context.Background(), data, []int{0}, ImportOptions{})
+			result, err := ImportRDPExcelSelected(testTxCtx(), data, []int{0}, ImportOptions{})
 			So(err, ShouldBeNil)
 			So(result.Failed, ShouldEqual, 1)
 			So(result.Errors[0].Reason, ShouldContainSubstring, "端口")
+		})
+
+		Convey("分组查询失败前不写入前半批资产，避免留下半导入状态", func() {
+			mockAssetRepo, mockGroupRepo := setupRDPExcelRepos(t)
+			mockAssetRepo.EXPECT().
+				List(gomock.Any(), asset_repo.ListOptions{Type: asset_entity.AssetTypeRDP, GroupID: 0}).
+				Return(nil, nil)
+			mockGroupRepo.EXPECT().List(gomock.Any()).Return(nil, errors.New("group db error"))
+			// Row 0 has no group, Row 1 has a group: neither should be created when group list fails!
+
+			data := buildRDPExcel(t,
+				[]string{"名称", "分组", "地址", "用户名"},
+				[][]interface{}{
+					{"row-no-group", nil, "10.0.0.10", "ops"},
+					{"row-with-group", "生产", "10.0.0.11", "ops"},
+				})
+			_, err := ImportRDPExcelSelected(testTxCtx(), data, []int{0, 1}, ImportOptions{})
+			So(err, ShouldNotBeNil)
 		})
 	})
 }

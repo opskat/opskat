@@ -100,3 +100,13 @@ func (h *serialHandler) ApplyUpdateArgs(_ context.Context, a *asset_entity.Asset
 	}
 	return a.SetSerialConfig(cfg)
 }
+
+// VisitBackupCredentialRefs: serial assets hold no managed credentials.
+func (h *serialHandler) VisitBackupCredentialRefs(_ *asset_entity.Asset, _ BackupCredentialRefVisitor) error {
+	return nil
+}
+
+// VisitBackupSecrets: serial assets hold no secret fields.
+func (h *serialHandler) VisitBackupSecrets(_ context.Context, _ *asset_entity.Asset, _ BackupCodecOptions, _ BackupSecretVisitor) error {
+	return nil
+}

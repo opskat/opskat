@@ -13,19 +13,270 @@ import (
 	"github.com/opskat/opskat/internal/service/asset_svc"
 )
 
-// RDPFileData 一个待导入的 .rdp 文件
+func init() {
+	RegisterImporter(rdpFileImporter{})
+}
+
+type rdpFileImporter struct{}
+
+func (rdpFileImporter) Descriptor() ImporterDescriptor {
+	return ImporterDescriptor{
+		ID:        SourceIDRDPFile,
+		AssetType: asset_entity.AssetTypeRDP,
+		FileFilters: []FileFilter{
+			{DisplayName: "RDP Files", Pattern: "*.rdp"},
+			{DisplayName: "All Files", Pattern: "*"},
+		},
+		Extensions:  []string{".rdp"},
+		MultiFile:   true,
+		CanDetect:   false,
+		NeedsSecret: false,
+		HasTemplate: false,
+		Order:       40,
+	}
+}
+
+func (rdpFileImporter) DetectDefaultPaths() []string {
+	return nil
+}
+
+func (rdpFileImporter) Template() ([]byte, string, error) {
+	return nil, "", fmt.Errorf("RDP 文件导入源不支持模板导出")
+}
+
+func (rdpFileImporter) Parse(files []SourceFile, _ ParseOptions) (*ParsedBatch, error) {
+	entries := make([]ParsedEntry, 0, len(files))
+	for i, file := range files {
+		name := rdpEntryName(file.Name)
+		if name == "" {
+			name = fmt.Sprintf("rdp-%d", i+1)
+		}
+		entry, err := parseRDPFile(file.Content)
+		if err != nil {
+			entries = append(entries, ParsedEntry{
+				Index:     i,
+				AssetType: asset_entity.AssetTypeRDP,
+				Name:      name,
+				Reason:    err.Error(),
+			})
+			continue
+		}
+		port := entry.Port
+		if port == 0 {
+			port = 3389
+		}
+		reason := ""
+		// 与导入端校验对称：缺用户名的条目预览即失败，不能勾选导入
+		if entry.Username == "" {
+			reason = "缺少用户名"
+		}
+		entries = append(entries, ParsedEntry{
+			Index:     i,
+			AssetType: asset_entity.AssetTypeRDP,
+			Name:      name,
+			Host:      entry.Host,
+			Port:      port,
+			Username:  entry.Username,
+			AuthType:  asset_entity.AuthTypePassword,
+			Reason:    reason,
+			Warning:   entry.Warning,
+			payload: &rdpImportPayload{
+				Host:      entry.Host,
+				Port:      port,
+				Username:  entry.Username,
+				Domain:    entry.Domain,
+				Width:     entry.Width,
+				Height:    entry.Height,
+				Clipboard: entry.Clipboard,
+			},
+		})
+	}
+
+	return &ParsedBatch{
+		Entries: entries,
+		target:  defaultRDPTarget,
+	}, nil
+}
+
+// rdpImportPayload RDP 导入源解析出的类型专属数据载荷
+type rdpImportPayload struct {
+	Host              string
+	Port              int
+	Username          string
+	Domain            string
+	Width             int
+	Height            int
+	Clipboard         bool
+	PlainPassword     string
+	EncryptedPassword string
+}
+
+// rdpImportTarget 实现 RDP 资产的共享导入目标逻辑
+type rdpImportTarget struct{}
+
+var defaultRDPTarget importTarget = rdpImportTarget{}
+
+func (rdpImportTarget) LoadExisting(ctx context.Context) (*existingAssetIndex, error) {
+	assets, err := listRDPAssets(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("查询已有资产失败: %w", err)
+	}
+	byKey := make(map[string]*asset_entity.Asset, len(assets))
+	usedNames := make(map[string]bool, len(assets))
+	for _, asset := range assets {
+		usedNames[asset.Name] = true
+		cfg, err := asset.GetRDPConfig()
+		if err != nil || cfg == nil {
+			continue
+		}
+		username, domain := normalizeRDPUsername(cfg.Username, cfg.Domain)
+		// 手工创建的资产可能把 DOMAIN\user 整体存在 Username、Domain 留空；
+		// 与导入侧同一归一化，保证去重键形态一致。
+		byKey[rdpAssetKey(cfg.Host, cfg.Port, domain, username)] = asset
+	}
+	return &existingAssetIndex{
+		all:       assets,
+		byKey:     byKey,
+		usedNames: usedNames,
+	}, nil
+}
+
+func (rdpImportTarget) DedupKey(entry *ParsedEntry) string {
+	p, ok := entry.payload.(*rdpImportPayload)
+	if !ok || p == nil || p.Host == "" {
+		return ""
+	}
+	return rdpAssetKey(p.Host, p.Port, p.Domain, p.Username)
+}
+
+func (rdpImportTarget) PrepareEntry(entry *ParsedEntry) error {
+	p, ok := entry.payload.(*rdpImportPayload)
+	if !ok || p == nil {
+		return fmt.Errorf("无效的 RDP 导入数据")
+	}
+	if p.PlainPassword != "" {
+		encrypted, err := encryptPassword(p.PlainPassword)
+		if err != nil {
+			return fmt.Errorf("加密密码失败: %w", err)
+		}
+		p.EncryptedPassword = encrypted
+	}
+	return nil
+}
+
+func (rdpImportTarget) BuildNewAsset(entry *ParsedEntry, name string, groupID int64) (*asset_entity.Asset, error) {
+	p, ok := entry.payload.(*rdpImportPayload)
+	if !ok || p == nil {
+		return nil, fmt.Errorf("无效的 RDP 导入数据")
+	}
+	width, height := p.Width, p.Height
+	if width == 0 {
+		width = 1280
+	}
+	if height == 0 {
+		height = 720
+	}
+	rdpCfg := &asset_entity.RDPConfig{
+		Host:      p.Host,
+		Port:      p.Port,
+		Username:  p.Username,
+		Password:  p.EncryptedPassword,
+		Domain:    p.Domain,
+		Width:     width,
+		Height:    height,
+		Clipboard: p.Clipboard,
+	}
+	asset := &asset_entity.Asset{
+		Name:    name,
+		Type:    asset_entity.AssetTypeRDP,
+		GroupID: groupID,
+		Icon:    "monitor-up",
+	}
+	if err := asset.SetRDPConfig(rdpCfg); err != nil {
+		return nil, fmt.Errorf("序列化配置失败: %w", err)
+	}
+	return asset, nil
+}
+
+func (rdpImportTarget) MergeOverwrite(existing *asset_entity.Asset, entry *ParsedEntry, name string, groupID int64) error {
+	p, ok := entry.payload.(*rdpImportPayload)
+	if !ok || p == nil {
+		return fmt.Errorf("无效的 RDP 导入数据")
+	}
+	rdpCfg := &asset_entity.RDPConfig{
+		Host:      p.Host,
+		Port:      p.Port,
+		Username:  p.Username,
+		Password:  p.EncryptedPassword,
+		Domain:    p.Domain,
+		Width:     p.Width,
+		Height:    p.Height,
+		Clipboard: p.Clipboard,
+	}
+	if oldCfg, err := existing.GetRDPConfig(); err == nil && oldCfg != nil {
+		mergeRDPConfigOnOverwrite(oldCfg, rdpCfg)
+	}
+	if rdpCfg.Width == 0 {
+		rdpCfg.Width = 1280
+	}
+	if rdpCfg.Height == 0 {
+		rdpCfg.Height = 720
+	}
+	existing.Name = name
+	if groupID != 0 {
+		existing.GroupID = groupID
+	}
+	if err := existing.SetRDPConfig(rdpCfg); err != nil {
+		return fmt.Errorf("序列化配置失败: %w", err)
+	}
+	return nil
+}
+
+func (rdpImportTarget) ResolveReferences(context.Context, []*asset_entity.Asset, map[string]int64, map[int64]*asset_entity.Asset, []pendingReference) []int64 {
+	return nil
+}
+
+// mergeRDPConfigOnOverwrite 覆盖导入 RDP 时非破坏性地保留既有认证与扩展字段（Proxy/ProxyChain/SSHAssetID/未指定分辨率）。
+func mergeRDPConfigOnOverwrite(oldCfg, newCfg *asset_entity.RDPConfig) {
+	if oldCfg == nil || newCfg == nil {
+		return
+	}
+	newHasAuthMaterial := newCfg.Password != "" || newCfg.CredentialID != 0
+	if !newHasAuthMaterial {
+		newCfg.Password = oldCfg.Password
+		newCfg.CredentialID = oldCfg.CredentialID
+	}
+	if newCfg.Width == 0 && oldCfg.Width > 0 {
+		newCfg.Width = oldCfg.Width
+	}
+	if newCfg.Height == 0 && oldCfg.Height > 0 {
+		newCfg.Height = oldCfg.Height
+	}
+	if newCfg.SSHAssetID == 0 {
+		newCfg.SSHAssetID = oldCfg.SSHAssetID
+	}
+	if newCfg.Proxy == nil && oldCfg.Proxy != nil {
+		proxyCopy := *oldCfg.Proxy
+		newCfg.Proxy = &proxyCopy
+	}
+	if (newCfg.ProxyChain == nil || len(newCfg.ProxyChain.Layers) == 0) &&
+		oldCfg.ProxyChain != nil && len(oldCfg.ProxyChain.Layers) > 0 {
+		layersCopy := append([]asset_entity.ProxyChainLayer(nil), oldCfg.ProxyChain.Layers...)
+		newCfg.ProxyChain = &asset_entity.ProxyChainConfig{Layers: layersCopy}
+	}
+}
+
+// RDPFileData 一个待导入的 .rdp 文件（保留旧类型供 Stage 1 兼容编译）
 type RDPFileData struct {
 	Filename string `json:"filename"`
 	Content  []byte `json:"content"`
 }
 
-// RDPFilePreviewResult RDP 文件预览结果（带导入会话）
+// RDPFilePreviewResult RDP 文件预览结果（保留旧类型供 Stage 1 兼容编译）
 type RDPFilePreviewResult struct {
 	Preview  *PreviewResult `json:"preview"`
 	SourceID string         `json:"sourceId"`
 }
-
-var rdpImportSession = &singleSlotSession[[]RDPFileData]{}
 
 // parseRDPFile 解析单个 .rdp 文件内容为待导入条目。
 //
@@ -78,6 +329,9 @@ func parseRDPFile(content []byte) (parsedRDPEntry, error) {
 	if v, ok := props["redirectclipboard"]; ok && v == "0" {
 		entry.Clipboard = false
 	}
+	if strings.TrimSpace(props["gatewayhostname"]) != "" {
+		entry.Warning = appendWarning(entry.Warning, "包含 RD 网关配置，暂不支持自动导入")
+	}
 	return entry, nil
 }
 
@@ -89,6 +343,7 @@ type parsedRDPEntry struct {
 	Width     int
 	Height    int
 	Clipboard bool
+	Warning   string
 }
 
 // decodeRDPText 按 BOM 判定编码：UTF-16LE（旧版 mstsc）或 UTF-8。
@@ -158,36 +413,8 @@ func rdpAssetKey(host string, port int, domain, username string) string {
 	return fmt.Sprintf("%s\x00%d\x00%s\x00%s", host, port, domain, username)
 }
 
-func preserveRDPConfigOnOverwrite(oldCfg, newCfg *asset_entity.RDPConfig, preserveAuth bool) {
-	newCfg.Proxy = oldCfg.Proxy
-	newCfg.ProxyChain = oldCfg.ProxyChain
-	if preserveAuth {
-		newCfg.Password = oldCfg.Password
-		newCfg.CredentialID = oldCfg.CredentialID
-	}
-}
-
 func listRDPAssets(ctx context.Context) ([]*asset_entity.Asset, error) {
 	return asset_svc.Asset().List(ctx, asset_entity.AssetTypeRDP, 0)
-}
-
-func existingRDPAssetMap(ctx context.Context) (map[string]*asset_entity.Asset, error) {
-	assets, err := listRDPAssets(ctx)
-	if err != nil {
-		return nil, err
-	}
-	existingMap := make(map[string]*asset_entity.Asset, len(assets))
-	for _, asset := range assets {
-		cfg, err := asset.GetRDPConfig()
-		if err != nil || cfg == nil {
-			continue
-		}
-		username, domain := normalizeRDPUsername(cfg.Username, cfg.Domain)
-		// 手工创建的资产可能把 DOMAIN\user 整体存在 Username、Domain 留空；
-		// 与导入侧同一归一化，保证去重键形态一致。
-		existingMap[rdpAssetKey(cfg.Host, cfg.Port, domain, username)] = asset
-	}
-	return existingMap, nil
 }
 
 // rdpEntryName 由文件名生成资产名称（去掉 .rdp 扩展名）
@@ -197,155 +424,44 @@ func rdpEntryName(filename string) string {
 	return strings.TrimSpace(name)
 }
 
-// PreviewRDPFiles 解析选中的 .rdp 文件列表，返回预览数据并缓存导入会话（不写数据库）
+func rdpFilesToSourceFiles(files []RDPFileData) []SourceFile {
+	out := make([]SourceFile, len(files))
+	for i, f := range files {
+		out[i] = SourceFile{Name: f.Filename, Content: f.Content}
+	}
+	return out
+}
+
+// PreviewRDPFiles 解析选中的 .rdp 文件列表，返回预览数据并缓存导入会话（不写数据库）。
+// 保留旧签名作为统一 PreviewSource 的薄包装，供 Stage 1 期间 settings.go 兼容编译。
 func PreviewRDPFiles(ctx context.Context, files []RDPFileData) (*RDPFilePreviewResult, error) {
-	existingMap, err := existingRDPAssetMap(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("查询已有资产失败: %w", err)
-	}
-
-	var items []PreviewItem
-	for i, file := range files {
-		name := rdpEntryName(file.Filename)
-		if name == "" {
-			name = fmt.Sprintf("rdp-%d", i+1)
-		}
-		entry, err := parseRDPFile(file.Content)
-		if err != nil {
-			items = append(items, PreviewItem{Index: i, Name: name, Reason: err.Error()})
-			continue
-		}
-		port := entry.Port
-		if port == 0 {
-			port = 3389
-		}
-		item := PreviewItem{
-			Index:    i,
-			Name:     name,
-			Host:     entry.Host,
-			Port:     port,
-			Username: entry.Username,
-			AuthType: "password",
-			Exists:   existingMap[rdpAssetKey(entry.Host, port, entry.Domain, entry.Username)] != nil,
-		}
-		// 与导入端校验对称：缺用户名的条目预览即失败，不能勾选导入
-		if entry.Username == "" {
-			item.Reason = "缺少用户名"
-		}
-		items = append(items, item)
-	}
-
-	sourceID, err := rdpImportSession.Put(files)
+	env, err := PreviewSource(ctx, SourceIDRDPFile, rdpFilesToSourceFiles(files))
 	if err != nil {
 		return nil, err
 	}
-	return &RDPFilePreviewResult{Preview: &PreviewResult{Items: items}, SourceID: sourceID}, nil
+	return &RDPFilePreviewResult{Preview: env.Preview, SourceID: env.SessionID}, nil
 }
 
-// ImportRDPSelected 导入用户选中的 .rdp 条目为 RDP 资产
+// ImportRDPSelected 导入用户选中的 .rdp 条目为 RDP 资产。
+// 保留旧签名作为新管道的薄包装，供 Stage 1 期间 settings.go 兼容编译。
 func ImportRDPSelected(ctx context.Context, files []RDPFileData, selectedIndexes []int, opts ImportOptions) (*ImportResult, error) {
-	selectedSet := make(map[int]bool, len(selectedIndexes))
-	for _, i := range selectedIndexes {
-		selectedSet[i] = true
-	}
-
-	var toImport []RDPFileData
-	for i, file := range files {
-		if selectedSet[i] {
-			toImport = append(toImport, file)
-		}
-	}
-
-	result := &ImportResult{Total: len(toImport)}
-	if len(toImport) == 0 {
-		return result, nil
-	}
-
-	existingMap, err := existingRDPAssetMap(ctx)
-	if err != nil {
-		return nil, err
-	}
-
-	for i, file := range toImport {
-		name := rdpEntryName(file.Filename)
-		if name == "" {
-			name = fmt.Sprintf("rdp-%d", i+1)
-		}
-		entry, err := parseRDPFile(file.Content)
-		if err != nil {
-			result.addFailed(name, err.Error())
-			continue
-		}
-		if entry.Username == "" {
-			result.addFailed(name, "缺少用户名")
-			continue
-		}
-
-		port := entry.Port
-		if port == 0 {
-			port = 3389
-		}
-		width, height := entry.Width, entry.Height
-		if width == 0 {
-			width = 1280
-		}
-		if height == 0 {
-			height = 720
-		}
-
-		rdpCfg := &asset_entity.RDPConfig{
-			Host: entry.Host, Port: port, Username: entry.Username,
-			Domain: entry.Domain, Width: width, Height: height,
-			Clipboard: entry.Clipboard,
-		}
-
-		dupKey := rdpAssetKey(entry.Host, port, entry.Domain, entry.Username)
-		existingAsset := existingMap[dupKey]
-		switch {
-		case existingAsset != nil && opts.Overwrite:
-			// .rdp 不拥有认证或代理配置，覆盖时保留已有值。
-			if oldCfg, err := existingAsset.GetRDPConfig(); err == nil && oldCfg != nil {
-				preserveRDPConfigOnOverwrite(oldCfg, rdpCfg, true)
-			}
-			existingAsset.Name = name
-			if err := existingAsset.SetRDPConfig(rdpCfg); err != nil {
-				result.addFailed(name, fmt.Sprintf("序列化配置失败: %v", err))
-				continue
-			}
-			if err := asset_svc.Asset().Update(ctx, existingAsset); err != nil {
-				result.addFailed(name, fmt.Sprintf("更新资产失败: %v", err))
-				continue
-			}
-			result.Success++
-		case existingAsset != nil:
-			result.addSkipped(name)
-		default:
-			asset := &asset_entity.Asset{
-				Name: name, Type: asset_entity.AssetTypeRDP,
-				Icon: "monitor-up",
-			}
-			if err := asset.SetRDPConfig(rdpCfg); err != nil {
-				result.addFailed(name, fmt.Sprintf("序列化配置失败: %v", err))
-				continue
-			}
-			if err := asset_svc.Asset().Create(ctx, asset); err != nil {
-				result.addFailed(name, fmt.Sprintf("创建资产失败: %v", err))
-				continue
-			}
-			existingMap[dupKey] = asset
-			result.Success++
-		}
-	}
-
-	return result, nil
+	return executeImporter(ctx, rdpFileImporter{}, rdpFilesToSourceFiles(files), selectedIndexes, opts)
 }
 
-// RDPImportSessionData 按 sourceID 取回预览阶段缓存的文件列表
+// RDPImportSessionData 按 sourceID 取回预览阶段缓存的文件列表（委托给统一会话）。
 func RDPImportSessionData(id string) ([]RDPFileData, bool) {
-	return rdpImportSession.Get(id)
+	sess, ok := defaultSessionStore.Get(id)
+	if !ok || sess.SourceID != SourceIDRDPFile {
+		return nil, false
+	}
+	out := make([]RDPFileData, len(sess.Files))
+	for i, f := range sess.Files {
+		out[i] = RDPFileData{Filename: f.Name, Content: f.Content}
+	}
+	return out, true
 }
 
-// DeleteRDPImportSession 释放导入会话缓存
+// DeleteRDPImportSession 释放导入会话缓存（委托给统一会话）。
 func DeleteRDPImportSession(id string) {
-	rdpImportSession.Delete(id)
+	CancelSession(id)
 }

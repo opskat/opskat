@@ -5,7 +5,9 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
+	"time"
 )
 
 // AppConfig 应用持久化配置（config.json）
@@ -201,5 +203,63 @@ func saveConfigFile() error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(configPath, data, 0600)
+	return writeFileAtomic(configPath, data, 0o600)
+}
+
+// writeFileAtomic 通过同目录临时文件 + Sync + Close + os.Rename 原子落盘，
+// 避免进程崩溃或断电截断 config.json（其中保存着主密钥派生的 KDFSalt）。
+func writeFileAtomic(dst string, data []byte, perm os.FileMode) error {
+	dir := filepath.Dir(dst)
+	tmp, err := os.CreateTemp(dir, "."+filepath.Base(dst)+".*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	if err := tmp.Chmod(perm); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := renameAtomic(tmpPath, dst); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
+}
+
+// renameAtomic replaces dst with src. On Windows, NTFS MoveFileEx can transiently fail with
+// access/sharing errors while another process (e.g. opsctl or antivirus) reads dst, so retry briefly
+// unless dst is a directory.
+func renameAtomic(src, dst string) error {
+	err := os.Rename(src, dst)
+	if err == nil || runtime.GOOS != "windows" {
+		return err
+	}
+	if info, statErr := os.Stat(dst); statErr == nil && info.IsDir() {
+		return err
+	}
+	for attempt := range 6 {
+		time.Sleep(time.Duration(5<<attempt) * time.Millisecond)
+		if err = os.Rename(src, dst); err == nil {
+			return nil
+		}
+	}
+	return err
 }

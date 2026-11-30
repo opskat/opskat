@@ -464,3 +464,86 @@ func (h *databaseHandler) ApplyUpdateArgs(_ context.Context, a *asset_entity.Ass
 	}
 	return a.SetDatabaseConfig(cfg)
 }
+
+func (h *databaseHandler) VisitBackupCredentialRefs(a *asset_entity.Asset, fn BackupCredentialRefVisitor) error {
+	if a == nil || a.Config == "" {
+		return nil
+	}
+	cfg, err := a.GetDatabaseConfig()
+	if err != nil {
+		return nil //nolint:nilerr // malformed config preserves lenient backup traversal
+	}
+	changed := false
+	visitCredentialRef(&cfg.CredentialID, fn, &changed)
+	if !changed {
+		return nil
+	}
+	return a.SetDatabaseConfig(cfg)
+}
+
+func (h *databaseHandler) VisitBackupSecrets(_ context.Context, a *asset_entity.Asset, opts BackupCodecOptions, fn BackupSecretVisitor) error {
+	if a == nil || a.Config == "" {
+		return nil
+	}
+	cfg, err := a.GetDatabaseConfig()
+	if err != nil {
+		return nil //nolint:nilerr // malformed config preserves lenient backup traversal
+	}
+	changed := false
+	if err := visitSecretField("password", &cfg.Password, fn, &changed); err != nil {
+		return err
+	}
+	if err := visitSecretField("tls_key_pem", &cfg.TLSKeyPEM, fn, &changed); err != nil {
+		return err
+	}
+	if err := visitSecretField("krb_password", &cfg.KrbPassword, fn, &changed); err != nil {
+		return err
+	}
+	if len(cfg.DriverOptions) > 0 {
+		drv, lookupErr := dbregistry.Lookup(cfg.Driver)
+		if lookupErr != nil {
+			if opts.Strip {
+				cfg.DriverOptions = nil
+				changed = true
+			} else {
+				return fmt.Errorf("database driver %q unavailable for driver_options secrets: %w", cfg.Driver, lookupErr)
+			}
+		} else {
+			for _, f := range drv.Descriptor().DriverFields {
+				if f.Type != dbdriver.FieldTypePassword {
+					continue
+				}
+				raw, ok := cfg.DriverOptions[f.Key]
+				if !ok {
+					continue
+				}
+				val, isStr := raw.(string)
+				if !isStr || val == "" {
+					continue
+				}
+				next, visitErr := fn("driver_options."+f.Key, val)
+				if visitErr != nil {
+					return fmt.Errorf("field driver_options.%s: %w", f.Key, visitErr)
+				}
+				if next != val {
+					if next == "" {
+						delete(cfg.DriverOptions, f.Key)
+					} else {
+						cfg.DriverOptions[f.Key] = next
+					}
+					changed = true
+				}
+			}
+		}
+	}
+	if err := visitProxySecrets(cfg.Proxy, fn, &changed); err != nil {
+		return err
+	}
+	if err := visitProxyChainSecrets(cfg.ProxyChain, fn, &changed); err != nil {
+		return err
+	}
+	if !changed {
+		return nil
+	}
+	return a.SetDatabaseConfig(cfg)
+}

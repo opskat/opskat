@@ -1,0 +1,320 @@
+package import_svc
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/opskat/opskat/internal/assetconn"
+	"github.com/opskat/opskat/internal/model/entity/asset_entity"
+	"github.com/opskat/opskat/internal/model/entity/group_entity"
+	"github.com/opskat/opskat/internal/pkg/dbutil"
+	. "github.com/smartystreets/goconvey/convey"
+)
+
+func TestConflictPolicies(t *testing.T) {
+	Convey("导入冲突策略（skip / overwrite / duplicate）", t, func() {
+		Convey("duplicate 策略保留既有资产并自动追加去重后缀插入新副本", func() {
+			assetRepo, _ := setupMemoryRepos(t)
+			existing := newWindTermAsset(1, "prod-web", 0, &asset_entity.SSHConfig{
+				Host: "10.0.0.1", Port: 22, Username: "deploy", AuthType: asset_entity.AuthTypePassword,
+				Password: "old-secret",
+			})
+			existingCopy := newWindTermAsset(2, "prod-web (2)", 0, &asset_entity.SSHConfig{
+				Host: "10.0.0.99", Port: 22, Username: "deploy", AuthType: asset_entity.AuthTypePassword,
+			})
+			assetRepo.assets = []*asset_entity.Asset{existing, existingCopy}
+			assetRepo.nextID = 3
+
+			env, err := PreviewSource(context.Background(), SourceIDSSHConfig, []SourceFile{{
+				Name:    "config",
+				Content: []byte("Host prod-web\n  HostName 10.0.0.1\n  User deploy\n"),
+			}})
+			So(err, ShouldBeNil)
+			So(env.Preview.Items[0].Exists, ShouldBeTrue)
+
+			res, err := ExecuteSession(testTxCtx(), env.SessionID, []int{0}, ImportOptions{
+				ConflictPolicy: ConflictPolicyDuplicate,
+			})
+			So(err, ShouldBeNil)
+			So(res.Success, ShouldEqual, 1)
+			So(res.Skipped, ShouldEqual, 0)
+			So(res.Failed, ShouldEqual, 0)
+			So(res.Items, ShouldHaveLength, 1)
+			So(res.Items[0].Status, ShouldEqual, ImportStatusImported)
+			// prod-web 与 prod-web (2) 均已占用，自动递增到 prod-web (3)
+			So(res.Items[0].Name, ShouldEqual, "prod-web (3)")
+			So(assetRepo.assets, ShouldHaveLength, 3)
+			So(assetRepo.assets[2].Name, ShouldEqual, "prod-web (3)")
+			// 原资产完好无损
+			origCfg, _ := assetRepo.assets[0].GetSSHConfig()
+			So(origCfg.Password, ShouldEqual, "old-secret")
+		})
+
+		Convey("非法冲突策略返回明确错误", func() {
+			setupMemoryRepos(t)
+			_, err := ImportSSHConfigSelected(testTxCtx(), []byte("Host a\n  HostName 10.0.0.1\n"), []int{0}, ImportOptions{
+				ConflictPolicy: "invalid_policy",
+			})
+			So(err, ShouldNotBeNil)
+			So(err.Error(), ShouldContainSubstring, "冲突策略")
+		})
+
+		Convey("Agent 认证资产被携带新密钥的覆盖导入替换后仍通过 Asset.Validate", func() {
+			assetRepo, _ := setupMemoryRepos(t)
+			existing := newWindTermAsset(1, "agent-box", 0, &asset_entity.SSHConfig{
+				Host: "10.0.0.5", Port: 22, Username: "ops",
+				AuthType:                 asset_entity.AuthTypeAgent,
+				AgentSourceID:            7,
+				AgentKeyFingerprint:      "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+				KeepAliveIntervalSeconds: 45,
+				RestoreCwdOnReconnect:    true,
+				StartupCommand:           "cd /srv",
+				Shell:                    asset_entity.SSHShellPowerShell,
+				AgentForwarding:          true,
+				AgentForwardSourceID:     8,
+			})
+			assetRepo.assets = []*asset_entity.Asset{existing}
+			assetRepo.nextID = 2
+
+			res, err := ImportSSHConfigSelected(testTxCtx(), []byte(
+				"Host agent-box-new\n  HostName 10.0.0.5\n  User ops\n  IdentityFile ~/.ssh/id_ed25519\n",
+			), []int{0}, ImportOptions{ConflictPolicy: ConflictPolicyOverwrite})
+			So(err, ShouldBeNil)
+			So(res.Success, ShouldEqual, 1)
+
+			cfg, err := assetRepo.assets[0].GetSSHConfig()
+			So(err, ShouldBeNil)
+			So(cfg.AuthType, ShouldEqual, asset_entity.AuthTypeKey)
+			So(cfg.AgentSourceID, ShouldEqual, 0)
+			So(cfg.AgentKeyFingerprint, ShouldEqual, "")
+			// 非认证类 OpsKat 高级配置全部保留
+			So(cfg.KeepAliveIntervalSeconds, ShouldEqual, 45)
+			So(cfg.RestoreCwdOnReconnect, ShouldBeTrue)
+			So(cfg.StartupCommand, ShouldEqual, "cd /srv")
+			So(cfg.Shell, ShouldEqual, asset_entity.SSHShellPowerShell)
+			So(cfg.AgentForwarding, ShouldBeTrue)
+			So(cfg.AgentForwardSourceID, ShouldEqual, 8)
+		})
+
+		Convey("RDP 覆盖保留未指定分辨率及 SSHAssetID/Proxy/ProxyChain", func() {
+			assetRepo, _ := setupMemoryRepos(t)
+			existing := &asset_entity.Asset{ID: 5, Name: "old-rdp", Type: asset_entity.AssetTypeRDP, Status: asset_entity.StatusActive}
+			So(existing.SetRDPConfig(&asset_entity.RDPConfig{
+				Host: "10.2.0.1", Port: 3389, Username: "admin",
+				Password: "enc", CredentialID: 11,
+				Width: 2560, Height: 1440, Clipboard: true,
+				SSHAssetID: 33,
+				Proxy:      &asset_entity.ProxyConfig{Type: "socks5", Host: "127.0.0.1", Port: 1080},
+			}), ShouldBeNil)
+			assetRepo.assets = []*asset_entity.Asset{existing}
+			assetRepo.nextID = 6
+
+			res, err := ImportRDPSelected(testTxCtx(), []RDPFileData{{
+				Filename: "updated.rdp",
+				Content:  []byte("full address:s:10.2.0.1\nusername:s:admin\nredirectclipboard:i:0\n"),
+			}}, []int{0}, ImportOptions{ConflictPolicy: ConflictPolicyOverwrite})
+			So(err, ShouldBeNil)
+			So(res.Success, ShouldEqual, 1)
+
+			cfg, _ := assetRepo.assets[0].GetRDPConfig()
+			So(cfg.Width, ShouldEqual, 2560)
+			So(cfg.Height, ShouldEqual, 1440)
+			So(cfg.SSHAssetID, ShouldEqual, 33)
+			So(cfg.Password, ShouldEqual, "enc")
+			So(cfg.CredentialID, ShouldEqual, 11)
+			So(cfg.Proxy, ShouldNotBeNil)
+			So(cfg.Clipboard, ShouldBeFalse)
+		})
+	})
+}
+
+func TestTargetGroupIDMounting(t *testing.T) {
+	Convey("TargetGroupID 目标父分组挂载", t, func() {
+		Convey("非空 TargetGroupID 将源分组树与无分组资产全部挂载到父分组下", func() {
+			assetRepo, groupRepo := setupMemoryRepos(t)
+			groupRepo.groups = []*group_entity.Group{
+				{ID: 100, Name: "外部迁移", ParentID: 0},
+			}
+			groupRepo.nextID = 101
+
+			// WindTerm 既有嵌套分组又有无分组项
+			data := []byte(`[
+  {"session.group":"Dogyun>物理服务器","session.label":"K3S","session.protocol":"SSH","session.target":"ops@10.0.0.1"},
+  {"session.label":"Standalone","session.protocol":"SSH","session.target":"ops@10.0.0.2"}
+]`)
+			env, err := PreviewSource(context.Background(), SourceIDWindTerm, []SourceFile{{
+				Name:    "user.sessions",
+				Content: data,
+			}})
+			So(err, ShouldBeNil)
+			So(env.Preview.Items[0].GroupName, ShouldEqual, "Dogyun > 物理服务器")
+			So(env.Preview.Items[0].Warning, ShouldBeEmpty) // 已从 target 提取用户名，不告警默认 root
+
+			res, err := ExecuteSession(testTxCtx(), env.SessionID, []int{0, 1}, ImportOptions{
+				TargetGroupID: 100,
+			})
+			So(err, ShouldBeNil)
+			So(res.Success, ShouldEqual, 2)
+
+			// 顶层 "Dogyun" 挂在 100 下，"物理服务器" 挂在 "Dogyun" 下
+			So(groupRepo.groups, ShouldHaveLength, 3)
+			So(groupRepo.groups[1].Name, ShouldEqual, "Dogyun")
+			So(groupRepo.groups[1].ParentID, ShouldEqual, 100)
+			So(groupRepo.groups[2].Name, ShouldEqual, "物理服务器")
+			So(groupRepo.groups[2].ParentID, ShouldEqual, groupRepo.groups[1].ID)
+
+			// K3S 在 "物理服务器" 下；Standalone 直接在 100 下
+			So(assetRepo.assets, ShouldHaveLength, 2)
+			So(assetRepo.assets[0].GroupID, ShouldEqual, groupRepo.groups[2].ID)
+			So(assetRepo.assets[1].GroupID, ShouldEqual, 100)
+		})
+
+		Convey("不存在的 TargetGroupID 在落库前拒绝，不创建任何资产或分组", func() {
+			assetRepo, groupRepo := setupMemoryRepos(t)
+			_, err := ImportSSHConfigSelected(testTxCtx(), []byte("Host web\n  HostName 10.0.0.1\n"), []int{0}, ImportOptions{
+				TargetGroupID: 999,
+			})
+			So(err, ShouldNotBeNil)
+			So(err.Error(), ShouldContainSubstring, "目标分组不存在")
+			So(assetRepo.assets, ShouldBeEmpty)
+			So(groupRepo.groups, ShouldBeEmpty)
+		})
+
+		Convey("负数 TargetGroupID 立即拒绝", func() {
+			setupMemoryRepos(t)
+			_, err := ImportSSHConfigSelected(testTxCtx(), []byte("Host web\n  HostName 10.0.0.1\n"), []int{0}, ImportOptions{
+				TargetGroupID: -1,
+			})
+			So(err, ShouldNotBeNil)
+		})
+	})
+}
+
+func TestPostCommitInvalidationAndJumpHostBackfill(t *testing.T) {
+	Convey("覆盖更新后仅在事务提交后触发一次连接失效，且支持跳板机回填", t, func() {
+		assetRepo, _ := setupMemoryRepos(t)
+		existing := newWindTermAsset(10, "bastion", 0, &asset_entity.SSHConfig{
+			Host: "10.0.0.1", Port: 22, Username: "ops", AuthType: asset_entity.AuthTypePassword,
+		})
+		assetRepo.assets = []*asset_entity.Asset{existing}
+		assetRepo.nextID = 11
+
+		var invalidated []int64
+		const hookName = "test-import-invalidator"
+		assetconn.RegisterInvalidator(hookName, func(_ context.Context, assetID int64) error {
+			invalidated = append(invalidated, assetID)
+			return nil
+		})
+		t.Cleanup(func() { assetconn.UnregisterForTest(hookName) })
+
+		Convey("覆盖已有资产 + 跳板机回填在提交后仅触发一次 Invalidate", func() {
+			cfg := []byte(`
+Host bastion
+  HostName 10.0.0.1
+  User ops
+
+Host internal
+  HostName 10.0.0.2
+  User deploy
+  ProxyJump bastion
+`)
+			res, err := ImportSSHConfigSelected(testTxCtx(), cfg, []int{0, 1}, ImportOptions{
+				ConflictPolicy: ConflictPolicyOverwrite,
+			})
+			So(err, ShouldBeNil)
+			So(res.Success, ShouldEqual, 2)
+			So(invalidated, ShouldResemble, []int64{10})
+
+			// 验证 internal 的 JumpHostID 已回填指向 bastion (ID=10)
+			So(assetRepo.assets, ShouldHaveLength, 2)
+			internalCfg, err := assetRepo.assets[1].GetSSHConfig()
+			So(err, ShouldBeNil)
+			So(internalCfg.JumpHostID, ShouldEqual, 10)
+		})
+
+		Convey("事务失败回滚时不触发 Invalidate", func() {
+			rollbackCtx := dbutil.WithTransactionRunner(context.Background(), func(ctx context.Context, fn func(context.Context) error) error {
+				_ = fn(ctx)
+				return errors.New("tx commit failed")
+			})
+
+			_, err := ImportSSHConfigSelected(rollbackCtx, []byte("Host bastion\n  HostName 10.0.0.1\n  User ops\n"), []int{0}, ImportOptions{
+				ConflictPolicy: ConflictPolicyOverwrite,
+			})
+			So(err, ShouldNotBeNil)
+			So(invalidated, ShouldBeEmpty)
+		})
+	})
+}
+
+func TestWindTermCrossPlatformKeyAndUserWarnings(t *testing.T) {
+	Convey("WindTerm 跨平台密钥路径与默认用户名告警矩阵", t, func() {
+		Convey("macOS 优先 ssh.identityFilePath.macos，仅 Windows 路径时回退密码并告警", func() {
+			entry := normalizeWindTermSessionForOS(windTermSession{
+				Protocol:            "SSH",
+				Target:              "10.0.0.1",
+				User:                "alice",
+				IdentityFileWindows: `C:\Users\alice\.ssh\id_rsa`,
+				IdentityFileMacOS:   "/Users/alice/.ssh/id_ed25519",
+			}, "darwin")
+			So(entry.Username, ShouldEqual, "alice")
+			So(entry.AuthType, ShouldEqual, asset_entity.AuthTypeKey)
+			So(entry.PrivateKeys, ShouldResemble, []string{"/Users/alice/.ssh/id_ed25519"})
+			So(entry.Warning, ShouldBeEmpty)
+
+			winOnly := normalizeWindTermSessionForOS(windTermSession{
+				Protocol:            "SSH",
+				Target:              "10.0.0.1",
+				User:                "alice",
+				IdentityFileWindows: `C:\Users\alice\.ssh\id_rsa`,
+			}, "darwin")
+			So(winOnly.AuthType, ShouldEqual, asset_entity.AuthTypePassword)
+			So(winOnly.PrivateKeys, ShouldBeEmpty)
+			So(winOnly.Warning, ShouldContainSubstring, "密钥路径")
+		})
+
+		Convey("Linux 优先 ssh.identityFilePath.linux 并支持通用 ssh.identityFilePath 回退", func() {
+			entry := normalizeWindTermSessionForOS(windTermSession{
+				Protocol:          "SSH",
+				Target:            "10.0.0.2",
+				SSHUser:           "ubuntu",
+				IdentityFileLinux: "/home/ubuntu/.ssh/id_rsa",
+			}, "linux")
+			So(entry.Username, ShouldEqual, "ubuntu")
+			So(entry.AuthType, ShouldEqual, asset_entity.AuthTypeKey)
+			So(entry.PrivateKeys, ShouldResemble, []string{"/home/ubuntu/.ssh/id_rsa"})
+
+			generic := normalizeWindTermSessionForOS(windTermSession{
+				Protocol:     "SSH",
+				Target:       "10.0.0.3",
+				IdentityFile: "~/.ssh/common_key",
+			}, "linux")
+			So(generic.AuthType, ShouldEqual, asset_entity.AuthTypeKey)
+			So(generic.PrivateKeys, ShouldHaveLength, 1)
+			// 未提供用户名时明确记录默认 root 提示
+			So(generic.Username, ShouldEqual, "root")
+			So(generic.Warning, ShouldContainSubstring, "root")
+		})
+
+		Convey("Windows 跳过纯 POSIX 绝对路径，保留 ~ 路径与 Windows 路径", func() {
+			posixOnly := normalizeWindTermSessionForOS(windTermSession{
+				Protocol:          "SSH",
+				Target:            "ops@10.0.0.4",
+				IdentityFileLinux: "/home/ops/.ssh/id_rsa",
+			}, "windows")
+			So(posixOnly.AuthType, ShouldEqual, asset_entity.AuthTypePassword)
+			So(posixOnly.PrivateKeys, ShouldBeEmpty)
+			So(posixOnly.Warning, ShouldContainSubstring, "密钥路径")
+
+			tilde := normalizeWindTermSessionForOS(windTermSession{
+				Protocol:          "SSH",
+				Target:            "ops@10.0.0.4",
+				IdentityFileMacOS: "~/.ssh/id_ed25519",
+			}, "windows")
+			So(tilde.AuthType, ShouldEqual, asset_entity.AuthTypeKey)
+			So(tilde.PrivateKeys, ShouldHaveLength, 1)
+			So(tilde.Warning, ShouldBeEmpty)
+		})
+	})
+}

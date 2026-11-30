@@ -14,12 +14,18 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/opskat/opskat/internal/model/entity/asset_entity"
+	"github.com/opskat/opskat/internal/model/entity/credential_entity"
 	"github.com/opskat/opskat/internal/model/entity/custom_type_entity"
+	"github.com/opskat/opskat/internal/model/entity/forward_entity"
 	"github.com/opskat/opskat/internal/model/entity/group_entity"
+	"github.com/opskat/opskat/internal/model/entity/policy_group_entity"
 	"github.com/opskat/opskat/internal/model/entity/ssh_agent_source_entity"
 	"github.com/opskat/opskat/internal/repository/asset_repo"
+	"github.com/opskat/opskat/internal/repository/credential_repo"
 	"github.com/opskat/opskat/internal/repository/custom_type_repo"
+	"github.com/opskat/opskat/internal/repository/forward_repo"
 	"github.com/opskat/opskat/internal/repository/group_repo"
+	"github.com/opskat/opskat/internal/repository/policy_group_repo"
 	"github.com/opskat/opskat/internal/repository/ssh_agent_source_repo"
 
 	. "github.com/smartystreets/goconvey/convey"
@@ -42,12 +48,19 @@ func setupBackupTest(t *testing.T) context.Context {
 	require.NoError(t, gdb.AutoMigrate(
 		&asset_entity.Asset{},
 		&group_entity.Group{},
+		&credential_entity.Credential{},
+		&policy_group_entity.PolicyGroup{},
+		&forward_entity.ForwardConfig{},
+		&forward_entity.ForwardRule{},
 		&ssh_agent_source_entity.SSHAgentSource{},
 		&custom_type_entity.CustomType{},
 	))
 	db.SetDefault(gdb)
 	asset_repo.RegisterAsset(asset_repo.NewAsset())
 	group_repo.RegisterGroup(group_repo.NewGroup())
+	credential_repo.RegisterCredential(credential_repo.NewCredential())
+	policy_group_repo.RegisterPolicyGroup(policy_group_repo.NewPolicyGroup())
+	forward_repo.RegisterForward(forward_repo.NewForward())
 	ssh_agent_source_repo.RegisterSSHAgentSource(ssh_agent_source_repo.New())
 	custom_type_repo.RegisterCustomType(custom_type_repo.New())
 	return context.Background()

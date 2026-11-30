@@ -25,19 +25,25 @@ func (webdavTarget) Available(Settings) bool {
 	return cfg != nil && cfg.WebDAVURL != ""
 }
 
-func (webdavTarget) Destination(Settings) string { return bootstrap.GetConfig().WebDAVURL }
+func (webdavTarget) Destination(Settings) string {
+	cfg := bootstrap.GetConfig()
+	if cfg == nil {
+		return ""
+	}
+	return cfg.WebDAVURL
+}
 
-func (webdavTarget) Write(_ context.Context, req WriteRequest) (string, error) {
+func (webdavTarget) Write(ctx context.Context, req WriteRequest) (string, error) {
 	cfg, err := backup_svc.StoredWebDAVConfig(credential_svc.Default())
 	if err != nil {
 		return "", err
 	}
-	if _, err := backup_svc.UploadWebDAVAutoBackup(cfg, req.Content, req.At); err != nil {
+	if _, err := backup_svc.UploadWebDAVAutoBackupContext(ctx, cfg, req.Content, req.At); err != nil {
 		return "", err
 	}
 	// 清理失败不算本次失败：新版本已经写好，旧版本多留几份无害。
-	if err := backup_svc.PruneWebDAVAutoBackups(cfg, req.Keep); err != nil {
-		logger.Default().Warn("auto backup: prune WebDAV", zap.Error(err))
+	if err := backup_svc.PruneWebDAVAutoBackupsContext(ctx, cfg, req.Keep); err != nil {
+		logger.Ctx(ctx).Warn("auto backup: prune WebDAV", zap.Error(err))
 	}
 	return "", nil
 }

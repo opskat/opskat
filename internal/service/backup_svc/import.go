@@ -13,20 +13,28 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/opskat/opskat/internal/ai/policy"
+	"github.com/opskat/opskat/internal/assetconn"
 	"github.com/opskat/opskat/internal/assettype"
 	"github.com/opskat/opskat/internal/model/entity/asset_entity"
 	"github.com/opskat/opskat/internal/model/entity/custom_type_entity"
+	"github.com/opskat/opskat/internal/model/entity/forward_entity"
 	"github.com/opskat/opskat/internal/model/entity/group_entity"
 	"github.com/opskat/opskat/internal/model/entity/policy_group_entity"
+	"github.com/opskat/opskat/internal/model/entity/ssh_agent_source_entity"
 	"github.com/opskat/opskat/internal/service/custom_type_svc"
 	"github.com/opskat/opskat/internal/sshagent"
 	"github.com/opskat/opskat/pkg/extension"
 )
 
-// Import 导入备份数据
-func Import(ctx context.Context, data *BackupData, opts *ImportOptions, crypto CredentialCrypto) (*ImportResult, error) {
+// Import 导入备份数据（不原地修改入参 data）。
+func Import(ctx context.Context, input *BackupData, opts *ImportOptions, crypto CredentialCrypto) (*ImportResult, error) {
+	if input == nil {
+		return nil, errors.New("备份数据为空")
+	}
+	data := cloneBackupData(input)
 	result := &ImportResult{}
 	isReplace := opts.Mode != "merge"
+	importInlineSecrets := data.IncludesCredentials && opts.ImportCredentials
 
 	// Agent 预检在写入前执行：重复来源 ID、缺失来源引用和畸形 Agent 字段
 	// 都在任何写入（含 replace 模式的清空）之前拒绝。
@@ -36,10 +44,13 @@ func Import(ctx context.Context, data *BackupData, opts *ImportOptions, crypto C
 		}
 	}
 
+	var replacedAssetIDs []int64
+	var invalidatedAssetIDs []int64
+
 	err := db.Ctx(ctx).Transaction(func(tx *gorm.DB) error {
 		// 1. 策略组
 		pgIDMap := make(map[int64]int64)
-		if opts.ImportPolicyGroups && len(data.PolicyGroups) > 0 {
+		if opts.ImportPolicyGroups {
 			if isReplace {
 				if err := tx.Exec("DELETE FROM policy_groups").Error; err != nil {
 					return fmt.Errorf("清除策略组失败: %w", err)
@@ -58,8 +69,8 @@ func Import(ctx context.Context, data *BackupData, opts *ImportOptions, crypto C
 
 		// 2. SSH Agent 来源（先建来源，再建 Agent 认证资产）
 		agentSourceIDMap := make(map[int64]int64)
-		if opts.ImportAssets && len(data.AgentSources) > 0 {
-			if isReplace {
+		if opts.ImportAssets {
+			if isReplace && (len(data.Assets) > 0 || len(data.AgentSources) > 0) {
 				if err := tx.Exec("DELETE FROM ssh_agent_sources").Error; err != nil {
 					return fmt.Errorf("清除 SSH Agent 来源失败: %w", err)
 				}
@@ -77,63 +88,64 @@ func Import(ctx context.Context, data *BackupData, opts *ImportOptions, crypto C
 
 		// 3. 凭据
 		credIDMap := make(map[int64]int64)
-		if opts.ImportCredentials && len(data.Credentials) > 0 && crypto != nil {
+		if opts.ImportCredentials {
 			if isReplace {
 				if err := tx.Exec("DELETE FROM credentials").Error; err != nil {
 					return fmt.Errorf("清除凭据失败: %w", err)
 				}
 			}
-			for _, bc := range data.Credentials {
-				oldID := bc.ID
-				cred := bc.Credential
-				cred.ID = 0
-				// 重新加密
-				if bc.PlainPassword != "" {
-					encrypted, err := crypto.Encrypt(bc.PlainPassword)
-					if err != nil {
-						return fmt.Errorf("加密密码失败: %w", err)
+			if len(data.Credentials) > 0 {
+				if crypto == nil {
+					return errors.New("导入凭据失败: 缺少加密服务")
+				}
+				for _, bc := range data.Credentials {
+					oldID := bc.ID
+					cred := bc.Credential
+					cred.ID = 0
+					if bc.PlainPassword != "" {
+						encrypted, err := crypto.Encrypt(bc.PlainPassword)
+						if err != nil {
+							return fmt.Errorf("加密密码失败: %w", err)
+						}
+						cred.Password = encrypted
 					}
-					cred.Password = encrypted
-				}
-				if bc.PlainPrivateKey != "" {
-					encrypted, err := crypto.Encrypt(bc.PlainPrivateKey)
-					if err != nil {
-						return fmt.Errorf("加密私钥失败: %w", err)
+					if bc.PlainPrivateKey != "" {
+						encrypted, err := crypto.Encrypt(bc.PlainPrivateKey)
+						if err != nil {
+							return fmt.Errorf("加密私钥失败: %w", err)
+						}
+						cred.PrivateKey = encrypted
 					}
-					cred.PrivateKey = encrypted
-				}
-				if bc.PlainPassphrase != "" {
-					encrypted, err := crypto.Encrypt(bc.PlainPassphrase)
-					if err != nil {
-						return fmt.Errorf("加密 passphrase 失败: %w", err)
+					if bc.PlainPassphrase != "" {
+						encrypted, err := crypto.Encrypt(bc.PlainPassphrase)
+						if err != nil {
+							return fmt.Errorf("加密 passphrase 失败: %w", err)
+						}
+						cred.Passphrase = encrypted
 					}
-					cred.Passphrase = encrypted
+					if err := tx.Create(&cred).Error; err != nil {
+						return fmt.Errorf("创建凭据 %s 失败: %w", cred.Name, err)
+					}
+					credIDMap[oldID] = cred.ID
+					result.CredentialsImported++
 				}
-				if err := tx.Create(&cred).Error; err != nil {
-					return fmt.Errorf("创建凭据 %s 失败: %w", cred.Name, err)
-				}
-				credIDMap[oldID] = cred.ID
-				result.CredentialsImported++
 			}
 		}
 
 		// 4. 自定义类型。以标识（slug）而非自增 ID 跨库引用（Design decision 13），
 		// 不需要像其他实体那样维护 ID 重映射表：replace 模式用备份替换本地类型，但不删
-		// 导入后仍留在本地的资产在用的类型（Design decision 14：不出现没有类型的孤儿资产）——
-		// 备份里有资产时本地资产全被替换，类型随之全部清掉；备份里没有资产时本地资产都留下，
-		// 它们在用的类型保留本地版本。merge 模式标识已存在时同样保留本地版本，备份中的资产
-		// 按标识绑定到本地版本（因此出现的缺值按“新增必填字段”的规则展示，见
-		// custom_type_svc.ResolveAsset）。localTypesBySlug 记下保留的本地版本：资产的值要按
-		// 它的字段结构存储。
+		// 导入后仍留在本地的活跃资产（status = 1）在用的类型（Design decision 14：不出现
+		// 没有类型的孤儿资产）——备份里有资产时本地资产全被替换，类型随之全部清掉；备份里
+		// 没有资产时本地活跃资产都留下，它们在用的类型保留本地版本。
 		localTypesBySlug := make(map[string]*custom_type_entity.CustomType)
-		if opts.ImportAssets && len(data.CustomTypes) > 0 {
+		if opts.ImportAssets {
 			localAssetsSurvive := !isReplace || len(data.Assets) == 0
 			if isReplace {
 				var wipe *gorm.DB
 				if localAssetsSurvive {
 					wipe = tx.Exec(`DELETE FROM custom_types WHERE slug NOT IN (
-						SELECT json_extract(config, '$.custom_type') FROM assets WHERE type = ? AND json_extract(config, '$.custom_type') IS NOT NULL)`,
-						asset_entity.AssetTypeGeneric)
+						SELECT json_extract(config, '$.custom_type') FROM assets WHERE type = ? AND status = ? AND json_extract(config, '$.custom_type') IS NOT NULL)`,
+						asset_entity.AssetTypeGeneric, asset_entity.StatusActive)
 				} else {
 					wipe = tx.Exec("DELETE FROM custom_types")
 				}
@@ -142,8 +154,6 @@ func Import(ctx context.Context, data *BackupData, opts *ImportOptions, crypto C
 				}
 			}
 			for _, ct := range data.CustomTypes {
-				// 备份是外部输入：类型定义过与保存类型相同的实体校验，执行器与权限判定
-				// 都以"保存时已校验"为前提。
 				if err := ct.Validate(); err != nil {
 					return fmt.Errorf("%s: %w", policy.PolicyFmt(ctx,
 						"custom type %s in the backup is invalid", "备份中的自定义类型 %s 无效", ct.Slug), err)
@@ -159,8 +169,6 @@ func Import(ctx context.Context, data *BackupData, opts *ImportOptions, crypto C
 						return fmt.Errorf("检查自定义类型 %s 是否存在失败: %w", ct.Slug, err)
 					}
 				}
-				// 标识在这台机器上是否可用同样要查（另一台机器上合法的标识可能与这边某个扩展
-				// 声明的类型重名）：重名的标识会被那个类型遮蔽，扩展类型下次又因它注册失败。
 				reserved, taken, err := custom_type_svc.CustomType().ReservedSlug(ct.Slug)
 				if err != nil {
 					return fmt.Errorf("检查自定义类型 %s 的标识是否可用失败: %w", ct.Slug, err)
@@ -184,10 +192,6 @@ func Import(ctx context.Context, data *BackupData, opts *ImportOptions, crypto C
 				result.CustomTypesImported++
 			}
 		}
-		// 备份里的值是什么形态（明文 / 已清空）按备份导出时的字段结构判定（见 export.go 的
-		// decryptGenericSecrets/stripGenericSecrets 同一约定），所以用 data.CustomTypes 里
-		// 随备份带的定义；值怎么存则按资产最终绑定的版本（合并模式保留的本地版本，见下面
-		// 资产一步的通用资产分支）。
 		customTypesBySlug := make(map[string]*custom_type_entity.CustomType, len(data.CustomTypes))
 		for _, ct := range data.CustomTypes {
 			customTypesBySlug[ct.Slug] = ct
@@ -195,8 +199,8 @@ func Import(ctx context.Context, data *BackupData, opts *ImportOptions, crypto C
 
 		// 5. 分组
 		groupIDMap := make(map[int64]int64)
-		if opts.ImportAssets && len(data.Groups) > 0 {
-			if isReplace {
+		if opts.ImportAssets {
+			if isReplace && (len(data.Assets) > 0 || len(data.Groups) > 0) {
 				if err := tx.Exec("DELETE FROM groups").Error; err != nil {
 					return fmt.Errorf("清除分组失败: %w", err)
 				}
@@ -208,10 +212,11 @@ func Import(ctx context.Context, data *BackupData, opts *ImportOptions, crypto C
 				if g.ParentID > 0 {
 					if newID, ok := groupIDMap[g.ParentID]; ok {
 						g.ParentID = newID
+					} else {
+						g.ParentID = 0
 					}
 				}
-				// 回填策略组引用
-				remapGroupPolicyGroupIDs(g, pgIDMap)
+				RemapGroupPolicyGroupIDs(g, pgIDMap)
 				if err := tx.Create(g).Error; err != nil {
 					return fmt.Errorf("创建分组 %s 失败: %w", g.Name, err)
 				}
@@ -224,6 +229,11 @@ func Import(ctx context.Context, data *BackupData, opts *ImportOptions, crypto C
 		assetIDMap := make(map[int64]int64)
 		if opts.ImportAssets && len(data.Assets) > 0 {
 			if isReplace {
+				if err := tx.Model(&asset_entity.Asset{}).
+					Where("status = ?", asset_entity.StatusActive).
+					Pluck("id", &replacedAssetIDs).Error; err != nil {
+					return fmt.Errorf("查询待替换资产失败: %w", err)
+				}
 				if err := tx.Exec("DELETE FROM assets").Error; err != nil {
 					return fmt.Errorf("清除资产失败: %w", err)
 				}
@@ -235,154 +245,19 @@ func Import(ctx context.Context, data *BackupData, opts *ImportOptions, crypto C
 				if a.GroupID > 0 {
 					if newID, ok := groupIDMap[a.GroupID]; ok {
 						a.GroupID = newID
+					} else {
+						a.GroupID = 0
 					}
 				}
-				// 回填策略组引用
 				remapAssetPolicyGroupIDs(a, pgIDMap)
-				// 处理 Config 中的凭据、Agent 来源引用与密码重加密
-				switch {
-				case a.IsSSH() && a.Config != "":
-					cfg, err := a.GetSSHConfig()
-					if err == nil {
-						// 回填 CredentialID
-						if cfg.CredentialID > 0 {
-							if newID, ok := credIDMap[cfg.CredentialID]; ok {
-								cfg.CredentialID = newID
-							} else if !opts.ImportCredentials {
-								cfg.CredentialID = 0
-							}
-						}
-						// Agent 来源引用重映射：旧来源 ID → 新来源 ID（预检保证可映射）
-						if cfg.AuthType == asset_entity.AuthTypeAgent && cfg.AgentSourceID > 0 {
-							if newID, ok := agentSourceIDMap[cfg.AgentSourceID]; ok {
-								cfg.AgentSourceID = newID
-							}
-						}
-						if cfg.AgentForwarding && cfg.AgentForwardSourceID > 0 {
-							if newID, ok := agentSourceIDMap[cfg.AgentForwardSourceID]; ok {
-								cfg.AgentForwardSourceID = newID
-							}
-						}
-						// 重新加密内联密码
-						if data.IncludesCredentials && cfg.Password != "" && crypto != nil {
-							encrypted, encErr := crypto.Encrypt(cfg.Password)
-							if encErr != nil {
-								logger.Default().Warn("re-encrypt ssh password", zap.Error(encErr))
-							} else {
-								cfg.Password = encrypted
-							}
-						}
-						// 代理密码
-						if data.IncludesCredentials && cfg.Proxy != nil && cfg.Proxy.Password != "" && crypto != nil {
-							encrypted, encErr := crypto.Encrypt(cfg.Proxy.Password)
-							if encErr != nil {
-								logger.Default().Warn("re-encrypt proxy password", zap.Error(encErr))
-							} else {
-								cfg.Proxy.Password = encrypted
-							}
-						}
-						if err := a.SetSSHConfig(cfg); err != nil {
-							logger.Default().Warn("set ssh config in import", zap.Error(err))
-						}
-					}
-				case a.IsDatabase() && a.Config != "":
-					cfg, err := a.GetDatabaseConfig()
-					if err == nil {
-						if data.IncludesCredentials && cfg.Password != "" && crypto != nil {
-							encrypted, encErr := crypto.Encrypt(cfg.Password)
-							if encErr != nil {
-								logger.Default().Warn("re-encrypt db password", zap.Error(encErr))
-							} else {
-								cfg.Password = encrypted
-							}
-						}
-						if err := a.SetDatabaseConfig(cfg); err != nil {
-							logger.Default().Warn("set db config in import", zap.Error(err))
-						}
-					}
-				case a.IsRedis() && a.Config != "":
-					cfg, err := a.GetRedisConfig()
-					if err == nil {
-						if data.IncludesCredentials && cfg.Password != "" && crypto != nil {
-							encrypted, encErr := crypto.Encrypt(cfg.Password)
-							if encErr != nil {
-								logger.Default().Warn("re-encrypt redis password", zap.Error(encErr))
-							} else {
-								cfg.Password = encrypted
-							}
-						}
-						if data.IncludesCredentials && cfg.SentinelPassword != "" && crypto != nil {
-							encrypted, encErr := crypto.Encrypt(cfg.SentinelPassword)
-							if encErr != nil {
-								logger.Default().Warn("re-encrypt redis sentinel password", zap.Error(encErr))
-							} else {
-								cfg.SentinelPassword = encrypted
-							}
-						}
-						if err := a.SetRedisConfig(cfg); err != nil {
-							logger.Default().Warn("set redis config in import", zap.Error(err))
-						}
-					}
-				case a.IsGeneric() && a.Config != "":
-					cfg, err := a.GetGenericConfig()
-					if err == nil {
-						backupCT := customTypesBySlug[cfg.CustomType]
-						// 资产绑定的版本：合并模式保留的本地版本，否则是随备份导入的版本。
-						storeCT := backupCT
-						if local, ok := localTypesBySlug[cfg.CustomType]; ok {
-							storeCT = local
-						}
-						for name, v := range cfg.Values {
-							var storeField custom_type_entity.Field
-							if storeCT != nil {
-								f, ok := storeCT.FieldByName(name)
-								if !ok {
-									// 绑定的版本没有这个字段：值随之删除（与删除字段同一规则）。
-									delete(cfg.Values, name)
-									continue
-								}
-								storeField = f
-							}
-							if v.CredentialID > 0 {
-								if storeCT != nil && !storeField.Secret {
-									// 绑定的版本把它定义成普通字段：普通字段只有明文一种形态
-									// （GenericValue 的存储约定），引用不能留在上面，值按缺值处理。
-									delete(cfg.Values, name)
-									continue
-								}
-								// 托管凭据引用重映射：与 SSH 的 cfg.CredentialID 同一套机制。
-								if newID, ok := credIDMap[v.CredentialID]; ok {
-									v.CredentialID = newID
-								} else if !opts.ImportCredentials {
-									v.CredentialID = 0
-								}
-								cfg.Values[name] = v
-								continue
-							}
-							if backupCT == nil {
-								continue
-							}
-							backupField, ok := backupCT.FieldByName(name)
-							if !ok {
-								continue
-							}
-							// 备份里普通字段是明文；密钥字段含凭据时已解密为明文（export.go 的
-							// decryptGenericSecrets），不含凭据时已清空。绑定版本上是密钥的字段
-							// 重新加密，是普通字段的保持明文。
-							plain := !backupField.Secret || data.IncludesCredentials
-							if plain && storeField.Secret && v.Value != "" && crypto != nil {
-								// 加密失败不能继续：继续就是把明文写进密钥字段。
-								encrypted, encErr := crypto.Encrypt(v.Value)
-								if encErr != nil {
-									return fmt.Errorf("重新加密资产 %s 的密钥字段 %s 失败: %w", a.Name, name, encErr)
-								}
-								cfg.Values[name] = asset_entity.GenericValue{Value: encrypted}
-							}
-						}
-						if err := a.SetGenericConfig(cfg); err != nil {
-							return fmt.Errorf("写回资产 %s 的通用资产配置失败: %w", a.Name, err)
-						}
-					}
+				if err := remapSSHAgentSourceRefs(a, agentSourceIDMap); err != nil {
+					return fmt.Errorf("重映射资产 %s 的 SSH Agent 来源失败: %w", a.Name, err)
+				}
+				if err := prepareAssetSecretsAndCredsForImport(
+					ctx, a, importInlineSecrets, opts.ImportCredentials,
+					credIDMap, customTypesBySlug, localTypesBySlug, crypto,
+				); err != nil {
+					return err
 				}
 
 				if err := tx.Create(a).Error; err != nil {
@@ -403,8 +278,14 @@ func Import(ctx context.Context, data *BackupData, opts *ImportOptions, crypto C
 		}
 
 		// 7. 端口转发
-		if opts.ImportForwards && len(data.Forwards) > 0 {
+		if opts.ImportForwards {
 			if isReplace {
+				if len(replacedAssetIDs) == 0 {
+					var fwdAssetIDs []int64
+					if err := tx.Model(&forward_entity.ForwardConfig{}).Distinct("asset_id").Pluck("asset_id", &fwdAssetIDs).Error; err == nil {
+						invalidatedAssetIDs = append(invalidatedAssetIDs, fwdAssetIDs...)
+					}
+				}
 				if err := tx.Exec("DELETE FROM forward_rules").Error; err != nil {
 					return fmt.Errorf("清除转发规则失败: %w", err)
 				}
@@ -415,7 +296,6 @@ func Import(ctx context.Context, data *BackupData, opts *ImportOptions, crypto C
 			for _, bf := range data.Forwards {
 				newAssetID, ok := assetIDMap[bf.AssetID]
 				if !ok {
-					// 合并模式下资产可能已存在，尝试按名字匹配
 					continue
 				}
 				config := bf.ForwardConfig
@@ -435,10 +315,36 @@ func Import(ctx context.Context, data *BackupData, opts *ImportOptions, crypto C
 			}
 		}
 
+		// 若替换了凭据但未替换资产，现有活跃资产可能缓存了旧凭据，提交后失效连接池。
+		if isReplace && opts.ImportCredentials && len(replacedAssetIDs) == 0 {
+			var activeIDs []int64
+			if err := tx.Model(&asset_entity.Asset{}).Where("status = ?", asset_entity.StatusActive).Pluck("id", &activeIDs).Error; err == nil {
+				invalidatedAssetIDs = append(invalidatedAssetIDs, activeIDs...)
+			}
+		}
+
 		return nil
 	})
 	if err != nil {
 		return nil, err
+	}
+
+	// 事务提交后清理被替换资产的运行中会话与连接池
+	closedSet := make(map[int64]bool, len(replacedAssetIDs))
+	for _, id := range replacedAssetIDs {
+		if id <= 0 || closedSet[id] {
+			continue
+		}
+		closedSet[id] = true
+		assetconn.CloseAsset(ctx, id)
+	}
+	invalidatedSet := make(map[int64]bool, len(invalidatedAssetIDs))
+	for _, id := range invalidatedAssetIDs {
+		if id <= 0 || closedSet[id] || invalidatedSet[id] {
+			continue
+		}
+		invalidatedSet[id] = true
+		assetconn.InvalidateAsset(ctx, id)
 	}
 
 	// 8. 客户端设置透传
@@ -450,6 +356,230 @@ func Import(ctx context.Context, data *BackupData, opts *ImportOptions, crypto C
 	}
 
 	return result, nil
+}
+
+func remapSSHAgentSourceRefs(a *asset_entity.Asset, agentSourceIDMap map[int64]int64) error {
+	if !a.IsSSH() || a.Config == "" {
+		return nil
+	}
+	cfg, err := a.GetSSHConfig()
+	if err != nil {
+		return nil //nolint:nilerr // malformed config preserves lenient import
+	}
+	changed := false
+	if cfg.AuthType == asset_entity.AuthTypeAgent && cfg.AgentSourceID > 0 {
+		next := agentSourceIDMap[cfg.AgentSourceID]
+		if cfg.AgentSourceID != next {
+			cfg.AgentSourceID = next
+			changed = true
+		}
+	}
+	if cfg.AgentForwarding && cfg.AgentForwardSourceID > 0 {
+		next := agentSourceIDMap[cfg.AgentForwardSourceID]
+		if cfg.AgentForwardSourceID != next {
+			cfg.AgentForwardSourceID = next
+			changed = true
+		}
+	}
+	if !changed {
+		return nil
+	}
+	return a.SetSSHConfig(cfg)
+}
+
+// prepareAssetSecretsAndCredsForImport handles credential ID remapping/zeroing and secret
+// stripping or re-encryption via BackupCodec. Any encryption failure returns an error so
+// plaintext is never written into SQLite.
+func prepareAssetSecretsAndCredsForImport(
+	ctx context.Context,
+	a *asset_entity.Asset,
+	importInlineSecrets bool,
+	importCredentials bool,
+	credIDMap map[int64]int64,
+	customTypesBySlug map[string]*custom_type_entity.CustomType,
+	localTypesBySlug map[string]*custom_type_entity.CustomType,
+	crypto CredentialCrypto,
+) error {
+	if a == nil || a.Config == "" {
+		return nil
+	}
+
+	lookupBackupCT := func(slug string) (*custom_type_entity.CustomType, error) {
+		return customTypesBySlug[slug], nil
+	}
+	encryptFn := func(field, plain string) (string, error) {
+		if crypto == nil {
+			return "", fmt.Errorf("重新加密资产 %s 的密钥字段 %s 失败: 缺少加密服务", a.Name, field)
+		}
+		encrypted, err := crypto.Encrypt(plain)
+		if err != nil {
+			return "", fmt.Errorf("重新加密资产 %s 的密钥字段 %s 失败: %w", a.Name, field, err)
+		}
+		return encrypted, nil
+	}
+	stripFn := func(string, string) (string, error) { return "", nil }
+	remapCredFn := func(oldID int64) int64 {
+		if !importCredentials || oldID <= 0 {
+			return 0
+		}
+		if newID, ok := credIDMap[oldID]; ok {
+			return newID
+		}
+		return 0
+	}
+
+	// Generic asset bound to a surviving local custom type whose field schema may differ
+	// from the backup's custom type definition.
+	if a.IsGeneric() {
+		if cfg, err := a.GetGenericConfig(); err == nil {
+			if localCT, hasLocal := localTypesBySlug[cfg.CustomType]; hasLocal {
+				if !importInlineSecrets {
+					if err := visitAssetSecrets(ctx, a, assettype.BackupCodecOptions{
+						Strip: true, CustomType: lookupBackupCT,
+					}, stripFn); err != nil {
+						return err
+					}
+				}
+				if err := reconcileGenericValuesToLocalType(a, localCT); err != nil {
+					return err
+				}
+				if err := visitAssetCredentialRefs(a, remapCredFn); err != nil {
+					return err
+				}
+				lookupLocalCT := func(slug string) (*custom_type_entity.CustomType, error) {
+					if slug == cfg.CustomType {
+						return localCT, nil
+					}
+					return nil, nil
+				}
+				return visitAssetSecrets(ctx, a, assettype.BackupCodecOptions{CustomType: lookupLocalCT}, encryptFn)
+			}
+		}
+	}
+
+	if err := visitAssetCredentialRefs(a, remapCredFn); err != nil {
+		return err
+	}
+	if importInlineSecrets {
+		return visitAssetSecrets(ctx, a, assettype.BackupCodecOptions{CustomType: lookupBackupCT}, encryptFn)
+	}
+	return visitAssetSecrets(ctx, a, assettype.BackupCodecOptions{Strip: true, CustomType: lookupBackupCT}, stripFn)
+}
+
+// reconcileGenericValuesToLocalType aligns a generic asset's values to the surviving
+// local custom type: drops removed fields and drops credential refs on non-secret fields.
+func reconcileGenericValuesToLocalType(a *asset_entity.Asset, localCT *custom_type_entity.CustomType) error {
+	cfg, err := a.GetGenericConfig()
+	if err != nil {
+		return nil //nolint:nilerr // malformed config preserves lenient import
+	}
+	changed := false
+	for name, v := range cfg.Values {
+		f, ok := localCT.FieldByName(name)
+		if !ok {
+			delete(cfg.Values, name)
+			changed = true
+			continue
+		}
+		if v.CredentialID > 0 && !f.Secret {
+			delete(cfg.Values, name)
+			changed = true
+		}
+	}
+	if !changed {
+		return nil
+	}
+	return a.SetGenericConfig(cfg)
+}
+
+func cloneBackupData(src *BackupData) *BackupData {
+	if src == nil {
+		return nil
+	}
+	out := &BackupData{
+		Version:             src.Version,
+		ExportedAt:          src.ExportedAt,
+		IncludesCredentials: src.IncludesCredentials,
+	}
+	if src.Shortcuts != nil {
+		out.Shortcuts = append(json.RawMessage(nil), src.Shortcuts...)
+	}
+	if src.CustomThemes != nil {
+		out.CustomThemes = append(json.RawMessage(nil), src.CustomThemes...)
+	}
+	if src.Groups != nil {
+		out.Groups = make([]*group_entity.Group, len(src.Groups))
+		for i, g := range src.Groups {
+			if g != nil {
+				cp := *g
+				out.Groups[i] = &cp
+			}
+		}
+	}
+	if src.Assets != nil {
+		out.Assets = make([]*asset_entity.Asset, len(src.Assets))
+		for i, a := range src.Assets {
+			if a != nil {
+				cp := *a
+				out.Assets[i] = &cp
+			}
+		}
+	}
+	if src.Credentials != nil {
+		out.Credentials = make([]*BackupCredential, len(src.Credentials))
+		for i, c := range src.Credentials {
+			if c != nil {
+				cp := *c
+				out.Credentials[i] = &cp
+			}
+		}
+	}
+	if src.AgentSources != nil {
+		out.AgentSources = make([]*ssh_agent_source_entity.SSHAgentSource, len(src.AgentSources))
+		for i, s := range src.AgentSources {
+			if s != nil {
+				cp := *s
+				out.AgentSources[i] = &cp
+			}
+		}
+	}
+	if src.PolicyGroups != nil {
+		out.PolicyGroups = make([]*policy_group_entity.PolicyGroup, len(src.PolicyGroups))
+		for i, pg := range src.PolicyGroups {
+			if pg != nil {
+				cp := *pg
+				out.PolicyGroups[i] = &cp
+			}
+		}
+	}
+	if src.Forwards != nil {
+		out.Forwards = make([]*BackupForward, len(src.Forwards))
+		for i, bf := range src.Forwards {
+			if bf != nil {
+				cp := *bf
+				if bf.Rules != nil {
+					cp.Rules = make([]*forward_entity.ForwardRule, len(bf.Rules))
+					for j, r := range bf.Rules {
+						if r != nil {
+							rcp := *r
+							cp.Rules[j] = &rcp
+						}
+					}
+				}
+				out.Forwards[i] = &cp
+			}
+		}
+	}
+	if src.CustomTypes != nil {
+		out.CustomTypes = make([]*custom_type_entity.CustomType, len(src.CustomTypes))
+		for i, ct := range src.CustomTypes {
+			if ct != nil {
+				cp := *ct
+				out.CustomTypes[i] = &cp
+			}
+		}
+	}
+	return out
 }
 
 // precheckAgentSources 在写入前拒绝来源/资产中的 Agent 引用问题：
@@ -499,11 +629,20 @@ func precheckAgentSources(data *BackupData) error {
 
 // --- 导入辅助函数 ---
 
-// remapGroupPolicyGroupIDs 回填分组中策略的 Groups 引用
-func remapGroupPolicyGroupIDs(g *group_entity.Group, pgIDMap map[int64]int64) {
+// RemapGroupPolicyGroupIDs 回填分组全部 9 个策略列的 Groups 引用，移除任何未命中映射的用户自定义 ID。
+func RemapGroupPolicyGroupIDs(g *group_entity.Group, pgIDMap map[int64]int64) {
+	if g == nil {
+		return
+	}
 	g.CmdPolicy = remapPolicyGroupRefs(g.CmdPolicy, pgIDMap)
 	g.QryPolicy = remapPolicyGroupRefs(g.QryPolicy, pgIDMap)
 	g.RdsPolicy = remapPolicyGroupRefs(g.RdsPolicy, pgIDMap)
+	g.MgoPolicy = remapPolicyGroupRefs(g.MgoPolicy, pgIDMap)
+	g.KfkPolicy = remapPolicyGroupRefs(g.KfkPolicy, pgIDMap)
+	g.K8sPol = remapPolicyGroupRefs(g.K8sPol, pgIDMap)
+	g.EtdPolicy = remapPolicyGroupRefs(g.EtdPolicy, pgIDMap)
+	g.OssPolicy = remapPolicyGroupRefs(g.OssPolicy, pgIDMap)
+	g.ExtPolicy = remapExtPolicyGroupRefs(g.ExtPolicy, pgIDMap)
 }
 
 // remapAssetPolicyGroupIDs 回填资产中策略的 Groups 引用
@@ -727,9 +866,37 @@ func remapProxyChainSSHRefs(ctx context.Context, assetName string, chainRaw json
 	return newChainRaw, true
 }
 
-// remapPolicyGroupRefs 替换策略 JSON 中的 groups ID 引用
+// remapExtPolicyGroupRefs 重映射扩展策略面 map（{<policyType>: ExtensionPolicy}）中的策略组 ID。
+func remapExtPolicyGroupRefs(extPolicyJSON string, pgIDMap map[int64]int64) string {
+	if extPolicyJSON == "" {
+		return extPolicyJSON
+	}
+	var faces map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(extPolicyJSON), &faces); err != nil {
+		return extPolicyJSON
+	}
+	changed := false
+	for face, raw := range faces {
+		remapped := remapPolicyGroupRefs(string(raw), pgIDMap)
+		if remapped != string(raw) {
+			faces[face] = json.RawMessage(remapped)
+			changed = true
+		}
+	}
+	if !changed {
+		return extPolicyJSON
+	}
+	out, err := json.Marshal(faces)
+	if err != nil {
+		return extPolicyJSON
+	}
+	return string(out)
+}
+
+// remapPolicyGroupRefs 替换策略 JSON 中的 groups ID 引用：内置/扩展组保留，
+// 命中的自定义数字 ID 重映射为新 ID，未命中的自定义数字 ID 显式移除以防跨库串号。
 func remapPolicyGroupRefs(policyJSON string, pgIDMap map[int64]int64) string {
-	if policyJSON == "" || len(pgIDMap) == 0 {
+	if policyJSON == "" {
 		return policyJSON
 	}
 	var raw map[string]json.RawMessage
@@ -745,23 +912,31 @@ func remapPolicyGroupRefs(policyJSON string, pgIDMap map[int64]int64) string {
 		return policyJSON
 	}
 	changed := false
-	for i, id := range groups {
-		if policy_group_entity.IsBuiltinID(id) {
+	kept := make([]string, 0, len(groups))
+	for _, id := range groups {
+		if policy_group_entity.IsBuiltinID(id) || policy_group_entity.IsExtensionID(id) {
+			kept = append(kept, id)
 			continue
 		}
 		oldID, err := strconv.ParseInt(id, 10, 64)
 		if err != nil {
+			kept = append(kept, id)
 			continue
 		}
 		if newID, ok := pgIDMap[oldID]; ok {
-			groups[i] = strconv.FormatInt(newID, 10)
+			nextID := strconv.FormatInt(newID, 10)
+			if nextID != id {
+				changed = true
+			}
+			kept = append(kept, nextID)
+		} else {
 			changed = true
 		}
 	}
 	if !changed {
 		return policyJSON
 	}
-	newGroupsRaw, err := json.Marshal(groups)
+	newGroupsRaw, err := json.Marshal(kept)
 	if err != nil {
 		return policyJSON
 	}
@@ -799,5 +974,6 @@ func sortGroups(groups []*group_entity.Group) []*group_entity.Group {
 			break
 		}
 	}
+
 	return sorted
 }

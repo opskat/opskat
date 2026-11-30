@@ -100,3 +100,88 @@ func TestDecryptBackupErrors(t *testing.T) {
 		})
 	})
 }
+
+func TestCryptoHardeningAndEnvelopeV2(t *testing.T) {
+	Convey("加密备份安全加固与 Version 2 AAD 信封", t, func() {
+		plain := []byte(`{"version":"1.0","assets":[{"name":"box"}]}`)
+
+		Convey("EncryptBackup 拒绝空密码", func() {
+			_, err := EncryptBackup(plain, "")
+			So(err, ShouldNotBeNil)
+		})
+
+		Convey("EncryptBackup 生成 Version 2 信封，篡改任意信封元数据均拒绝解密", func() {
+			enc, err := EncryptBackup(plain, "strong-pass")
+			So(err, ShouldBeNil)
+
+			var env EncryptedBackup
+			So(json.Unmarshal(enc, &env), ShouldBeNil)
+			So(env.Version, ShouldEqual, 2)
+
+			// 正常解密
+			dec, err := DecryptBackup(enc, "strong-pass")
+			So(err, ShouldBeNil)
+			So(dec, ShouldResemble, plain)
+
+			// 篡改 Version（如降级到 1）或 KDF/Encryption 元数据
+			tamperCases := []struct {
+				name   string
+				mutate func(*EncryptedBackup)
+			}{
+				{"format", func(e *EncryptedBackup) { e.Format = "other-format" }},
+				{"downgrade version to 1", func(e *EncryptedBackup) { e.Version = 1 }},
+				{"kdf algorithm", func(e *EncryptedBackup) { e.KDF.Algorithm = "pbkdf2" }},
+				{"encryption algorithm", func(e *EncryptedBackup) { e.Encryption.Algorithm = "aes-128-gcm" }},
+			}
+			for _, tc := range tamperCases {
+				tampered := env
+				tc.mutate(&tampered)
+				raw, mErr := json.Marshal(tampered)
+				So(mErr, ShouldBeNil)
+				_, dErr := DecryptBackup(raw, "strong-pass")
+				So(dErr, ShouldNotBeNil)
+			}
+		})
+
+		Convey("DecryptBackup 完整兼容既有 Version 1（无 AAD）加密备份", func() {
+			// 手工构造一个合规的 Version 1（无 AAD）信封
+			v1, err := encryptBackupV1ForTest(plain, "legacy-pass")
+			So(err, ShouldBeNil)
+			dec, err := DecryptBackup(v1, "legacy-pass")
+			So(err, ShouldBeNil)
+			So(dec, ShouldResemble, plain)
+		})
+
+		Convey("DecryptBackup 拒绝畸形参数与越界 KDF/Nonce（不 Panic、不 OOM）", func() {
+			validEnc, err := EncryptBackup(plain, "strong-pass")
+			So(err, ShouldBeNil)
+			var base EncryptedBackup
+			So(json.Unmarshal(validEnc, &base), ShouldBeNil)
+
+			invalidCases := []struct {
+				name   string
+				mutate func(*EncryptedBackup)
+			}{
+				{"time=0", func(e *EncryptedBackup) { e.KDF.Time = 0 }},
+				{"time=17", func(e *EncryptedBackup) { e.KDF.Time = 17 }},
+				{"memory too small", func(e *EncryptedBackup) { e.KDF.Memory = 4 * 1024 }},
+				{"memory OOM", func(e *EncryptedBackup) { e.KDF.Memory = 1024 * 1024 }},
+				{"threads=0", func(e *EncryptedBackup) { e.KDF.Threads = 0 }},
+				{"threads=17", func(e *EncryptedBackup) { e.KDF.Threads = 17 }},
+				{"nonce wrong length", func(e *EncryptedBackup) { e.Encryption.Nonce = "AAAA" }},
+				{"unknown kdf", func(e *EncryptedBackup) { e.KDF.Algorithm = "scrypt" }},
+				{"unknown cipher", func(e *EncryptedBackup) { e.Encryption.Algorithm = "chacha20" }},
+			}
+			for _, tc := range invalidCases {
+				bad := base
+				tc.mutate(&bad)
+				raw, mErr := json.Marshal(bad)
+				So(mErr, ShouldBeNil)
+				So(func() {
+					_, dErr := DecryptBackup(raw, "strong-pass")
+					So(dErr, ShouldNotBeNil)
+				}, ShouldNotPanic)
+			}
+		})
+	})
+}

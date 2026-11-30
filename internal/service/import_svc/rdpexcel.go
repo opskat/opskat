@@ -10,9 +10,108 @@ import (
 	"github.com/xuri/excelize/v2"
 
 	"github.com/opskat/opskat/internal/model/entity/asset_entity"
-	"github.com/opskat/opskat/internal/repository/group_repo"
-	"github.com/opskat/opskat/internal/service/asset_svc"
 )
+
+// Excel 安全解析上限（防 zip-bomb 与超大表 OOM）
+const (
+	MaxExcelUnzipSize    = 50 << 20 // 50 MiB 最大解压后总大小
+	MaxExcelUnzipXMLSize = 16 << 20 // 16 MiB 单 XML 内存解压上限
+	MaxExcelRows         = 5000     // 有效数据行上限
+	MaxExcelScannedRows  = 50000    // 扫描物理行上限（防百万空行拖死）
+
+	rdpExcelTemplateFilename = "rdp-import-template.xlsx"
+)
+
+func init() {
+	RegisterImporter(rdpExcelImporter{})
+}
+
+type rdpExcelImporter struct{}
+
+func (rdpExcelImporter) Descriptor() ImporterDescriptor {
+	return ImporterDescriptor{
+		ID:        SourceIDRDPExcel,
+		AssetType: asset_entity.AssetTypeRDP,
+		FileFilters: []FileFilter{
+			{DisplayName: "Excel Files", Pattern: "*.xlsx"},
+			{DisplayName: "All Files", Pattern: "*"},
+		},
+		Extensions:  []string{".xlsx"},
+		MultiFile:   false,
+		CanDetect:   false,
+		NeedsSecret: false,
+		HasTemplate: true,
+		Order:       50,
+	}
+}
+
+func (rdpExcelImporter) DetectDefaultPaths() []string {
+	return nil
+}
+
+func (rdpExcelImporter) Template() ([]byte, string, error) {
+	data, err := BuildRDPExcelTemplate()
+	if err != nil {
+		return nil, "", err
+	}
+	return data, rdpExcelTemplateFilename, nil
+}
+
+func (rdpExcelImporter) Parse(files []SourceFile, _ ParseOptions) (*ParsedBatch, error) {
+	if len(files) == 0 {
+		return nil, fmt.Errorf("未提供 RDP Excel 文件")
+	}
+	rows, err := parseRDPExcel(files[0].Content)
+	if err != nil {
+		return nil, err
+	}
+
+	groupSeen := make(map[string]bool)
+	var groups []PreviewGroup
+	entries := make([]ParsedEntry, 0, len(rows))
+
+	for i, row := range rows {
+		port := rdpRowPort(row)
+		var groupPath []string
+		if row.Group != "" {
+			groupPath = []string{row.Group}
+			if !groupSeen[row.Group] {
+				groupSeen[row.Group] = true
+				groups = append(groups, PreviewGroup{ID: row.Group, Name: row.Group})
+			}
+		}
+		entries = append(entries, ParsedEntry{
+			Index:       i,
+			AssetType:   asset_entity.AssetTypeRDP,
+			Name:        rdpRowName(row),
+			Host:        row.Host,
+			Port:        port,
+			Username:    row.Username,
+			AuthType:    asset_entity.AuthTypePassword,
+			HasPassword: row.HasPassword,
+			GroupID:     row.Group,
+			GroupName:   row.Group,
+			GroupPath:   groupPath,
+			Reason:      row.Reason,
+			payload: &rdpImportPayload{
+				Host:          row.Host,
+				Port:          port,
+				Username:      row.Username,
+				Domain:        row.Domain,
+				Width:         row.Width,
+				Height:        row.Height,
+				Clipboard:     row.Clipboard,
+				PlainPassword: row.Password,
+			},
+		})
+	}
+
+	return &ParsedBatch{
+		Groups:  groups,
+		Entries: entries,
+		target:  defaultRDPTarget,
+	}, nil
+}
 
 // rdpExcelColumns RDP Excel 导入的列别名表（表头单元格 normalize 后精确匹配）。
 // 中文列名与常见英文列名均接受；未识别的列忽略。
@@ -82,10 +181,20 @@ func parseExcelBoolStrict(s string) (value, ok bool) {
 	}
 }
 
-// parseRDPExcel 解析 xlsx 数据：首个工作表，首行为表头，其余每行一个 RDP 连接。
-// 全空行跳过；返回行序与数据行顺序一致的列表。
+// parseRDPExcel 流式安全解析 xlsx 数据：首个工作表，首行为表头，其余每行一个 RDP 连接。
+// 全空行跳过；限制解压大小与最大行数以防 zip-bomb / 超大表耗尽内存。
 func parseRDPExcel(data []byte) ([]rdpExcelRow, error) {
-	f, err := excelize.OpenReader(bytes.NewReader(data))
+	return parseRDPExcelWithMaxRows(data, MaxExcelRows)
+}
+
+func parseRDPExcelWithMaxRows(data []byte, maxRows int) ([]rdpExcelRow, error) {
+	if int64(len(data)) > MaxImportFileSize {
+		return nil, fmt.Errorf("Excel 文件过大（超过 %d MB 上限）", MaxImportFileSize/(1<<20))
+	}
+	f, err := excelize.OpenReader(bytes.NewReader(data), excelize.Options{
+		UnzipSizeLimit:    MaxExcelUnzipSize,
+		UnzipXMLSizeLimit: MaxExcelUnzipXMLSize,
+	})
 	if err != nil {
 		return nil, fmt.Errorf("打开 Excel 文件失败: %w", err)
 	}
@@ -95,18 +204,25 @@ func parseRDPExcel(data []byte) ([]rdpExcelRow, error) {
 	if len(sheets) == 0 {
 		return nil, fmt.Errorf("没有工作表：Excel 文件为空")
 	}
-	rows, err := f.GetRows(sheets[0])
+
+	rowsIter, err := f.Rows(sheets[0])
 	if err != nil {
 		return nil, fmt.Errorf("读取工作表失败: %w", err)
 	}
-	if len(rows) < 2 {
+	defer func() { _ = rowsIter.Close() }()
+
+	if !rowsIter.Next() {
 		return nil, fmt.Errorf("没有数据行：首行应为表头（名称/分组/地址/端口/用户名/密码/域/宽度/高度/剪贴板），从第二行开始填写连接")
+	}
+	headerRow, err := rowsIter.Columns()
+	if err != nil {
+		return nil, fmt.Errorf("读取表头失败: %w", err)
 	}
 
 	// 表头 → 列号；同一逻辑字段出现多列时确定性报错（避免取值依赖 map 遍历顺序）
-	colFields := make(map[int]string, len(rows[0]))
+	colFields := make(map[int]string, len(headerRow))
 	seenFields := make(map[string]bool, len(rdpExcelColumns))
-	for col, cell := range rows[0] {
+	for col, cell := range headerRow {
 		field, ok := rdpExcelColumns[normalizeExcelCell(cell)]
 		if !ok {
 			continue
@@ -122,7 +238,16 @@ func parseRDPExcel(data []byte) ([]rdpExcelRow, error) {
 	}
 
 	var parsed []rdpExcelRow
-	for _, row := range rows[1:] {
+	scanned := 0
+	for rowsIter.Next() {
+		scanned++
+		if scanned > MaxExcelScannedRows {
+			return nil, fmt.Errorf("Excel 扫描行数超过上限（%d 行）", MaxExcelScannedRows)
+		}
+		row, err := rowsIter.Columns()
+		if err != nil {
+			return nil, fmt.Errorf("读取工作表数据行失败: %w", err)
+		}
 		cells := make(map[string]string, len(colFields))
 		for col, field := range colFields {
 			if col < len(row) {
@@ -142,7 +267,16 @@ func parseRDPExcel(data []byte) ([]rdpExcelRow, error) {
 		if empty {
 			continue
 		}
+		if len(parsed) >= maxRows {
+			return nil, fmt.Errorf("Excel 数据行数超过上限（最多 %d 行）", maxRows)
+		}
 		parsed = append(parsed, parseRDPExcelRow(cells))
+	}
+	if err := rowsIter.Error(); err != nil {
+		return nil, fmt.Errorf("读取工作表失败: %w", err)
+	}
+	if scanned == 0 {
+		return nil, fmt.Errorf("没有数据行：首行应为表头（名称/分组/地址/端口/用户名/密码/域/宽度/高度/剪贴板），从第二行开始填写连接")
 	}
 	if len(parsed) == 0 {
 		return nil, fmt.Errorf("没有有效数据行：全部数据行为空")
@@ -229,22 +363,24 @@ func hasColumn(colFields map[int]string, field string) (int, bool) {
 	return 0, false
 }
 
-// RDPExcelPreviewResult RDP Excel 预览结果（带导入会话）
+// RDPExcelPreviewResult RDP Excel 预览结果（保留旧类型供 Stage 1 兼容编译）
 type RDPExcelPreviewResult struct {
 	Preview  *PreviewResult `json:"preview"`
 	SourceID string         `json:"sourceId"`
 }
 
-var rdpExcelImportSession = &singleSlotSession[[]byte]{}
-
-// RDPExcelImportSessionData 按 sourceID 取回预览阶段缓存的文件内容
+// RDPExcelImportSessionData 按 sourceID 取回预览阶段缓存的文件内容（委托给统一会话）
 func RDPExcelImportSessionData(id string) ([]byte, bool) {
-	return rdpExcelImportSession.Get(id)
+	sess, ok := defaultSessionStore.Get(id)
+	if !ok || sess.SourceID != SourceIDRDPExcel || len(sess.Files) == 0 {
+		return nil, false
+	}
+	return sess.Files[0].Content, true
 }
 
-// DeleteRDPExcelImportSession 释放导入会话缓存
+// DeleteRDPExcelImportSession 释放导入会话缓存（委托给统一会话）
 func DeleteRDPExcelImportSession(id string) {
-	rdpExcelImportSession.Delete(id)
+	CancelSession(id)
 }
 
 // rdpRowName 行名称：优先「名称」列，缺省用地址
@@ -264,184 +400,19 @@ func rdpRowPort(row rdpExcelRow) int {
 }
 
 // PreviewRDPExcel 解析 xlsx 数据，返回预览（不写数据库）并缓存导入会话。
-// 密码不进入预览条目，仅在导入阶段从会话缓存的原文件中重新解析。
+// 保留旧签名作为统一 PreviewSource 的薄包装，供 Stage 1 期间 settings.go 兼容编译。
 func PreviewRDPExcel(ctx context.Context, data []byte) (*RDPExcelPreviewResult, error) {
-	rows, err := parseRDPExcel(data)
+	env, err := PreviewSource(ctx, SourceIDRDPExcel, []SourceFile{{Name: "rdp.xlsx", Content: data}})
 	if err != nil {
 		return nil, err
 	}
-	existingMap, err := existingRDPAssetMap(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("查询已有资产失败: %w", err)
-	}
-
-	var items []PreviewItem
-	groupSeen := make(map[string]bool)
-	var groups []PreviewGroup
-	for i, row := range rows {
-		port := rdpRowPort(row)
-		item := PreviewItem{
-			Index:       i,
-			Name:        rdpRowName(row),
-			Host:        row.Host,
-			Port:        port,
-			Username:    row.Username,
-			AuthType:    "password",
-			GroupID:     row.Group,
-			HasPassword: row.HasPassword,
-			Exists:      existingMap[rdpAssetKey(row.Host, port, row.Domain, row.Username)] != nil,
-			Reason:      row.Reason,
-		}
-		if row.Group != "" && !groupSeen[row.Group] {
-			groupSeen[row.Group] = true
-			groups = append(groups, PreviewGroup{ID: row.Group, Name: row.Group})
-		}
-		items = append(items, item)
-	}
-
-	sourceID, err := rdpExcelImportSession.Put(data)
-	if err != nil {
-		return nil, err
-	}
-	return &RDPExcelPreviewResult{Preview: &PreviewResult{Groups: groups, Items: items}, SourceID: sourceID}, nil
+	return &RDPExcelPreviewResult{Preview: env.Preview, SourceID: env.SessionID}, nil
 }
 
 // ImportRDPExcelSelected 导入用户选中的 Excel 行为 RDP 资产。
-// 密码列有值则加密写入；为空则不覆盖已有认证（覆盖模式下保留旧密码/统一凭证）。
-// 覆盖时保留导入源不拥有的 Proxy/ProxyChain；重复项在创建分组之前跳过。
+// 保留旧签名作为新管道的薄包装，供 Stage 1 期间 settings.go 兼容编译。
 func ImportRDPExcelSelected(ctx context.Context, data []byte, selectedIndexes []int, opts ImportOptions) (*ImportResult, error) {
-	rows, err := parseRDPExcel(data)
-	if err != nil {
-		return nil, err
-	}
-
-	selectedSet := make(map[int]bool, len(selectedIndexes))
-	for _, i := range selectedIndexes {
-		selectedSet[i] = true
-	}
-
-	var toImport []rdpExcelRow
-	for i, row := range rows {
-		if selectedSet[i] {
-			toImport = append(toImport, row)
-		}
-	}
-	result := &ImportResult{Total: len(toImport)}
-	if len(toImport) == 0 {
-		return result, nil
-	}
-
-	existingMap, err := existingRDPAssetMap(ctx)
-	if err != nil {
-		return nil, err
-	}
-
-	// 分组缓存懒加载：只有真正要写资产时才查询/创建分组，
-	// 避免全部跳过的导入留下孤立分组
-	var groupCache map[string]int64
-	groupCacheLoaded := false
-	ensureGroupCache := func() error {
-		if groupCacheLoaded {
-			return nil
-		}
-		existingGroups, err := group_repo.Group().List(ctx)
-		if err != nil {
-			return fmt.Errorf("查询已有分组失败: %w", err)
-		}
-		groupCache = buildGroupCache(existingGroups)
-		groupCacheLoaded = true
-		return nil
-	}
-
-	for _, row := range toImport {
-		name := rdpRowName(row)
-		// 行级校验失败（缺地址/用户名、非法端口等）：不创建资产、不触碰分组
-		if row.Reason != "" {
-			result.addFailed(name, row.Reason)
-			continue
-		}
-
-		port := rdpRowPort(row)
-		width, height := row.Width, row.Height
-		if width == 0 {
-			width = 1280
-		}
-		if height == 0 {
-			height = 720
-		}
-
-		rdpCfg := &asset_entity.RDPConfig{
-			Host: row.Host, Port: port, Username: row.Username,
-			Domain: row.Domain, Width: width, Height: height,
-			Clipboard: row.Clipboard,
-		}
-		if row.Password != "" {
-			encrypted, err := encryptPassword(row.Password)
-			if err != nil {
-				result.addFailed(name, fmt.Sprintf("加密密码失败: %v", err))
-				continue
-			}
-			rdpCfg.Password = encrypted
-		}
-
-		dupKey := rdpAssetKey(row.Host, port, row.Domain, row.Username)
-		existingAsset := existingMap[dupKey]
-		if existingAsset != nil && !opts.Overwrite {
-			result.addSkipped(name)
-			continue
-		}
-
-		// 分组：按名称复用或创建（仅在确定要写资产时）
-		groupID := int64(0)
-		if row.Group != "" {
-			if err := ensureGroupCache(); err != nil {
-				return nil, err
-			}
-			var err error
-			groupID, err = ensureGroupByName(ctx, row.Group, groupCache)
-			if err != nil {
-				result.addFailed(name, fmt.Sprintf("创建分组失败: %v", err))
-				continue
-			}
-		}
-
-		if existingAsset != nil {
-			// 覆盖：密码列留空时保留旧认证；Excel 不拥有 Proxy/ProxyChain，始终保留已有值
-			if oldCfg, err := existingAsset.GetRDPConfig(); err == nil && oldCfg != nil {
-				preserveRDPConfigOnOverwrite(oldCfg, rdpCfg, rdpCfg.Password == "")
-			}
-			existingAsset.Name = name
-			if groupID != 0 {
-				existingAsset.GroupID = groupID
-			}
-			if err := existingAsset.SetRDPConfig(rdpCfg); err != nil {
-				result.addFailed(name, fmt.Sprintf("序列化配置失败: %v", err))
-				continue
-			}
-			if err := asset_svc.Asset().Update(ctx, existingAsset); err != nil {
-				result.addFailed(name, fmt.Sprintf("更新资产失败: %v", err))
-				continue
-			}
-			result.Success++
-		} else {
-			asset := &asset_entity.Asset{
-				Name: name, Type: asset_entity.AssetTypeRDP, GroupID: groupID,
-				Icon: "monitor-up",
-			}
-			if err := asset.SetRDPConfig(rdpCfg); err != nil {
-				result.addFailed(name, fmt.Sprintf("序列化配置失败: %v", err))
-				continue
-			}
-			if err := asset_svc.Asset().Create(ctx, asset); err != nil {
-				result.addFailed(name, fmt.Sprintf("创建资产失败: %v", err))
-				continue
-			}
-			existingMap[dupKey] = asset
-			result.Success++
-		}
-	}
-
-	return result, nil
+	return executeImporter(ctx, rdpExcelImporter{}, []SourceFile{{Name: "rdp.xlsx", Content: data}}, selectedIndexes, opts)
 }
 
 // BuildRDPExcelTemplate 生成 RDP 批量导入模板 xlsx（含示例行与填写说明）
