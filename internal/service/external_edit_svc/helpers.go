@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 
 	"github.com/cago-frame/cago/pkg/logger"
@@ -359,8 +358,4 @@ func boolToSuccess(success bool) int {
 		return 1
 	}
 	return 0
-}
-
-func isWindows() bool {
-	return runtime.GOOS == "windows"
 }

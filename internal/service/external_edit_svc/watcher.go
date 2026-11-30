@@ -40,7 +40,7 @@ func (s *Service) scheduleReconcile(changedPath string) {
 	defer s.mu.Unlock()
 
 	for id, session := range s.sessions {
-		if filepath.Dir(changedPath) != session.WorkspaceDir {
+		if !samePath(filepath.Dir(changedPath), session.WorkspaceDir) {
 			continue
 		}
 		if isSyncSuppressedRecord(session) {

@@ -2,25 +2,41 @@ package external_edit_svc
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 
 	"github.com/opskat/opskat/internal/bootstrap"
 )
 
-func (s *Service) detectEditors(customEditors []bootstrap.ExternalEditorConfig, defaultID string) []Editor {
-	editors := make([]Editor, 0, 8)
-	seen := make(map[string]struct{})
+func (s *Service) osPresets() []rankedEditor {
+	if s != nil && s.detectOSPresetsFn != nil {
+		return s.detectOSPresetsFn()
+	}
+	return detectOSPresets()
+}
 
-	for _, editor := range builtInEditors() {
-		if _, err := validateExecutable(editor.Path); err == nil {
-			editor.Available = true
+func (s *Service) detectEditors(customEditors []bootstrap.ExternalEditorConfig, defaultID string) []Editor {
+	osEntries := s.osPresets()
+	ranked := make([]rankedEditor, 0, 1+len(osEntries)+len(customEditors))
+	seen := make(map[string]struct{}, 1+len(osEntries)+len(customEditors))
+
+	appEditor := builtInAppEditor()
+	appEditor.Default = appEditor.ID == defaultID
+	ranked = append(ranked, rankedEditor{
+		editor:   appEditor,
+		priority: builtInEditorPriority,
+	})
+	seen[appEditor.ID] = struct{}{}
+
+	for _, entry := range osEntries {
+		if _, ok := seen[entry.editor.ID]; ok {
+			continue
 		}
-		editor.Default = editor.ID == defaultID
-		editors = append(editors, editor)
-		seen[editor.ID] = struct{}{}
+		entry.editor.Default = entry.editor.ID == defaultID
+		ranked = append(ranked, entry)
+		seen[entry.editor.ID] = struct{}{}
 	}
 
 	for _, editor := range customEditors {
@@ -31,28 +47,41 @@ func (s *Service) detectEditors(customEditors []bootstrap.ExternalEditorConfig, 
 		if _, ok := seen[id]; ok {
 			continue
 		}
-		available := validateCustomEditor(editor) == nil
-		editors = append(editors, Editor{
-			ID:        id,
-			Name:      strings.TrimSpace(editor.Name),
-			Path:      strings.TrimSpace(editor.Path),
-			Args:      cloneArgs(editor.Args),
-			BuiltIn:   false,
-			Available: available,
-			Default:   id == defaultID,
+		resolvedPath := strings.TrimSpace(editor.Path)
+		available := false
+		if validated, err := validateExecutable(resolvedPath); err == nil {
+			resolvedPath = validated
+			available = true
+		}
+		ranked = append(ranked, rankedEditor{
+			editor: Editor{
+				ID:        id,
+				Name:      strings.TrimSpace(editor.Name),
+				Path:      resolvedPath,
+				Args:      cloneArgs(editor.Args),
+				BuiltIn:   false,
+				Available: available,
+				Default:   id == defaultID,
+			},
+			priority: customEditorPriority,
 		})
 		seen[id] = struct{}{}
 	}
 
-	sort.SliceStable(editors, func(i, j int) bool {
-		if editors[i].Available != editors[j].Available {
-			return editors[i].Available
+	sort.SliceStable(ranked, func(i, j int) bool {
+		if ranked[i].editor.Available != ranked[j].editor.Available {
+			return ranked[i].editor.Available
 		}
-		if editors[i].BuiltIn != editors[j].BuiltIn {
-			return editors[i].BuiltIn
+		if ranked[i].priority != ranked[j].priority {
+			return ranked[i].priority < ranked[j].priority
 		}
-		return editors[i].Name < editors[j].Name
+		return ranked[i].editor.Name < ranked[j].editor.Name
 	})
+
+	editors := make([]Editor, len(ranked))
+	for i, entry := range ranked {
+		editors[i] = entry.editor
+	}
 	return editors
 }
 
@@ -80,23 +109,32 @@ func (s *Service) resolveEditor(requestedID string) (*Editor, error) {
 	return nil, fmt.Errorf("未找到外部编辑器配置")
 }
 
+// resolveSessionEditor attempts a fresh lookup of the session's editor ID so
+// path/args updates (or newly fixed preset detection) take effect on Recover
+// and reread, falling back to the session's snapshotted editor metadata when
+// the ID is no longer available.
+func (s *Service) resolveSessionEditor(session *Session) Editor {
+	fallback := Editor{
+		ID:   session.EditorID,
+		Name: session.EditorName,
+		Path: session.EditorPath,
+		Args: cloneArgs(session.EditorArgs),
+	}
+	if strings.TrimSpace(session.EditorID) == "" {
+		return fallback
+	}
+	resolved, err := s.resolveEditor(session.EditorID)
+	if err != nil || resolved == nil {
+		return fallback
+	}
+	return *resolved
+}
+
 func (s *Service) normalizeCustomEditors(customEditors []bootstrap.ExternalEditorConfig) ([]bootstrap.ExternalEditorConfig, error) {
 	normalized := make([]bootstrap.ExternalEditorConfig, 0, len(customEditors))
-	seenNames := make(map[string]struct{})
-	seenPaths := make(map[string]struct{})
-	seenIDs := make(map[string]struct{})
-
-	for _, editor := range builtInEditors() {
-		if editor.ID != "" {
-			seenIDs[editor.ID] = struct{}{}
-		}
-		if name := strings.TrimSpace(editor.Name); name != "" {
-			seenNames[strings.ToLower(name)] = struct{}{}
-		}
-		if path := strings.TrimSpace(editor.Path); path != "" {
-			seenPaths[strings.ToLower(path)] = struct{}{}
-		}
-	}
+	seenIDs := reservedPresetIDs()
+	seenNames := make(map[string]struct{}, len(customEditors))
+	seenPaths := make(map[string]struct{}, len(customEditors))
 
 	for idx, editor := range customEditors {
 		editor.ID = strings.TrimSpace(editor.ID)
@@ -115,28 +153,24 @@ func (s *Service) normalizeCustomEditors(customEditors []bootstrap.ExternalEdito
 		if _, ok := seenIDs[editor.ID]; ok {
 			return nil, fmt.Errorf("存在重复的编辑器 ID: %s", editor.ID)
 		}
-		if _, ok := seenNames[strings.ToLower(editor.Name)]; ok {
+		nameKey := strings.ToLower(editor.Name)
+		if _, ok := seenNames[nameKey]; ok {
 			return nil, fmt.Errorf("存在重复的编辑器名称: %s", editor.Name)
 		}
-		if _, ok := seenPaths[strings.ToLower(editor.Path)]; ok {
+		pathKey := samePathKey(editor.Path)
+		if _, ok := seenPaths[pathKey]; ok {
 			return nil, fmt.Errorf("存在重复的编辑器路径: %s", editor.Path)
 		}
 		if err := validateCustomEditor(editor); err != nil {
 			return nil, err
 		}
 		seenIDs[editor.ID] = struct{}{}
-		seenNames[strings.ToLower(editor.Name)] = struct{}{}
-		seenPaths[strings.ToLower(editor.Path)] = struct{}{}
+		seenNames[nameKey] = struct{}{}
+		seenPaths[pathKey] = struct{}{}
 		normalized = append(normalized, editor)
 	}
 
 	return normalized, nil
-}
-
-// builtInEditors 把应用内置编辑器排在按 OS 探测的可执行文件条目之前：
-// 前者没有可执行文件、恒为可用，后者才需要 validateExecutable 置位。
-func builtInEditors() []Editor {
-	return append([]Editor{builtInAppEditor()}, osBuiltInEditors()...)
 }
 
 // builtInAppEditor 是应用内置编辑器条目：没有 Path，因此不参与可执行文件探测，直接标记为可用。
@@ -149,73 +183,6 @@ func builtInAppEditor() Editor {
 	}
 }
 
-func osBuiltInEditors() []Editor {
-	switch {
-	case isWindows():
-		windir := os.Getenv("WINDIR")
-		if windir == "" {
-			windir = `C:\Windows`
-		}
-		localAppData := os.Getenv("LOCALAPPDATA")
-		programFiles := os.Getenv("ProgramFiles")
-		programFilesX86 := os.Getenv("ProgramFiles(x86)")
-		return []Editor{
-			{
-				ID:      "cursor",
-				Name:    "Cursor",
-				Path:    firstExistingPath([]string{filepath.Join(localAppData, "Programs", "Cursor", "Cursor.exe"), filepath.Join(programFiles, "Cursor", "Cursor.exe")}),
-				BuiltIn: true,
-			},
-			{
-				ID:      "vscode",
-				Name:    "VS Code",
-				Path:    firstExistingPath([]string{filepath.Join(localAppData, "Programs", "Microsoft VS Code", "Code.exe"), filepath.Join(programFiles, "Microsoft VS Code", "Code.exe"), filepath.Join(programFilesX86, "Microsoft VS Code", "Code.exe")}),
-				BuiltIn: true,
-			},
-			{
-				ID:      "typora",
-				Name:    "Typora",
-				Path:    firstExistingPath([]string{filepath.Join(localAppData, "Programs", "Typora", "Typora.exe"), filepath.Join(programFiles, "Typora", "Typora.exe"), filepath.Join(programFilesX86, "Typora", "Typora.exe")}),
-				BuiltIn: true,
-			},
-			{
-				ID:      "system-text",
-				Name:    "System Text Editor",
-				Path:    filepath.Join(windir, "System32", "notepad.exe"),
-				BuiltIn: true,
-			},
-		}
-	default:
-		return []Editor{
-			{
-				ID:      "cursor",
-				Name:    "Cursor",
-				Path:    firstExistingPath([]string{"/Applications/Cursor.app/Contents/MacOS/Cursor", "/usr/bin/cursor"}),
-				BuiltIn: true,
-			},
-			{
-				ID:      "vscode",
-				Name:    "VS Code",
-				Path:    firstExistingPath([]string{"/Applications/Visual Studio Code.app/Contents/MacOS/Electron", "/usr/bin/code"}),
-				BuiltIn: true,
-			},
-			{
-				ID:      "typora",
-				Name:    "Typora",
-				Path:    firstExistingPath([]string{"/Applications/Typora.app/Contents/MacOS/Typora", "/usr/bin/typora"}),
-				BuiltIn: true,
-			},
-			{
-				ID:      "system-text",
-				Name:    "System Text Editor",
-				Path:    firstExistingPath([]string{"/usr/bin/open", "/usr/bin/xdg-open", "/bin/xdg-open"}),
-				Args:    nil,
-				BuiltIn: true,
-			},
-		}
-	}
-}
-
 func validateCustomEditor(editor bootstrap.ExternalEditorConfig) error {
 	if _, err := validateExecutable(editor.Path); err != nil {
 		return err
@@ -224,37 +191,30 @@ func validateCustomEditor(editor bootstrap.ExternalEditorConfig) error {
 }
 
 func validateExecutable(execPath string) (string, error) {
-	execPath = strings.TrimSpace(execPath)
-	if execPath == "" {
-		return "", fmt.Errorf("编辑器路径不能为空")
+	return validateExecutableForOS(runtime.GOOS, execPath, osDetectFS{})
+}
+
+func samePath(a, b string) bool {
+	return samePathForOS(runtime.GOOS, a, b)
+}
+
+func samePathForOS(targetOS, a, b string) bool {
+	a = strings.TrimSpace(a)
+	b = strings.TrimSpace(b)
+	if a == "" || b == "" {
+		return false
 	}
-	if !filepath.IsAbs(execPath) {
-		return "", fmt.Errorf("编辑器路径必须是绝对路径")
+	if targetOS == "windows" {
+		return strings.EqualFold(cleanWindowsPath(a), cleanWindowsPath(b))
 	}
-	ext := strings.ToLower(filepath.Ext(execPath))
-	if ext == ".bat" || ext == ".cmd" {
-		return "", fmt.Errorf("不允许使用 .bat 或 .cmd 作为外部编辑器")
+	return filepath.Clean(a) == filepath.Clean(b)
+}
+
+func samePathKey(p string) string {
+	if runtime.GOOS == "windows" {
+		return strings.ToLower(cleanWindowsPath(p))
 	}
-	info, err := os.Stat(execPath)
-	if err != nil {
-		return "", fmt.Errorf("外部编辑器不可访问: %w", err)
-	}
-	if info.IsDir() {
-		return "", fmt.Errorf("外部编辑器路径不能是目录")
-	}
-	if !info.Mode().IsRegular() {
-		return "", fmt.Errorf("外部编辑器路径必须是常规文件")
-	}
-	if isWindows() {
-		if ext != ".exe" {
-			return "", fmt.Errorf("仅支持 .exe 格式的 Windows 外部编辑器")
-		}
-		return execPath, nil
-	}
-	if info.Mode().Perm()&0o111 == 0 {
-		return "", fmt.Errorf("外部编辑器缺少执行权限")
-	}
-	return execPath, nil
+	return filepath.Clean(strings.TrimSpace(p))
 }
 
 func containsAvailableEditor(editors []Editor, editorID string) bool {
@@ -291,19 +251,4 @@ func firstAvailableEditorID(editors []Editor) string {
 		return editor.ID
 	}
 	return builtInFallback
-}
-
-func firstExistingPath(paths []string) string {
-	for _, candidate := range paths {
-		if strings.TrimSpace(candidate) == "" {
-			continue
-		}
-		if !filepath.IsAbs(candidate) {
-			continue
-		}
-		if _, err := os.Stat(candidate); err == nil { //nolint:gosec // built-in candidates are static absolute paths
-			return candidate
-		}
-	}
-	return ""
 }

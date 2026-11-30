@@ -34,6 +34,7 @@ import {
   openExternalEdit,
   type ExternalEditMergePrepareResult,
   type ExternalEditSession,
+  type ExternalEditSettings,
 } from "@/lib/externalEditApi";
 import {
   buildExternalEditAttentionItems,
@@ -191,6 +192,8 @@ export function FileManagerPanel({
   const [pendingDialogOpen, setPendingDialogOpen] = useState(false);
   const [activeSyncMode, setActiveSyncMode] = useState<DirectorySyncMenuMode>(null);
   const [builtInBlock, setBuiltInBlock] = useState<{ remotePath: string; reasonKey: string } | null>(null);
+  const [externalEditorSettings, setExternalEditorSettings] = useState<ExternalEditSettings | null>(null);
+  const editorSettingsReqRef = useRef(0);
 
   const folderTreeVisible = useSFTPStore((s) => s.folderTreeVisible);
   const toggleFolderTree = useSFTPStore((s) => s.toggleFolderTree);
@@ -582,14 +585,31 @@ export function FileManagerPanel({
     [assetId, sessionId, setError]
   );
 
-  const loadEditorSettings = useCallback(async () => {
-    try {
-      return await getExternalEditSettings();
-    } catch {
-      setError(t(EXTERNAL_EDIT_SAFE_ERROR_KEY));
-      return null;
-    }
-  }, [setError, t]);
+  const loadEditorSettings = useCallback(
+    async (options: { surfaceMode?: "panel" | "toast" } = {}) => {
+      const reqId = ++editorSettingsReqRef.current;
+      try {
+        const data = await getExternalEditSettings();
+        if (reqId === editorSettingsReqRef.current) {
+          setExternalEditorSettings(data);
+        }
+        return data;
+      } catch (error) {
+        if (options.surfaceMode === "toast") {
+          toast.error(errorMessage(error));
+        } else {
+          setError(t(EXTERNAL_EDIT_SAFE_ERROR_KEY));
+        }
+        return null;
+      }
+    },
+    [setError, t]
+  );
+
+  const availableExternalEditors = useMemo(
+    () => (externalEditorSettings?.editors || []).filter((editor) => editor.available && editor.id !== builtInEditorID),
+    [externalEditorSettings]
+  );
 
   // 内置编辑器：同一资产同一路径已经有 tab 时只聚焦、不再新建会话；
   // 超限或不可解码时不进入编辑器，改在入口给出原因与出路。
@@ -986,6 +1006,19 @@ export function FileManagerPanel({
     ]
   );
 
+  const handleCtxOpenWithEditor = useCallback(
+    (editorId: string) => {
+      if (!ctxMenu) return;
+      const entry = ctxMenu.entry;
+      const targetPath = entry ? ctxEntryPathRef.current : selected[0];
+      setCtxMenu(null);
+      if (entry && targetPath) {
+        void handleOpenExternalEdit(targetPath, editorId);
+      }
+    },
+    [ctxMenu, handleOpenExternalEdit, selected]
+  );
+
   const submitNewName = async (name: string) => {
     try {
       const path = joinRemotePath(currentPathRef.current, name);
@@ -1160,13 +1193,17 @@ export function FileManagerPanel({
                     const menuSelectedEntries = selected
                       .map((path) => entryByPath.get(path))
                       .filter(Boolean) as sftp_svc.FileEntry[];
+                    const canEditEntry = canExternalEdit(entry);
                     setCtxMenu({
                       x,
                       y,
                       entry,
-                      canExternalEdit: canExternalEdit(entry),
+                      canExternalEdit: canEditEntry,
                       selectedEntries: menuSelectedEntries,
                     });
+                    if (menuSelectedEntries.length <= 1 && canEditEntry) {
+                      void loadEditorSettings({ surfaceMode: "toast" });
+                    }
                   }}
                   onRenameCancel={() => setRename(null)}
                   onRenameCommit={commitRename}
@@ -1233,9 +1270,13 @@ export function FileManagerPanel({
 
       {ctxMenu && (
         <FloatingMenu
+          key={`${ctxMenu.x}:${ctxMenu.y}:${ctxMenu.entry?.name ?? ""}`}
           canPaste={!!clipboard?.items.length}
           ctx={ctxMenu}
+          externalEditors={availableExternalEditors}
+          defaultEditorId={externalEditorSettings?.defaultEditorId}
           onAction={handleCtxAction}
+          onOpenWithEditor={handleCtxOpenWithEditor}
           onClose={() => setCtxMenu(null)}
         />
       )}

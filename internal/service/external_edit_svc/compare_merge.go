@@ -44,19 +44,15 @@ func (s *Service) rereadRemoteSession(sessionID string) (*SaveResult, error) {
 		return nil, fmt.Errorf("重新读取远程文件失败: %w", err)
 	}
 
+	editor := s.resolveSessionEditor(current)
 	rebuilt, err := s.rebuildDocumentSessionFromRemote(
 		OpenRequest{
 			AssetID:    current.AssetID,
 			SessionID:  current.SessionID,
 			RemotePath: current.RemotePath,
-			EditorID:   current.EditorID,
+			EditorID:   editor.ID,
 		},
-		Editor{
-			ID:   current.EditorID,
-			Name: current.EditorName,
-			Path: current.EditorPath,
-			Args: cloneArgs(current.EditorArgs),
-		},
+		editor,
 		current.AssetName,
 		current,
 		"external_edit_reread",
@@ -401,14 +397,15 @@ func (s *Service) recoverInternal(sessionID string) (*Session, error) {
 		}
 		return nil, fmt.Errorf("本地恢复副本不存在，请重新打开远程文件")
 	}
-	if err := s.launchEditorProcess(session.EditorID, session.EditorPath, session.EditorArgs, session.LocalPath); err != nil {
+	editor := s.resolveSessionEditor(session)
+	if err := s.launchEditorProcess(editor.ID, editor.Path, editor.Args, session.LocalPath); err != nil {
 		failed := s.recordError(sessionID, "recover_launch_editor", err)
 		if failed != nil {
 			s.emit(Event{Type: eventSessionChanged, Session: failed})
 		}
 		return nil, fmt.Errorf("启动外部编辑器失败: %w", err)
 	}
-	updated := s.markResumeRequired(sessionID, true)
+	updated := s.markRecoveredSession(sessionID, editor)
 	s.writeAudit(updated, "external_edit_recover", true, nil, updated, nil)
 	s.emit(Event{Type: eventSessionRestored, Session: updated})
 	return updated, nil

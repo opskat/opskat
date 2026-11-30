@@ -36,6 +36,7 @@ export interface ExternalEditEditor {
   builtIn: boolean;
   available: boolean;
   default: boolean;
+  autoSaveOnBlur?: boolean;
 }
 
 export interface ExternalEditSettings {
@@ -89,7 +90,7 @@ export interface ExternalEditSession {
   dirty: boolean;
   state: string;
   recordState?: "active" | "conflict" | "error" | "completed" | "abandoned";
-  saveMode?: "auto_live" | "manual_restored";
+  saveMode?: "auto_live" | "manual_restored" | "manual_explicit";
   pendingReview?: boolean;
   hidden: boolean;
   expired: boolean;

@@ -895,7 +895,7 @@ func (s *Service) clearMergeRemoteHash(sessionID string) *Session {
 	return cloneSession(session)
 }
 
-func (s *Service) markResumeRequired(sessionID string, required bool) *Session {
+func (s *Service) markRecoveredSession(sessionID string, editor Editor) *Session {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -903,15 +903,23 @@ func (s *Service) markResumeRequired(sessionID string, required bool) *Session {
 	if session == nil {
 		return nil
 	}
-	session.ResumeRequired = required
-	if required {
-		session.PendingReview = false
-	}
+	session.ResumeRequired = true
+	session.PendingReview = false
 	session.Hidden = false
+	if strings.TrimSpace(editor.ID) != "" {
+		session.EditorID = editor.ID
+	}
+	if strings.TrimSpace(editor.Name) != "" {
+		session.EditorName = editor.Name
+	}
+	session.EditorPath = editor.Path
+	session.EditorArgs = cloneArgs(editor.Args)
 	if session.RecordState == "" || session.RecordState == recordStateCompleted || session.RecordState == recordStateAbandoned {
 		session.RecordState = recordStateActive
 	}
-	session.UpdatedAt = s.now().Unix()
+	nowUnix := s.now().Unix()
+	session.LastLaunchedAt = nowUnix
+	session.UpdatedAt = nowUnix
 	if err := s.saveManifestLocked(); err != nil {
 		logger.Default().Warn("persist external edit manifest after recovery marker", zap.Error(err))
 	}

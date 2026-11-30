@@ -248,9 +248,9 @@ func main() {
 	opsctlB.SetExtStore(desktopExtStore{ext: extB, store: extStore})
 	externalEditEmitter := external_edit.NewEventEmitter()
 	externalEditSvc, err := external_edit_svc.NewService(external_edit_svc.Options{
-		DataDir:        bootstrap.AppDataDir(),
+		DataDir:        dataDir,
 		ConfigProvider: bootstrap.GetConfig,
-		ConfigSaver:    bootstrap.SaveConfig,
+		ConfigSaver:    saveExternalEditConfig,
 		Remote:         sftpSvc,
 		FindSessions:   sshMgr.ListActiveSessionIDsByAsset,
 		Assets:         asset_repo.Asset(),
@@ -576,4 +576,31 @@ func saveWindowSize(ctx context.Context) {
 	if err := bootstrap.SaveConfig(cfg); err != nil {
 		log.Printf("保存窗口大小失败: %v", err)
 	}
+}
+
+// saveExternalEditConfig 仅原子更新 5 个外部编辑配置字段，避免保存外部编辑设置时
+// 覆盖其他并发修改的 AppConfig 字段。
+func saveExternalEditConfig(next *bootstrap.AppConfig) error {
+	if next == nil {
+		return nil
+	}
+	var customEditors []bootstrap.ExternalEditorConfig
+	if next.ExternalEditCustomEditors != nil {
+		customEditors = make([]bootstrap.ExternalEditorConfig, len(next.ExternalEditCustomEditors))
+		for i, editor := range next.ExternalEditCustomEditors {
+			customEditors[i] = bootstrap.ExternalEditorConfig{
+				ID:   editor.ID,
+				Name: editor.Name,
+				Path: editor.Path,
+				Args: append([]string(nil), editor.Args...),
+			}
+		}
+	}
+	return bootstrap.UpdateConfig(func(cfg *bootstrap.AppConfig) {
+		cfg.ExternalEditDefaultEditorID = next.ExternalEditDefaultEditorID
+		cfg.ExternalEditWorkspaceRoot = next.ExternalEditWorkspaceRoot
+		cfg.ExternalEditCustomEditors = customEditors
+		cfg.ExternalEditCleanupRetentionDays = next.ExternalEditCleanupRetentionDays
+		cfg.ExternalEditMaxReadFileSizeMB = next.ExternalEditMaxReadFileSizeMB
+	})
 }
