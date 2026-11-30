@@ -137,13 +137,14 @@ type SettingsInput struct {
 }
 
 type Editor struct {
-	ID        string   `json:"id"`
-	Name      string   `json:"name"`
-	Path      string   `json:"path"`
-	Args      []string `json:"args,omitempty"`
-	BuiltIn   bool     `json:"builtIn"`
-	Available bool     `json:"available"`
-	Default   bool     `json:"default"`
+	ID             string   `json:"id"`
+	Name           string   `json:"name"`
+	Path           string   `json:"path"`
+	Args           []string `json:"args,omitempty"`
+	BuiltIn        bool     `json:"builtIn"`
+	Available      bool     `json:"available"`
+	Default        bool     `json:"default"`
+	AutoSaveOnBlur bool     `json:"autoSaveOnBlur,omitempty"`
 }
 
 type OpenRequest struct {

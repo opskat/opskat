@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   Button,
@@ -7,6 +7,7 @@ import {
   CardDescription,
   CardHeader,
   CardTitle,
+  cn,
   Dialog,
   DialogContent,
   DialogDescription,
@@ -17,11 +18,14 @@ import {
   Label,
   Select,
   SelectContent,
+  SelectGroup,
   SelectItem,
+  SelectLabel,
+  SelectSeparator,
   SelectTrigger,
   SelectValue,
 } from "@opskat/ui";
-import { PencilLine, Plus, Save, Trash2 } from "lucide-react";
+import { AlertTriangle, PencilLine, Plus, RefreshCw, Save, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { notifySuccess } from "@/lib/notify";
 import {
@@ -71,8 +75,10 @@ function buildEditorOptions(
       path: editor.path,
       args: editor.args || [],
       builtIn: false,
-      available: saved?.available ?? Boolean(editor.name.trim() && editor.path.trim()),
+      available:
+        saved && saved.path === editor.path ? saved.available : Boolean(editor.name.trim() && editor.path.trim()),
       default: editor.id === defaultEditorId,
+      autoSaveOnBlur: saved?.autoSaveOnBlur,
     };
   });
   return [...builtIns, ...custom].map((editor) => ({
@@ -83,24 +89,82 @@ function buildEditorOptions(
 
 function pickFallbackDefaultEditorId(savedEditors: ExternalEditEditor[], customEditors: ExternalEditEditorConfig[]) {
   const options = buildEditorOptions(savedEditors, customEditors, "");
-  return options.find((editor) => editor.available)?.id || options[0]?.id || "";
+  return (
+    options.find((editor) => editor.available && editor.id !== builtInEditorID)?.id ||
+    options.find((editor) => editor.available)?.id ||
+    options[0]?.id ||
+    ""
+  );
+}
+
+function resolveDefaultEditorId(
+  savedEditors: ExternalEditEditor[],
+  customEditors: ExternalEditEditorConfig[],
+  preferredId: string
+) {
+  const options = buildEditorOptions(savedEditors, customEditors, preferredId);
+  const current = options.find((editor) => editor.id === preferredId);
+  if (current?.available) {
+    return current.id;
+  }
+  return pickFallbackDefaultEditorId(savedEditors, customEditors);
 }
 
 function formatEditorArgs(args?: string[]) {
-  return (args || []).join(" ");
+  return (args || [])
+    .map((arg) => (arg === "" || /[\s"']/.test(arg) ? `"${arg.replace(/"/g, '\\"')}"` : arg))
+    .join(" ");
 }
 
 function parseEditorArgs(value: string) {
-  return value
-    .split(" ")
-    .map((item) => item.trim())
-    .filter(Boolean);
+  const args: string[] = [];
+  let current = "";
+  let quote: '"' | "'" | null = null;
+  let hasToken = false;
+
+  for (let i = 0; i < value.length; i += 1) {
+    const ch = value[i];
+    if (quote) {
+      if (ch === "\\" && quote === '"' && value[i + 1] === '"') {
+        current += '"';
+        i += 1;
+        continue;
+      }
+      if (ch === quote) {
+        quote = null;
+        continue;
+      }
+      current += ch;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      hasToken = true;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      if (hasToken) {
+        args.push(current);
+        current = "";
+        hasToken = false;
+      }
+      continue;
+    }
+    current += ch;
+    hasToken = true;
+  }
+
+  if (hasToken) {
+    args.push(current);
+  }
+  return args;
 }
 
 type EditorDialogState = {
   mode: "create" | "edit";
   index?: number;
   draft: ExternalEditEditorConfig;
+  argsText: string;
 } | null;
 
 export function ExternalEditSection() {
@@ -113,16 +177,18 @@ export function ExternalEditSection() {
   const [customEditors, setCustomEditors] = useState<ExternalEditEditorConfig[]>([]);
   const [editorDialog, setEditorDialog] = useState<EditorDialogState>(null);
   const [saving, setSaving] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
 
   useEffect(() => {
     getExternalEditSettings()
       .then((data) => {
+        const normalizedCustom = normalizeEditors(data.customEditors || []);
         setSettings(data);
-        setDefaultEditorId(data.defaultEditorId);
+        setDefaultEditorId(resolveDefaultEditorId(data.editors || [], normalizedCustom, data.defaultEditorId));
         setWorkspaceRoot(data.workspaceRoot);
         setCleanupRetentionDays(String(data.cleanupRetentionDays || 7));
         setMaxReadFileSizeMB(String(data.maxReadFileSizeMB || 10));
-        setCustomEditors(normalizeEditors(data.customEditors || []));
+        setCustomEditors(normalizedCustom);
       })
       .catch((error) => toast.error(errorMessage(error)));
   }, []);
@@ -136,13 +202,57 @@ export function ExternalEditSection() {
     [settings?.editors, customEditors, defaultEditorId]
   );
 
+  const selectedEditor = useMemo(
+    () => editorOptions.find((editor) => editor.id === defaultEditorId) || null,
+    [editorOptions, defaultEditorId]
+  );
+
+  const hasAvailableEditor = useMemo(() => editorOptions.some((editor) => editor.available), [editorOptions]);
+
+  const editorGroups = useMemo(() => {
+    const groups: Array<{ key: string; label: string; items: ExternalEditEditor[] }> = [];
+    const builtInItems = editorOptions.filter((editor) => editor.id === builtInEditorID && editor.available);
+    if (builtInItems.length > 0) {
+      groups.push({ key: "builtin", label: t("externalEdit.settings.groupBuiltIn"), items: builtInItems });
+    }
+    const detectedItems = editorOptions.filter(
+      (editor) => editor.builtIn && editor.available && editor.id !== builtInEditorID
+    );
+    if (detectedItems.length > 0) {
+      groups.push({ key: "detected", label: t("externalEdit.settings.groupDetected"), items: detectedItems });
+    }
+    const customItems = editorOptions.filter((editor) => !editor.builtIn);
+    if (customItems.length > 0) {
+      groups.push({ key: "custom", label: t("externalEdit.settings.groupCustom"), items: customItems });
+    }
+    return groups;
+  }, [editorOptions, t]);
+
   // 默认编辑器被删/失效时回退到可用项:渲染期自终止守卫(set 后条件即不成立),替代 effect 里的级联 setState。
-  if (settings && !editorOptions.some((editor) => editor.id === defaultEditorId)) {
+  if (settings && (!selectedEditor || (!selectedEditor.available && hasAvailableEditor))) {
     const fallback = pickFallbackDefaultEditorId(settings.editors || [], customEditors);
     if (fallback !== defaultEditorId) {
       setDefaultEditorId(fallback);
     }
   }
+
+  const handleRefreshEditors = async () => {
+    setRefreshing(true);
+    try {
+      const data = await getExternalEditSettings();
+      // 只刷新编辑器探测列表，保留用户尚未保存的表单修改（工作区、清理天数、读取上限、自定义编辑器）。
+      setSettings((current) => (current ? { ...current, editors: data.editors } : data));
+      const nextDefaultId = resolveDefaultEditorId(data.editors || [], customEditors, defaultEditorId);
+      if (nextDefaultId !== defaultEditorId) {
+        setDefaultEditorId(nextDefaultId);
+      }
+      notifySuccess(t("externalEdit.settings.editorsRefreshed"));
+    } catch (error) {
+      toast.error(errorMessage(error));
+    } finally {
+      setRefreshing(false);
+    }
+  };
 
   const removeCustomEditor = (index: number) => {
     const removed = customEditors[index];
@@ -191,6 +301,7 @@ export function ExternalEditSection() {
         path: "",
         args: [],
       },
+      argsText: "",
     });
   };
 
@@ -204,6 +315,7 @@ export function ExternalEditSection() {
         ...editor,
         args: editor.args || [],
       },
+      argsText: formatEditorArgs(editor.args),
     });
   };
 
@@ -213,7 +325,12 @@ export function ExternalEditSection() {
 
   const commitEditorDialog = () => {
     if (!editorDialog) return;
-    const nextEditor = normalizeEditors([editorDialog.draft])[0];
+    const nextEditor = normalizeEditors([
+      {
+        ...editorDialog.draft,
+        args: parseEditorArgs(editorDialog.argsText),
+      },
+    ])[0];
     if (editorDialog.mode === "edit" && editorDialog.index !== undefined) {
       setCustomEditors((current) =>
         current.map((editor, editorIndex) => (editorIndex === editorDialog.index ? nextEditor : editor))
@@ -240,19 +357,60 @@ export function ExternalEditSection() {
         <CardContent className="space-y-4">
           <div className="grid gap-1.5">
             <Label>{t("externalEdit.settings.defaultEditor")}</Label>
-            <Select value={defaultEditorId} onValueChange={setDefaultEditorId}>
-              <SelectTrigger>
-                <SelectValue placeholder={t("externalEdit.settings.defaultEditor")} />
-              </SelectTrigger>
-              <SelectContent>
-                {editorOptions.map((editor) => (
-                  <SelectItem key={editor.id} value={editor.id} disabled={!editor.available}>
-                    {editorLabel(editor)}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+            <div className="flex items-center gap-2">
+              <Select value={defaultEditorId} onValueChange={setDefaultEditorId}>
+                <SelectTrigger className="flex-1">
+                  <SelectValue placeholder={t("externalEdit.settings.defaultEditor")} />
+                </SelectTrigger>
+                <SelectContent>
+                  {editorGroups.map((group, groupIndex) => (
+                    <Fragment key={group.key}>
+                      {groupIndex > 0 && <SelectSeparator />}
+                      <SelectGroup>
+                        <SelectLabel>{group.label}</SelectLabel>
+                        {group.items.map((editor) => (
+                          <SelectItem key={editor.id} value={editor.id} disabled={!editor.available}>
+                            {editorLabel(editor)}
+                          </SelectItem>
+                        ))}
+                      </SelectGroup>
+                    </Fragment>
+                  ))}
+                </SelectContent>
+              </Select>
+              <Button
+                type="button"
+                variant="outline"
+                size="icon"
+                onClick={handleRefreshEditors}
+                disabled={refreshing}
+                title={t("externalEdit.settings.refreshEditors")}
+                aria-label={t("externalEdit.settings.refreshEditors")}
+                data-testid="external-edit-refresh-editors"
+              >
+                <RefreshCw className={cn("h-4 w-4", refreshing && "animate-spin")} />
+              </Button>
+            </div>
+            {selectedEditor?.path && (
+              <div
+                className="truncate font-mono text-xs text-muted-foreground"
+                title={selectedEditor.path}
+                data-testid="external-edit-selected-path"
+              >
+                {selectedEditor.path}
+              </div>
+            )}
             <div className="text-xs text-muted-foreground">{t("externalEdit.settings.builtInEditorHint")}</div>
+            {selectedEditor?.autoSaveOnBlur && (
+              <div
+                role="note"
+                className="flex items-start gap-2 rounded-md border border-warning/30 bg-warning/10 px-2.5 py-2 text-xs text-foreground"
+                data-testid="external-edit-autosave-hint"
+              >
+                <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-warning" aria-hidden="true" />
+                <span>{t("externalEdit.settings.autoSaveOnBlurHint")}</span>
+              </div>
+            )}
           </div>
 
           <div className="grid gap-1.5">
@@ -419,8 +577,10 @@ export function ExternalEditSection() {
               <Label htmlFor="external-edit-editor-args">{t("externalEdit.settings.editorArgs")}</Label>
               <Input
                 id="external-edit-editor-args"
-                value={formatEditorArgs(editorDialog?.draft.args)}
-                onChange={(event) => updateEditorDraft({ args: parseEditorArgs(event.target.value) })}
+                value={editorDialog?.argsText || ""}
+                onChange={(event) =>
+                  setEditorDialog((current) => (current ? { ...current, argsText: event.target.value } : current))
+                }
               />
             </div>
           </div>

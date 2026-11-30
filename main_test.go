@@ -161,3 +161,48 @@ func TestResolveBootstrapRefusesProductionDataDir(t *testing.T) {
 		So(dataDir, ShouldEqual, bootstrap.AppDataDir())
 	})
 }
+
+func TestSaveExternalEditConfigUpdatesOnlyExternalEditFields(t *testing.T) {
+	_, err := bootstrap.LoadConfig(t.TempDir())
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if err := bootstrap.UpdateConfig(func(cfg *bootstrap.AppConfig) {
+		cfg.DebugMode = true
+		cfg.WindowWidth = 1440
+		cfg.UpdateChannel = "beta"
+		cfg.ExternalEditDefaultEditorID = "system-text"
+		cfg.ExternalEditCleanupRetentionDays = 7
+	}); err != nil {
+		t.Fatalf("seed config: %v", err)
+	}
+
+	// Pass a config struct whose non-external-edit fields differ (simulating a stale snapshot);
+	// saveExternalEditConfig must update ONLY the 5 ExternalEdit* fields atomically.
+	stale := &bootstrap.AppConfig{
+		DebugMode:                        false,
+		WindowWidth:                      800,
+		UpdateChannel:                    "stable",
+		ExternalEditDefaultEditorID:      "vscode",
+		ExternalEditWorkspaceRoot:        "/custom/workspace",
+		ExternalEditCustomEditors:        []bootstrap.ExternalEditorConfig{{ID: "custom-1", Name: "My Editor", Path: "/bin/ed", Args: []string{"-e"}}},
+		ExternalEditCleanupRetentionDays: 14,
+		ExternalEditMaxReadFileSizeMB:    32,
+	}
+	if err := saveExternalEditConfig(stale); err != nil {
+		t.Fatalf("saveExternalEditConfig: %v", err)
+	}
+
+	got := bootstrap.GetConfig()
+	if !got.DebugMode || got.WindowWidth != 1440 || got.UpdateChannel != "beta" {
+		t.Fatalf("unrelated AppConfig fields were clobbered: debug=%v width=%d channel=%q", got.DebugMode, got.WindowWidth, got.UpdateChannel)
+	}
+	if got.ExternalEditDefaultEditorID != "vscode" ||
+		got.ExternalEditWorkspaceRoot != "/custom/workspace" ||
+		got.ExternalEditCleanupRetentionDays != 14 ||
+		got.ExternalEditMaxReadFileSizeMB != 32 ||
+		len(got.ExternalEditCustomEditors) != 1 ||
+		got.ExternalEditCustomEditors[0].ID != "custom-1" {
+		t.Fatalf("ExternalEdit fields were not saved accurately: %+v", got)
+	}
+}

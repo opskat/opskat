@@ -25,15 +25,16 @@ type Service struct {
 	storageDir   string
 	manifestPath string
 
-	configProvider func() *bootstrap.AppConfig
-	configSaver    func(cfg *bootstrap.AppConfig) error
-	remote         RemoteFileService
-	findSessions   func(assetID int64) []string
-	assets         AssetFinder
-	auditRepo      audit_repo.AuditRepo
-	emit           func(Event)
-	launch         Launcher
-	now            func() time.Time
+	configProvider    func() *bootstrap.AppConfig
+	configSaver       func(cfg *bootstrap.AppConfig) error
+	remote            RemoteFileService
+	findSessions      func(assetID int64) []string
+	assets            AssetFinder
+	auditRepo         audit_repo.AuditRepo
+	emit              func(Event)
+	launch            Launcher
+	now               func() time.Time
+	detectOSPresetsFn func() []rankedEditor
 
 	mu               sync.RWMutex
 	sessions         map[string]*Session
@@ -115,7 +116,13 @@ func NewService(opts Options) (*Service, error) {
 		opts.Launch = launcherFunc(func(execPath string, args []string) error {
 			cmd := exec.Command(execPath, args...) //nolint:gosec // path and args are validated before launch
 			executil.HideConsoleWindow(cmd)
-			return cmd.Start()
+			if err := cmd.Start(); err != nil {
+				return err
+			}
+			go func() {
+				_ = cmd.Wait()
+			}()
+			return nil
 		})
 	}
 	if opts.Now == nil {

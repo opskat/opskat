@@ -36,6 +36,7 @@ import {
   OpenExternalEdit,
   PrepareExternalEditMerge,
   SaveExternalEditSessionText,
+  SaveExternalEditSettings,
 } from "../../wailsjs/go/external_edit/ExternalEdit";
 
 const { toastError, toastSuccess } = vi.hoisted(() => ({
@@ -1277,6 +1278,116 @@ describe("FileManagerPanel", () => {
       })
     );
     expect(useTabStore.getState().tabs).toHaveLength(0);
+  });
+
+  it("opens the file with a chosen editor from the Open with submenu without changing saved settings", async () => {
+    const user = userEvent.setup();
+    getExternalEditSettingsMock.mockResolvedValue({
+      defaultEditorId: "vscode",
+      workspaceRoot: "/tmp/opskat-sensitive",
+      cleanupRetentionDays: 7,
+      maxReadFileSizeMB: 1,
+      editors: [
+        { id: builtInEditorID, name: "OpsKat", path: "", builtIn: true, available: true, default: false },
+        {
+          id: "vscode",
+          name: "VS Code",
+          path: "D:\\app\\Microsoft VS Code\\Code.exe",
+          builtIn: true,
+          available: true,
+          default: true,
+        },
+        {
+          id: "cursor",
+          name: "Cursor",
+          path: "D:\\app\\Cursor\\Cursor.exe",
+          builtIn: true,
+          available: true,
+          default: false,
+        },
+        {
+          id: "zed",
+          name: "Zed",
+          path: "",
+          builtIn: true,
+          available: false,
+          default: false,
+        },
+        {
+          id: "system-text",
+          name: "System Text Editor",
+          path: "/opt/sensitive/editor",
+          builtIn: true,
+          available: true,
+          default: false,
+        },
+      ],
+      customEditors: [],
+    });
+    vi.mocked(OpenExternalEdit).mockResolvedValue(makeExternalEditSession({ id: "edit-cursor" }) as never);
+    vi.mocked(SFTPListDir).mockResolvedValue([{ name: "demo.txt", isDir: false, size: 12, modTime: 0 }]);
+
+    render(<FileManagerPanel assetId={101} tabId="tab1" sessionId="s1" isOpen width={280} onWidthChange={vi.fn()} />);
+
+    fireEvent.contextMenu(await screen.findByText("demo.txt"), { clientX: 24, clientY: 24 });
+    const openWithTrigger = await screen.findByTestId("sftp-menu-open-with");
+    await new Promise((resolve) => window.setTimeout(resolve, 175));
+
+    await user.hover(openWithTrigger);
+
+    const submenu = await screen.findByTestId("sftp-menu-open-with-submenu");
+    const items = await within(submenu).findAllByRole("menuitem");
+    expect(items.map((el) => el.getAttribute("data-testid"))).toEqual([
+      "sftp-menu-open-with-editor-vscode",
+      "sftp-menu-open-with-editor-cursor",
+      "sftp-menu-open-with-editor-system-text",
+    ]);
+    expect(within(submenu).getByTestId("sftp-menu-open-with-editor-vscode")).toHaveTextContent(
+      "externalEdit.settings.defaultBadge"
+    );
+    expect(within(submenu).queryByText("OpsKat")).not.toBeInTheDocument();
+    expect(within(submenu).queryByText("Zed")).not.toBeInTheDocument();
+
+    await user.click(within(submenu).getByTestId("sftp-menu-open-with-editor-cursor"));
+
+    await waitFor(() =>
+      expect(OpenExternalEdit).toHaveBeenCalledWith({
+        assetId: 101,
+        sessionId: "s1",
+        remotePath: "/srv/app/demo.txt",
+        editorId: "cursor",
+      })
+    );
+    expect(SaveExternalEditSettings).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("sftp-menu-open-with")).not.toBeInTheDocument();
+  });
+
+  it("shows a disabled empty state inside the Open with submenu when no external editors are available", async () => {
+    const user = userEvent.setup();
+    getExternalEditSettingsMock.mockResolvedValue({
+      defaultEditorId: builtInEditorID,
+      workspaceRoot: "/tmp/opskat-sensitive",
+      cleanupRetentionDays: 7,
+      maxReadFileSizeMB: 1,
+      editors: [
+        { id: builtInEditorID, name: "OpsKat", path: "", builtIn: true, available: true, default: true },
+        { id: "vscode", name: "VS Code", path: "", builtIn: true, available: false, default: false },
+      ],
+      customEditors: [],
+    });
+    vi.mocked(SFTPListDir).mockResolvedValue([{ name: "demo.txt", isDir: false, size: 12, modTime: 0 }]);
+
+    render(<FileManagerPanel assetId={101} tabId="tab1" sessionId="s1" isOpen width={280} onWidthChange={vi.fn()} />);
+
+    fireEvent.contextMenu(await screen.findByText("demo.txt"), { clientX: 24, clientY: 24 });
+    const openWithTrigger = await screen.findByTestId("sftp-menu-open-with");
+    await new Promise((resolve) => window.setTimeout(resolve, 175));
+
+    await user.click(openWithTrigger);
+
+    const emptyItem = await screen.findByTestId("sftp-menu-open-with-empty");
+    expect(emptyItem).toHaveTextContent("externalEdit.actions.noExternalEditors");
+    expect(emptyItem).toBeDisabled();
   });
 
   it("offers settings, download and the external editor when the built-in editor cannot open the file", async () => {
