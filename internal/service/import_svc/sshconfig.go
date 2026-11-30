@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -34,8 +35,9 @@ func (sshConfigImporter) Descriptor() ImporterDescriptor {
 	}
 }
 
-func (sshConfigImporter) MatchPath(path string) bool {
-	base := strings.ToLower(filepath.Base(strings.TrimSpace(path)))
+func (sshConfigImporter) MatchPath(p string) bool {
+	normalized := strings.ReplaceAll(strings.TrimSpace(p), "\\", "/")
+	base := strings.ToLower(path.Base(normalized))
 	return base == "config" || base == "ssh_config"
 }
 

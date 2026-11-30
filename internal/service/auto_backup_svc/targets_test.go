@@ -119,7 +119,8 @@ func TestGistTarget(t *testing.T) {
 		}
 
 		Convey("第一次创建并返回 ID，之后更新同一个并透传 ctx", func() {
-			ctx := context.WithValue(context.Background(), struct{}{}, "gist")
+			type targetTestCtxKey struct{}
+			ctx := context.WithValue(context.Background(), targetTestCtxKey{}, "gist")
 			ref, err := target.Write(ctx, WriteRequest{Content: []byte("x")})
 			So(err, ShouldBeNil)
 			So(gotCtx, ShouldEqual, ctx)

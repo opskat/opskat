@@ -347,7 +347,7 @@ func readImportSourceFiles(lang string, desc import_svc.ImporterDescriptor, path
 		if p == "" {
 			return nil, fmt.Errorf("%s", i18n.Pick(lang, "文件路径为空", "file path is empty"))
 		}
-		info, err := os.Stat(p) //nolint:gosec // user-selected or dropped file path
+		info, err := os.Stat(p)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", i18n.Pick(lang, "读取文件信息失败", "stat import file"), err)
 		}

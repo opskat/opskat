@@ -443,7 +443,8 @@ func TestRunCheck_ConcurrentTargetsAndEmptyPassword(t *testing.T) {
 			f := newFixture(t)
 			bStarted := make(chan struct{})
 			aDone := make(chan struct{})
-			ctxWithVal := context.WithValue(context.Background(), struct{}{}, "trace")
+			type serviceTestCtxKey struct{}
+			ctxWithVal := context.WithValue(context.Background(), serviceTestCtxKey{}, "trace")
 			var gotCtxA, gotCtxB context.Context
 
 			f.a.onWriteCx = func(ctx context.Context) error {

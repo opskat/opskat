@@ -17,9 +17,6 @@ const (
 	ImportStatusImported = "imported"
 	ImportStatusSkipped  = "skipped"
 	ImportStatusFailed   = "failed"
-
-	importStatusSkipped = ImportStatusSkipped
-	importStatusFailed  = ImportStatusFailed
 )
 
 // 冲突处理策略常量

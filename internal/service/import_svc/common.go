@@ -212,15 +212,6 @@ func buildSSHAssetMap(assets []*asset_entity.Asset) map[string]*asset_entity.Ass
 	return existingMap
 }
 
-// existingSSHAssetMap 加载并按去重键索引已有 SSH 资产
-func existingSSHAssetMap(ctx context.Context) (map[string]*asset_entity.Asset, error) {
-	assets, err := listSSHAssets(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return buildSSHAssetMap(assets), nil
-}
-
 // mergeSSHConfigOnOverwrite 覆盖导入时非破坏性地合并已有 SSH 配置与新导入配置。
 //
 // 规则：

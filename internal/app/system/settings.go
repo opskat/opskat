@@ -318,7 +318,7 @@ func (in WebDAVSaveInput) toServiceConfig() backup_svc.WebDAVConfig {
 // ExportToGist 加密并上传备份到 Gist
 func (s *System) ExportToGist(password, token, gistID string, opts backup_svc.ExportOptions) (*backup_svc.GistInfo, error) {
 	if password == "" {
-		return nil, fmt.Errorf("Gist 备份必须设置备份密码")
+		return nil, fmt.Errorf("备份到 Gist 必须设置备份密码")
 	}
 	var crypto backup_svc.CredentialCrypto
 	if opts.IncludeCredentials {

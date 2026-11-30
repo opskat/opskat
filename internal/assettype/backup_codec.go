@@ -107,7 +107,7 @@ func VisitExtensionConnectionSecrets(a *asset_entity.Asset, connKey string, fn B
 	}
 	var raw map[string]any
 	if err := json.Unmarshal([]byte(a.Config), &raw); err != nil {
-		return nil
+		return nil //nolint:nilerr // malformed config preserves lenient backup traversal
 	}
 	changed, err := visitExtensionConnectionMap(raw, connKey, fn)
 	if err != nil || !changed {
@@ -132,7 +132,7 @@ func visitExtensionConnectionMap(cfg map[string]any, connKey string, fn BackupSe
 	}
 	var conn asset_entity.ExtensionConnectionConfig
 	if err := json.Unmarshal(rawBytes, &conn); err != nil {
-		return false, nil
+		return false, nil //nolint:nilerr // malformed config preserves lenient backup traversal
 	}
 	changed := false
 	if conn.TLS != nil {

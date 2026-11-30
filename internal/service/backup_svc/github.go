@@ -26,7 +26,7 @@ const (
 	// 只有 GitHub API 返回 401 时才能使用；网络错误、5xx 和限流都不代表 token 失效。
 	githubTokenInvalidMarker = "[GITHUB_TOKEN_INVALID]" //nolint:gosec // IPC status marker, not a credential.
 	// GitHubAuthCanceledMarker 跨 Wails IPC 传递明确的授权取消标识，前端按标识识别而非匹配中文文案。
-	GitHubAuthCanceledMarker = "[GITHUB_AUTH_CANCELED]" //nolint:gosec // IPC status marker, not a credential.
+	GitHubAuthCanceledMarker = "[GITHUB_AUTH_CANCELED]"
 
 	// maxBackupResponseBytes bounds remote backup/API response reads (50 MiB).
 	maxBackupResponseBytes = 50 << 20

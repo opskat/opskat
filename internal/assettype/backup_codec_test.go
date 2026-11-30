@@ -20,8 +20,8 @@ import (
 func testProxyChainWithSecrets() *asset_entity.ProxyChainConfig {
 	return &asset_entity.ProxyChainConfig{
 		Layers: []asset_entity.ProxyChainLayer{
-			{Type: asset_entity.ProxyChainLayerHTTPTunnel, URL: "https://tun.internal", Token: "src:tun-tok"},
-			{Type: asset_entity.ProxyChainLayerSOCKS5, Host: "10.0.0.1", Port: 1080, Password: "src:socks-pw"},
+			{Type: asset_entity.ProxyChainLayerHTTPTunnel, URL: "https://tun.internal", Token: "src:tun-tok"},  //nolint:gosec // test fixture
+			{Type: asset_entity.ProxyChainLayerSOCKS5, Host: "10.0.0.1", Port: 1080, Password: "src:socks-pw"}, //nolint:gosec // test fixture
 		},
 	}
 }
@@ -65,7 +65,7 @@ func TestBackupCodec_SSH(t *testing.T) {
 
 	makeAsset := func() *asset_entity.Asset {
 		a := &asset_entity.Asset{Name: "ssh-1", Type: asset_entity.AssetTypeSSH}
-		require.NoError(t, a.SetSSHConfig(&asset_entity.SSHConfig{
+		require.NoError(t, a.SetSSHConfig(&asset_entity.SSHConfig{ //nolint:gosec // test fixture
 			Host:                 "10.0.0.1",
 			Port:                 22,
 			Username:             "root",
