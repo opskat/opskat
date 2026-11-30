@@ -45,9 +45,11 @@ import { EventsEmit, EventsOn, WindowToggleMaximise } from "../wailsjs/runtime/r
 import { ConfirmQuit } from "../wailsjs/go/system/System";
 import { errorMessage } from "@/lib/errorMessage";
 import { installAutoBackupSync } from "@/lib/autoBackupSync";
+import { useAutoBackupHealthSync } from "@/components/settings/autoBackupHealth";
 
 function App() {
   const { t } = useTranslation();
+  useAutoBackupHealthSync();
   const [quitActivities, setQuitActivities] = useState<QuitActivity[] | null>(null);
 
   useEffect(() => {

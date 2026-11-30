@@ -2,8 +2,11 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { render, screen, fireEvent, cleanup, waitFor, act, within } from "@testing-library/react";
 import { ExtensionStore } from "../../../components/settings/ExtensionStore";
 import { SettingsPage } from "../../../components/settings/SettingsPage";
+import { Sidebar } from "../../../components/layout/Sidebar";
+import { TooltipProvider } from "@opskat/ui";
 import { ExtensionSection } from "../../../components/settings/ExtensionSection";
 import { useExtensionUpdates } from "../../../components/settings/extensionUpdates";
+import { useAutoBackupHealth } from "../../../components/settings/autoBackupHealth";
 import { useStoreInstallState } from "../../../components/settings/useStoreInstalls";
 import {
   InstallStoreExtension,
@@ -11,7 +14,9 @@ import {
   ListStore,
   RefreshStore,
 } from "../../../../wailsjs/go/extension/Extension";
+import { GetAutoBackupSettings, GetAutoBackupStatus } from "../../../../wailsjs/go/system/System";
 import { EventsOff, EventsOn } from "../../../../wailsjs/runtime/runtime";
+import { toast } from "sonner";
 
 vi.mock("../../../lib/notify", () => ({ notifySuccess: vi.fn(), notifyCopied: vi.fn() }));
 vi.mock("sonner", () => ({ toast: { error: vi.fn(), success: vi.fn(), warning: vi.fn(), info: vi.fn() } }));
@@ -75,9 +80,19 @@ const landed = (name: string) => ({ name, version: "0.4.1", canceled: false, err
 beforeEach(() => {
   vi.clearAllMocks();
   useExtensionUpdates.setState({ updates: {} });
+  useAutoBackupHealth.getState().reset();
   useStoreInstallState.setState({ installs: {} });
   vi.mocked(ListInstalledExtensions).mockResolvedValue([installedExt("kafka"), installedExt("notebook")] as never);
   vi.mocked(ListStore).mockResolvedValue(state(card("kafka"), card("notebook", { action: "installed" })) as never);
+  vi.mocked(GetAutoBackupSettings).mockResolvedValue({
+    enabled: false,
+    passwordSet: false,
+    intervalMinutes: 30,
+    keep: 10,
+    targets: [],
+    localDir: "",
+  } as never);
+  vi.mocked(GetAutoBackupStatus).mockResolvedValue({ running: false, targets: [] } as never);
 });
 afterEach(cleanup);
 
@@ -228,5 +243,68 @@ describe("store page feeds the updates", () => {
     vi.mocked(RefreshStore).mockResolvedValue(state(card("kafka")) as never);
     render(<ExtensionStore onInstall={vi.fn()} onChangeMirror={vi.fn()} />);
     await waitFor(() => expect(Object.keys(useExtensionUpdates.getState().updates)).toEqual(["kafka"]));
+  });
+});
+
+describe("auto-backup health badge and warning toast", () => {
+  it("shows a destructive dot on the import/backup nav item and warns once on healthy -> error transition", async () => {
+    vi.mocked(GetAutoBackupSettings).mockResolvedValue({
+      enabled: true,
+      passwordSet: true,
+      intervalMinutes: 30,
+      keep: 10,
+      targets: ["webdav"],
+      localDir: "",
+    } as never);
+    vi.mocked(GetAutoBackupStatus).mockResolvedValue({
+      running: false,
+      lastCheckResult: "written",
+      lastCheckErrorCode: "",
+      targets: [{ id: "webdav", available: true, errorCode: "" }],
+    } as never);
+
+    render(<SettingsPage />);
+    await waitFor(() => expect(useAutoBackupHealth.getState().initialized).toBe(true));
+    expect(screen.queryByTestId("settings-autobackup-error-dot")).toBeNull();
+
+    // Transition from healthy -> error: shows red dot and warns once
+    vi.mocked(GetAutoBackupStatus).mockResolvedValue({
+      running: false,
+      lastCheckResult: "failed",
+      lastCheckErrorCode: "",
+      targets: [{ id: "webdav", available: true, errorCode: "failed" }],
+    } as never);
+    await emit("autobackup:status");
+    expect(await screen.findByTestId("settings-autobackup-error-dot")).toBeInTheDocument();
+    expect(toast.warning).toHaveBeenCalledTimes(1);
+
+    // Repeated failure event must not spam toast.warning
+    await emit("autobackup:status");
+    expect(toast.warning).toHaveBeenCalledTimes(1);
+
+    // Recovery clears the red dot
+    vi.mocked(GetAutoBackupStatus).mockResolvedValue({
+      running: false,
+      lastCheckResult: "written",
+      lastCheckErrorCode: "",
+      targets: [{ id: "webdav", available: true, errorCode: "" }],
+    } as never);
+    await emit("autobackup:status");
+    await waitFor(() => expect(screen.queryByTestId("settings-autobackup-error-dot")).toBeNull());
+  });
+
+  it("shows a destructive dot on the Sidebar settings rail button when auto-backup has errors", () => {
+    useAutoBackupHealth.setState({
+      initialized: true,
+      hasError: true,
+      failedTargets: ["webdav"],
+      lastCheckErrorCode: "",
+    });
+    render(
+      <TooltipProvider>
+        <Sidebar activePage="home" onPageChange={vi.fn()} onHideSidebar={vi.fn()} />
+      </TooltipProvider>
+    );
+    expect(screen.getByTestId("sidebar-autobackup-error-dot")).toBeInTheDocument();
   });
 });

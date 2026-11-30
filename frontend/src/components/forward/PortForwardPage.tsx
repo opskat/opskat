@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback } from "react";
 import { requestAutoBackupCheck } from "@/lib/autoBackupSync";
+import { onBackupRestored } from "@/lib/backupEvents";
 import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
 import {
@@ -157,6 +158,14 @@ export function PortForwardPage() {
   useEffect(() => {
     void loadConfigs();
   }, [loadConfigs]);
+
+  useEffect(
+    () =>
+      onBackupRestored(() => {
+        void loadConfigs();
+      }),
+    [loadConfigs]
+  );
 
   const openCreate = () => {
     setEditId(null);

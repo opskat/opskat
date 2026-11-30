@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
-import { AutoBackupCard } from "../AutoBackupCard";
+import { AutoBackupCard, type AutoBackupCardProps } from "../AutoBackupCard";
 import { system } from "../../../../wailsjs/go/models";
 import {
   GetAutoBackupSettings,
@@ -9,7 +9,13 @@ import {
   SaveAutoBackupSettings,
   SelectAutoBackupDirectory,
 } from "../../../../wailsjs/go/system/System";
+import { formatLocalDateTime } from "@/lib/formatDateTime";
 
+const { notifyCopiedMock, notifySuccessMock } = vi.hoisted(() => ({
+  notifyCopiedMock: vi.fn(),
+  notifySuccessMock: vi.fn(),
+}));
+vi.mock("@/lib/notify", () => ({ notifyCopied: notifyCopiedMock, notifySuccess: notifySuccessMock }));
 vi.mock("sonner", () => ({ toast: { error: vi.fn(), warning: vi.fn(), info: vi.fn(), success: vi.fn() } }));
 
 const nowSec = Math.floor(Date.now() / 1000);
@@ -55,9 +61,9 @@ function status(targets: system.AutoBackupTargetStatus[], over: Partial<system.A
   });
 }
 
-async function renderCard() {
+async function renderCard(props: AutoBackupCardProps = {}) {
   await act(async () => {
-    render(<AutoBackupCard />);
+    render(<AutoBackupCard {...props} />);
   });
 }
 
@@ -109,20 +115,50 @@ describe("AutoBackupCard", () => {
     expect(SaveAutoBackupSettings).not.toHaveBeenCalled();
   });
 
-  it("disables unavailable locations and links to their setup card", async () => {
+  it("requires password confirmation to match and allows copying the entered password", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+    vi.mocked(GetAutoBackupSettings).mockResolvedValue(settings({ passwordSet: false }));
+    await renderCard();
+
+    fireEvent.change(screen.getByLabelText("autoBackup.password"), { target: { value: "secret-123" } });
+    fireEvent.change(screen.getByLabelText("autoBackup.passwordConfirm"), { target: { value: "secret-999" } });
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /autoBackup.save/ }));
+    });
+    expect(screen.getByText("backup.passwordMismatch")).toBeInTheDocument();
+    expect(SaveAutoBackupSettings).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId("auto-backup-copy-password"));
+    expect(writeText).toHaveBeenCalledWith("secret-123");
+    expect(notifyCopiedMock).toHaveBeenCalledWith("action.copied");
+  });
+
+  it("disables unavailable locations and invokes direct configure/sign-in callbacks", async () => {
+    const onConfigureWebDAV = vi.fn();
+    const onSignInGitHub = vi.fn();
     vi.mocked(GetAutoBackupSettings).mockResolvedValue(settings());
     vi.mocked(GetAutoBackupStatus).mockResolvedValue(
       status([target("webdav", { available: false }), target("gist", { available: false }), target("local")])
     );
-    await renderCard();
+    await renderCard({ onConfigureWebDAV, onSignInGitHub });
+
     const webdav = screen.getByTestId("auto-backup-target-webdav");
     expect(within(webdav).getByRole("checkbox")).toBeDisabled();
-    expect(within(webdav).getByText("autoBackup.webdav.goConfigure")).toBeInTheDocument();
-    const gist = screen.getByTestId("auto-backup-target-gist");
-    expect(within(gist).getByText("autoBackup.gist.goConfigure")).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("auto-backup-configure-webdav"));
+    expect(onConfigureWebDAV).toHaveBeenCalledOnce();
+
+    fireEvent.click(screen.getByTestId("auto-backup-configure-gist"));
+    expect(onSignInGitHub).toHaveBeenCalledOnce();
   });
 
-  it("shows per-location status: success time, running, and failure with the raw error", async () => {
+  it("shows per-location status with full local timestamp, running, and failure with the raw error", async () => {
+    const successUnix = nowSec - 720;
+    const expectedTime = formatLocalDateTime(new Date(successUnix * 1000).toISOString());
     vi.mocked(GetAutoBackupSettings).mockResolvedValue(settings());
     vi.mocked(GetAutoBackupStatus).mockResolvedValue(
       status([
@@ -132,7 +168,7 @@ describe("AutoBackupCard", () => {
           retryAt: nowSec + 120,
         }),
         target("gist", { phase: "running" }),
-        target("local", { lastSuccessAt: nowSec - 720 }),
+        target("local", { lastSuccessAt: successUnix }),
       ])
     );
     await renderCard();
@@ -143,7 +179,7 @@ describe("AutoBackupCard", () => {
     expect(
       within(screen.getByTestId("auto-backup-target-gist")).getByText("autoBackup.status.running")
     ).toBeInTheDocument();
-    expect(within(screen.getByTestId("auto-backup-target-local")).getByText(/12/)).toBeInTheDocument();
+    expect(within(screen.getByTestId("auto-backup-target-local")).getByText(expectedTime)).toBeInTheDocument();
   });
 
   it("shows a known failure in the UI language with the raw detail kept verbatim", async () => {
@@ -165,7 +201,7 @@ describe("AutoBackupCard", () => {
     expect(screen.getByTestId("auto-backup-summary")).toHaveTextContent("autoBackup.summary.failedWithError");
   });
 
-  it("submits the form and blocks Back up now while there are unsaved changes", async () => {
+  it("submits the form after confirming password and blocks Back up now while there are unsaved changes", async () => {
     vi.mocked(GetAutoBackupSettings).mockResolvedValue(settings({ targets: ["webdav"], localDir: "" }));
     vi.mocked(SelectAutoBackupDirectory).mockResolvedValue("/Volumes/Sync/OpsKat");
     vi.mocked(SaveAutoBackupSettings).mockResolvedValue(undefined);
@@ -178,6 +214,7 @@ describe("AutoBackupCard", () => {
       fireEvent.click(screen.getByRole("button", { name: /autoBackup.local.pick/ }));
     });
     fireEvent.change(screen.getByLabelText("autoBackup.password"), { target: { value: "new-pw" } });
+    fireEvent.change(screen.getByLabelText("autoBackup.passwordConfirm"), { target: { value: "new-pw" } });
     expect(screen.getByRole("button", { name: /autoBackup.runNow/ })).toBeDisabled();
     expect(screen.getByText("autoBackup.unsavedHint")).toBeInTheDocument();
 

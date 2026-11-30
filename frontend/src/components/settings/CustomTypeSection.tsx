@@ -1,8 +1,9 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
-import { Blocks, Download, Globe, Loader2, PencilLine, Plus, SquareTerminal, Trash2, Upload } from "lucide-react";
+import { Blocks, Download, Globe, Import, PencilLine, Plus, SquareTerminal, Trash2 } from "lucide-react";
 import { Button, Card, CardContent, CardDescription, CardHeader, CardTitle, ConfirmDialog } from "@opskat/ui";
+import { AsyncState } from "@/components/common/AsyncState";
 import { notifySuccess } from "@/lib/notify";
 import { getIconComponent } from "@/components/asset/IconPicker";
 import { CustomTypeEditorDialog } from "@/components/settings/CustomTypeEditorDialog";
@@ -15,7 +16,8 @@ import { errorMessage } from "@/lib/errorMessage";
 /** 设置 → 自定义类型:列表(执行方式 + 在用资产数)+ 新建 / 编辑 / 删除。 */
 export function CustomTypeSection() {
   const { t } = useTranslation();
-  const { types, loading } = useCustomTypeList();
+  const { types, loading, loadError } = useCustomTypeList();
+  const load = useCustomTypeStore((s) => s.load);
   const remove = useCustomTypeStore((s) => s.remove);
   const usage = useCustomTypeStore((s) => s.usage);
 
@@ -35,7 +37,8 @@ export function CustomTypeSection() {
 
   const handleExport = async (id: number) => {
     try {
-      await ExportCustomType(id);
+      const path = await ExportCustomType(id);
+      if (path) notifySuccess(t("customType.exportSuccess", { path }));
     } catch (e) {
       toast.error(errorMessage(e));
     }
@@ -98,7 +101,7 @@ export function CustomTypeSection() {
               onClick={() => void handleImport()}
               data-testid="customtype-import-button"
             >
-              <Upload className="h-3.5 w-3.5" />
+              <Import className="h-3.5 w-3.5" />
               {t("customType.import")}
             </Button>
             <Button variant="outline" size="sm" className="gap-1" onClick={openCreate}>
@@ -108,16 +111,22 @@ export function CustomTypeSection() {
           </div>
         </CardHeader>
         <CardContent>
-          {loading && types.length === 0 ? (
-            <div className="flex items-center justify-center py-8 text-muted-foreground">
-              <Loader2 className="size-5 animate-spin text-primary" />
-            </div>
-          ) : types.length === 0 ? (
-            <div className="py-8 text-center text-muted-foreground">
-              <Blocks className="mx-auto mb-2 h-8 w-8 opacity-50" />
-              <p className="text-sm">{t("customType.empty")}</p>
-            </div>
-          ) : (
+          <AsyncState
+            status={loading && types.length === 0 ? "loading" : loadError && types.length === 0 ? "error" : "ready"}
+            error={loadError || null}
+            onRetry={() => {
+              void load().catch((e) => toast.error(errorMessage(e)));
+            }}
+            className="py-8"
+            empty={
+              types.length === 0 ? (
+                <div>
+                  <Blocks className="mx-auto mb-2 h-8 w-8 opacity-50" />
+                  <p className="text-sm">{t("customType.empty")}</p>
+                </div>
+              ) : undefined
+            }
+          >
             <div className="space-y-2">
               {types.map((ct) => {
                 const Icon = getIconComponent(ct.icon);
@@ -178,7 +187,7 @@ export function CustomTypeSection() {
                 );
               })}
             </div>
-          )}
+          </AsyncState>
         </CardContent>
       </Card>
 

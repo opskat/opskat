@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 import { render, screen, fireEvent } from "@testing-library/react";
 import { asset_entity, snippet_entity, snippet_svc } from "../../wailsjs/go/models";
 import { useTabStore } from "../stores/tabStore";
+import { useSettingsUiStore } from "../stores/settingsUiStore";
 import { useAssetStore } from "../stores/assetStore";
 import { useRecentAssetStore } from "../stores/recentAssetStore";
 import { useSnippetStore } from "../stores/snippetStore";
@@ -387,5 +388,21 @@ describe("CommandPalette", () => {
     expect(runSnippetOnAsset).not.toHaveBeenCalled();
     expect(useSnippetStore.getState().runTarget?.ID).toBe(11);
     expect(onClose).toHaveBeenCalled();
+  });
+
+  it("actions: registers import-from-tools and backup-restore shortcuts jumping to their settings tabs", () => {
+    useTabStore.setState({ tabs: [], activeTabId: null });
+    useSettingsUiStore.setState({ activeTab: "ai" });
+
+    renderPalette(true);
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "importFromTools" } });
+    fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
+    expect(useTabStore.getState().activeTabId).toBe("settings");
+    expect(useSettingsUiStore.getState().activeTab).toBe("import");
+
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "backupRestore" } });
+    fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
+    expect(useTabStore.getState().activeTabId).toBe("settings");
+    expect(useSettingsUiStore.getState().activeTab).toBe("backup");
   });
 });

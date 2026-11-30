@@ -1,5 +1,6 @@
 import { AsyncState } from "@/components/common/AsyncState";
 import { requestAutoBackupCheck } from "@/lib/autoBackupSync";
+import { onBackupRestored } from "@/lib/backupEvents";
 import { useState, useEffect, useCallback, useRef, type CSSProperties, type DragEvent } from "react";
 import { toast } from "sonner";
 import { notifyCopied, notifySuccess } from "@/lib/notify";
@@ -11,6 +12,7 @@ import {
   Key,
   FileKey,
   Download,
+  Import,
   Pencil,
   Lock,
   KeyRound,
@@ -200,6 +202,15 @@ export function CredentialManager() {
     void loadAgentSources();
   }, [loadAgentSources]);
 
+  useEffect(
+    () =>
+      onBackupRestored(() => {
+        void loadCredentials();
+        void loadAgentSources();
+      }),
+    [loadCredentials, loadAgentSources]
+  );
+
   const refreshAgentSource = useCallback(
     (id: number) => {
       void probeAgentSource(id);
@@ -372,7 +383,7 @@ export function CredentialManager() {
       <div className="flex items-center justify-between">
         <div className="flex gap-2">
           <Button variant="outline" size="sm" className="h-8 gap-1.5" onClick={() => setImportOpen(true)}>
-            <Download className="h-3.5 w-3.5" />
+            <Import className="h-3.5 w-3.5" />
             {t("sshKey.import")}
           </Button>
           <Button variant="outline" size="sm" className="h-8 gap-1.5" onClick={() => setGenerateOpen(true)}>

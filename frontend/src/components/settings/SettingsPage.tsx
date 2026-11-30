@@ -1,7 +1,19 @@
 import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle, cn } from "@opskat/ui";
 import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
+  cn,
+} from "@opskat/ui";
+import {
+  Archive,
   Bot,
   Palette,
   Import,
@@ -22,7 +34,6 @@ import { AISettingsSection } from "@/components/settings/AISettingsSection";
 import { CommandReviewSection } from "@/components/settings/CommandReviewSection";
 import { ImportSection } from "@/components/settings/ImportSection";
 import { BackupSection } from "@/components/settings/BackupSection";
-import { AutoBackupCard } from "@/components/settings/AutoBackupCard";
 import { AppearanceSection, TerminalSection } from "@/components/settings/AppearanceSection";
 import { ConnectionSection } from "@/components/settings/ConnectionSection";
 import { UpdateSection } from "@/components/settings/UpdateSection";
@@ -32,12 +43,15 @@ import { ExtensionSection } from "@/components/settings/ExtensionSection";
 import { NetworkSection } from "@/components/settings/NetworkSection";
 import { ExternalEditSection } from "@/components/settings/ExternalEditSection";
 import { useExtensionUpdates, useExtensionUpdateSync } from "@/components/settings/extensionUpdates";
+import { useAutoBackupHealth, useAutoBackupHealthSync } from "@/components/settings/autoBackupHealth";
 import { useSettingsUiStore, type SettingsTab } from "@/stores/settingsUiStore";
 
 interface NavItem {
-  /** 导航项的 id，也是它打开时写入 store 的 SettingsTab。 */
+  /** 导航项的稳定标识（用于 data-testid 与默认落点）。 */
   id: SettingsTab;
-  /** 该项承载的全部 SettingsTab id；旧入口按这些 id 落到本项。 */
+  /** 从其他导航项切入本项时默认落到的 SettingsTab；缺省为 id。 */
+  defaultTab?: SettingsTab;
+  /** 该项承载的全部 SettingsTab id；当前已在其中时再次点击保持原页签。 */
   tabs: SettingsTab[];
   icon: LucideIcon;
   label: string;
@@ -49,7 +63,9 @@ export function SettingsPage() {
   const activeTab = useSettingsUiStore((s) => s.activeTab);
   const setActiveTab = useSettingsUiStore((s) => s.setActiveTab);
   useExtensionUpdateSync();
+  useAutoBackupHealthSync();
   const updateCount = useExtensionUpdates((s) => Object.keys(s.updates).length);
+  const autoBackupHasError = useAutoBackupHealth((s) => s.hasError);
 
   const groups: { id: string; label: string; items: NavItem[] }[] = [
     {
@@ -78,7 +94,19 @@ export function SettingsPage() {
       id: "data",
       label: t("settings.group.data"),
       items: [
-        { id: "import", tabs: ["import", "backup"], icon: Import, label: t("settings.nav.importBackup") },
+        {
+          id: "import",
+          defaultTab: "backup",
+          tabs: ["backup", "import"],
+          icon: Import,
+          label: t("settings.nav.importBackup"),
+          badge: autoBackupHasError ? (
+            <span className="flex items-center" data-testid="settings-autobackup-error-dot">
+              <span className="h-2 w-2 rounded-full bg-destructive" aria-hidden />
+              <span className="sr-only">{t("autoBackup.healthErrorLabel")}</span>
+            </span>
+          ) : null,
+        },
         { id: "custom-types", tabs: ["custom-types"], icon: Blocks, label: t("customType.tabTitle") },
         {
           id: "extensions",
@@ -124,7 +152,10 @@ export function SettingsPage() {
                     type="button"
                     data-testid={`settings-nav-${item.id}`}
                     aria-current={current ? "page" : undefined}
-                    onClick={() => setActiveTab(item.id)}
+                    onClick={() => {
+                      if (item.tabs.includes(activeTab)) return;
+                      setActiveTab(item.defaultTab ?? item.id);
+                    }}
                     className={cn(
                       "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring",
                       current ? "bg-accent text-accent-foreground font-medium" : "hover:bg-accent/50"
@@ -147,12 +178,26 @@ export function SettingsPage() {
                 <CommandReviewSection />
               </>
             )}
-            {(activeTab === "import" || activeTab === "backup") && (
-              <>
-                <ImportSection />
-                <AutoBackupCard />
-                <BackupSection />
-              </>
+            {(activeTab === "backup" || activeTab === "import") && (
+              <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as SettingsTab)} className="gap-4">
+                <TabsList variant="line" className="w-full justify-start border-b border-border pb-1">
+                  <TabsTrigger value="backup" data-testid="settings-tab-backup" className="flex-none px-3">
+                    <Archive className="h-3.5 w-3.5" aria-hidden />
+                    <span>{t("settings.importBackup.tabBackup")}</span>
+                    {autoBackupHasError && <span className="h-1.5 w-1.5 rounded-full bg-destructive" aria-hidden />}
+                  </TabsTrigger>
+                  <TabsTrigger value="import" data-testid="settings-tab-import" className="flex-none px-3">
+                    <Import className="h-3.5 w-3.5" aria-hidden />
+                    <span>{t("settings.importBackup.tabImport")}</span>
+                  </TabsTrigger>
+                </TabsList>
+                <TabsContent value="backup" className="space-y-4">
+                  <BackupSection />
+                </TabsContent>
+                <TabsContent value="import" className="space-y-4">
+                  <ImportSection />
+                </TabsContent>
+              </Tabs>
             )}
             {activeTab === "shortcuts" && (
               <Card>

@@ -1,10 +1,18 @@
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { TooltipProvider } from "@opskat/ui";
 import { SettingsPage } from "../../../components/settings/SettingsPage";
+import { useAutoBackupHealth } from "@/components/settings/autoBackupHealth";
 import { useSettingsUiStore, type SettingsTab } from "@/stores/settingsUiStore";
-import { GetAvailableMirrors, GetDownloadMirror, GetNetworkProxySettings } from "../../../../wailsjs/go/system/System";
+import {
+  GetAutoBackupSettings,
+  GetAutoBackupStatus,
+  GetAvailableMirrors,
+  GetDownloadMirror,
+  GetNetworkProxySettings,
+  ListImportSources,
+} from "../../../../wailsjs/go/system/System";
 import { EventsOn } from "../../../../wailsjs/runtime/runtime";
 
 vi.mock("@/components/settings/AISettingsSection", () => ({ AISettingsSection: () => null }));
@@ -22,6 +30,16 @@ function renderPage(tab: SettingsTab) {
     noProxy: "",
     envVars: [],
   } as never);
+  vi.mocked(GetAutoBackupSettings).mockResolvedValue({
+    enabled: false,
+    passwordSet: false,
+    intervalMinutes: 30,
+    keep: 10,
+    targets: [],
+    localDir: "",
+  } as never);
+  vi.mocked(GetAutoBackupStatus).mockResolvedValue({ running: false, targets: [] } as never);
+  vi.mocked(ListImportSources).mockResolvedValue([]);
   useSettingsUiStore.setState({ activeTab: tab });
   render(
     <TooltipProvider>
@@ -32,6 +50,9 @@ function renderPage(tab: SettingsTab) {
 }
 
 describe("SettingsPage grouped navigation", () => {
+  beforeEach(() => {
+    useAutoBackupHealth.getState().reset();
+  });
   it("lists five groups with the network item between terminal and external edit", () => {
     const nav = renderPage("terminal");
     expect(nav.getAllByRole("group").map((g) => g.getAttribute("aria-label"))).toEqual([
@@ -87,9 +108,22 @@ describe("SettingsPage grouped navigation", () => {
     expect(screen.getByRole("button", { name: "appUpdate.reportBug" })).toBeInTheDocument();
   });
 
-  it("shows both import and backup content under the merged item", () => {
-    renderPage("import");
-    expect(screen.getByText("import.tabbyDesc")).toBeInTheDocument();
-    expect(screen.getByText("backup.fileDesc")).toBeInTheDocument();
+  it("separates backup and third-party import into line tabs, defaulting nav clicks to backup while honoring deep links", async () => {
+    const user = userEvent.setup();
+    const nav = renderPage("terminal");
+
+    // Clicking import/backup nav from another section defaults to "backup"
+    await user.click(nav.getByTestId("settings-nav-import"));
+    expect(useSettingsUiStore.getState().activeTab).toBe("backup");
+    expect(screen.getByTestId("settings-tab-backup")).toHaveAttribute("data-state", "active");
+    expect(screen.getByTestId("backup-destinations-card")).toBeInTheDocument();
+
+    // Switching to "import" tab shows unified ImportSection and clicking nav again preserves "import"
+    await user.click(screen.getByTestId("settings-tab-import"));
+    expect(useSettingsUiStore.getState().activeTab).toBe("import");
+    expect(await screen.findByTestId("import-section-card")).toBeInTheDocument();
+
+    await user.click(nav.getByTestId("settings-nav-import"));
+    expect(useSettingsUiStore.getState().activeTab).toBe("import");
   });
 });
