@@ -830,7 +830,7 @@ func dedupDirs(dirs []string, caseInsensitive bool) []string {
 		if dir == "" {
 			continue
 		}
-		key := dir
+		var key string
 		if caseInsensitive {
 			key = strings.ToLower(cleanWindowsPath(dir))
 		} else {

@@ -40,7 +40,7 @@ func (m *memDetectFS) norm(p string) string {
 }
 
 func (m *memDetectFS) addDir(p string) {
-	orig := p
+	var orig string
 	if m.windows {
 		orig = cleanWindowsPath(p)
 	} else {
@@ -54,7 +54,7 @@ func (m *memDetectFS) addDir(p string) {
 }
 
 func (m *memDetectFS) addFile(p string, perm fs.FileMode, data []byte) {
-	orig := p
+	var orig string
 	if m.windows {
 		orig = cleanWindowsPath(p)
 	} else {
@@ -145,7 +145,7 @@ func (m *memDetectFS) ReadDir(p string) ([]string, error) {
 }
 
 func (m *memDetectFS) Glob(pattern string) ([]string, error) {
-	normPat := pattern
+	var normPat string
 	if m.windows {
 		normPat = strings.ToLower(strings.ReplaceAll(cleanWindowsPath(pattern), `\`, "/"))
 	} else {
@@ -614,7 +614,7 @@ func TestParseInfoPlistExecutableRejectsPathTraversal(t *testing.T) {
 	plistFile := filepath.Join(tmp, "Info.plist")
 	goodPlist := []byte(`<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleExecutable</key><string>Zed</string></dict></plist>`)
 	require.NoError(t, os.WriteFile(plistFile, goodPlist, 0o600))
-	raw, err := os.ReadFile(plistFile)
+	raw, err := osDetectFS{}.ReadFile(plistFile)
 	require.NoError(t, err)
 	assert.Equal(t, "Zed", parseInfoPlistExecutable(raw))
 }
