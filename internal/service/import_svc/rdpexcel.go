@@ -268,7 +268,7 @@ func parseRDPExcelWithMaxRows(data []byte, maxRows int) ([]rdpExcelRow, error) {
 			continue
 		}
 		if len(parsed) >= maxRows {
-			return nil, fmt.Errorf("Excel 数据行数超过上限（最多 %d 行）", maxRows)
+			return nil, fmt.Errorf("导入的 Excel 数据行数超过上限（最多 %d 行）", maxRows)
 		}
 		parsed = append(parsed, parseRDPExcelRow(cells))
 	}

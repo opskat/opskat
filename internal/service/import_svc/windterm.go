@@ -40,7 +40,7 @@ func (windTermImporter) DetectDefaultPaths() []string {
 }
 
 func (windTermImporter) Template() ([]byte, string, error) {
-	return nil, "", fmt.Errorf("WindTerm 导入源不支持模板导出")
+	return nil, "", fmt.Errorf("不支持导出 WindTerm 模板")
 }
 
 func (windTermImporter) Parse(files []SourceFile, _ ParseOptions) (*ParsedBatch, error) {

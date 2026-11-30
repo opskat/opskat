@@ -41,7 +41,7 @@ func (rdpFileImporter) DetectDefaultPaths() []string {
 }
 
 func (rdpFileImporter) Template() ([]byte, string, error) {
-	return nil, "", fmt.Errorf("RDP 文件导入源不支持模板导出")
+	return nil, "", fmt.Errorf("不支持导出 RDP 文件模板")
 }
 
 func (rdpFileImporter) Parse(files []SourceFile, _ ParseOptions) (*ParsedBatch, error) {

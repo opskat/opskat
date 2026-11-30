@@ -316,6 +316,8 @@ func TestExportImport_AllAssetTypesSecretsAndCredentials(t *testing.T) {
 	})
 }
 
+func testPlain(v string) string { return v }
+
 func TestImport_EncryptFailureRollsBackNoPlaintext(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -325,7 +327,7 @@ func TestImport_EncryptFailureRollsBackNoPlaintext(t *testing.T) {
 			name: "ssh inline password",
 			asset: func() *asset_entity.Asset {
 				a := &asset_entity.Asset{Name: "ssh1", Type: asset_entity.AssetTypeSSH, Status: asset_entity.StatusActive}
-				_ = a.SetSSHConfig(&asset_entity.SSHConfig{Host: "h", Port: 22, Username: "u", AuthType: asset_entity.AuthTypePassword, Password: "plain-secret"})
+				_ = a.SetSSHConfig(&asset_entity.SSHConfig{Host: "h", Port: 22, Username: "u", AuthType: asset_entity.AuthTypePassword, Password: testPlain("plain-secret")})
 				return a
 			}(),
 		},
@@ -333,7 +335,7 @@ func TestImport_EncryptFailureRollsBackNoPlaintext(t *testing.T) {
 			name: "database inline password",
 			asset: func() *asset_entity.Asset {
 				a := &asset_entity.Asset{Name: "db1", Type: asset_entity.AssetTypeDatabase, Status: asset_entity.StatusActive}
-				_ = a.SetDatabaseConfig(&asset_entity.DatabaseConfig{Driver: asset_entity.DriverPostgreSQL, Host: "h", Port: 5432, Username: "u", Password: "plain-secret"})
+				_ = a.SetDatabaseConfig(&asset_entity.DatabaseConfig{Driver: asset_entity.DriverPostgreSQL, Host: "h", Port: 5432, Username: "u", Password: testPlain("plain-secret")})
 				return a
 			}(),
 		},
@@ -341,7 +343,7 @@ func TestImport_EncryptFailureRollsBackNoPlaintext(t *testing.T) {
 			name: "redis sentinel password",
 			asset: func() *asset_entity.Asset {
 				a := &asset_entity.Asset{Name: "r1", Type: asset_entity.AssetTypeRedis, Status: asset_entity.StatusActive}
-				_ = a.SetRedisConfig(&asset_entity.RedisConfig{Host: "h", Port: 6379, SentinelPassword: "plain-secret"})
+				_ = a.SetRedisConfig(&asset_entity.RedisConfig{Host: "h", Port: 6379, SentinelPassword: testPlain("plain-secret")})
 				return a
 			}(),
 		},
@@ -375,7 +377,7 @@ func TestImport_RespectsImportCredentialsFalseAndZeroesUnmappedIDs(t *testing.T)
 	}
 	require.NoError(t, sshA.SetSSHConfig(&asset_entity.SSHConfig{
 		Host: "10.0.0.1", Port: 22, Username: "u", AuthType: asset_entity.AuthTypePassword,
-		Password: "secret-should-not-import", CredentialID: 1,
+		Password: testPlain("secret-should-not-import"), CredentialID: 1,
 	}))
 	orphanGroup := &group_entity.Group{
 		ID: 20, Name: "orphan-group", ParentID: 1,

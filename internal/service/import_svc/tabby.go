@@ -95,7 +95,7 @@ func DetectTabbyConfigPath() string {
 }
 
 func (tabbyImporter) Template() ([]byte, string, error) {
-	return nil, "", fmt.Errorf("Tabby 导入源不支持模板导出")
+	return nil, "", fmt.Errorf("不支持导出 Tabby 模板")
 }
 
 func (tabbyImporter) Parse(files []SourceFile, opts ParseOptions) (*ParsedBatch, error) {

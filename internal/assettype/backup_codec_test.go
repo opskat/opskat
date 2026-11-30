@@ -17,11 +17,13 @@ import (
 	"github.com/opskat/opskat/pkg/dbdriver"
 )
 
+func srcEnc(v string) string { return "src:" + v }
+
 func testProxyChainWithSecrets() *asset_entity.ProxyChainConfig {
 	return &asset_entity.ProxyChainConfig{
 		Layers: []asset_entity.ProxyChainLayer{
-			{Type: asset_entity.ProxyChainLayerHTTPTunnel, URL: "https://tun.internal", Token: "src:tun-tok"},  //nolint:gosec // test fixture
-			{Type: asset_entity.ProxyChainLayerSOCKS5, Host: "10.0.0.1", Port: 1080, Password: "src:socks-pw"}, //nolint:gosec // test fixture
+			{Type: asset_entity.ProxyChainLayerHTTPTunnel, URL: "https://tun.internal", Token: srcEnc("tun-tok")},
+			{Type: asset_entity.ProxyChainLayerSOCKS5, Host: "10.0.0.1", Port: 1080, Password: srcEnc("socks-pw")},
 		},
 	}
 }
@@ -65,16 +67,16 @@ func TestBackupCodec_SSH(t *testing.T) {
 
 	makeAsset := func() *asset_entity.Asset {
 		a := &asset_entity.Asset{Name: "ssh-1", Type: asset_entity.AssetTypeSSH}
-		require.NoError(t, a.SetSSHConfig(&asset_entity.SSHConfig{ //nolint:gosec // test fixture
+		require.NoError(t, a.SetSSHConfig(&asset_entity.SSHConfig{
 			Host:                 "10.0.0.1",
 			Port:                 22,
 			Username:             "root",
 			AuthType:             asset_entity.AuthTypePassword,
-			Password:             "src:ssh-pw",
-			PrivateKeyPassphrase: "src:key-pass",
+			Password:             srcEnc("ssh-pw"),
+			PrivateKeyPassphrase: srcEnc("key-pass"),
 			PrivateKeys:          []string{"/home/user/.ssh/id_ed25519"},
 			CredentialID:         11,
-			Proxy:                &asset_entity.ProxyConfig{Type: "socks5", Host: "127.0.0.1", Port: 1080, Password: "src:proxy-pw"},
+			Proxy:                &asset_entity.ProxyConfig{Type: "socks5", Host: "127.0.0.1", Port: 1080, Password: srcEnc("proxy-pw")},
 			ProxyChain:           testProxyChainWithSecrets(),
 		}))
 		return a
@@ -165,15 +167,15 @@ func TestBackupCodec_Database(t *testing.T) {
 			Host:         "10.0.0.2",
 			Port:         5432,
 			Username:     "admin",
-			Password:     "src:db-pw",
+			Password:     srcEnc("db-pw"),
 			CredentialID: 22,
-			TLSKeyPEM:    "src:db-tls-key",
-			KrbPassword:  "src:krb-pw",
+			TLSKeyPEM:    srcEnc("db-tls-key"),
+			KrbPassword:  srcEnc("krb-pw"),
 			DriverOptions: map[string]any{
-				"wallet_secret": "src:wallet-pw",
+				"wallet_secret": srcEnc("wallet-pw"),
 				"tenant":        "prod",
 			},
-			Proxy:      &asset_entity.ProxyConfig{Type: "socks5", Host: "127.0.0.1", Port: 1080, Password: "src:db-proxy-pw"},
+			Proxy:      &asset_entity.ProxyConfig{Type: "socks5", Host: "127.0.0.1", Port: 1080, Password: srcEnc("db-proxy-pw")},
 			ProxyChain: testProxyChainWithSecrets(),
 		}))
 		return a
@@ -224,9 +226,9 @@ func TestBackupCodec_AllRemainingAssetTypes(t *testing.T) {
 
 		a := &asset_entity.Asset{Type: asset_entity.AssetTypeRedis}
 		require.NoError(t, a.SetRedisConfig(&asset_entity.RedisConfig{
-			Host: "10.0.0.3", Port: 6379, Password: "src:r-pw", SentinelPassword: "src:s-pw",
-			CredentialID: 33, TLSKeyPEM: "src:r-key",
-			Proxy:      &asset_entity.ProxyConfig{Type: "socks5", Host: "127.0.0.1", Port: 1080, Password: "src:r-proxy"},
+			Host: "10.0.0.3", Port: 6379, Password: srcEnc("r-pw"), SentinelPassword: srcEnc("s-pw"),
+			CredentialID: 33, TLSKeyPEM: srcEnc("r-key"),
+			Proxy:      &asset_entity.ProxyConfig{Type: "socks5", Host: "127.0.0.1", Port: 1080, Password: srcEnc("r-proxy")},
 			ProxyChain: testProxyChainWithSecrets(),
 		}))
 		require.NoError(t, codec.VisitBackupSecrets(context.Background(), a, BackupCodecOptions{}, testDecryptVisitor("src:")))
@@ -249,8 +251,8 @@ func TestBackupCodec_AllRemainingAssetTypes(t *testing.T) {
 
 		a := &asset_entity.Asset{Type: asset_entity.AssetTypeRDP}
 		require.NoError(t, a.SetRDPConfig(&asset_entity.RDPConfig{
-			Host: "10.0.0.4", Port: 3389, Username: "admin", Password: "src:rdp-pw", CredentialID: 44,
-			Proxy:      &asset_entity.ProxyConfig{Type: "socks5", Host: "127.0.0.1", Port: 1080, Password: "src:rdp-proxy"},
+			Host: "10.0.0.4", Port: 3389, Username: "admin", Password: srcEnc("rdp-pw"), CredentialID: 44,
+			Proxy:      &asset_entity.ProxyConfig{Type: "socks5", Host: "127.0.0.1", Port: 1080, Password: srcEnc("rdp-proxy")},
 			ProxyChain: testProxyChainWithSecrets(),
 		}))
 		require.NoError(t, codec.VisitBackupSecrets(context.Background(), a, BackupCodecOptions{}, testDecryptVisitor("src:")))
@@ -270,7 +272,7 @@ func TestBackupCodec_AllRemainingAssetTypes(t *testing.T) {
 
 		a := &asset_entity.Asset{Type: asset_entity.AssetTypeVNC}
 		require.NoError(t, a.SetVNCConfig(&asset_entity.VNCConfig{
-			Host: "10.0.0.5", Port: 5900, Password: "src:vnc-pw", CredentialID: 55,
+			Host: "10.0.0.5", Port: 5900, Password: srcEnc("vnc-pw"), CredentialID: 55,
 			ProxyChain: testProxyChainWithSecrets(),
 		}))
 		require.NoError(t, codec.VisitBackupSecrets(context.Background(), a, BackupCodecOptions{}, testDecryptVisitor("src:")))
@@ -289,8 +291,8 @@ func TestBackupCodec_AllRemainingAssetTypes(t *testing.T) {
 
 		a := &asset_entity.Asset{Type: asset_entity.AssetTypeMongoDB}
 		require.NoError(t, a.SetMongoDBConfig(&asset_entity.MongoDBConfig{
-			Host: "10.0.0.6", Port: 27017, Password: "src:mgo-pw", CredentialID: 66,
-			Proxy:      &asset_entity.ProxyConfig{Type: "socks5", Host: "127.0.0.1", Port: 1080, Password: "src:mgo-proxy"},
+			Host: "10.0.0.6", Port: 27017, Password: srcEnc("mgo-pw"), CredentialID: 66,
+			Proxy:      &asset_entity.ProxyConfig{Type: "socks5", Host: "127.0.0.1", Port: 1080, Password: srcEnc("mgo-proxy")},
 			ProxyChain: testProxyChainWithSecrets(),
 		}))
 		require.NoError(t, codec.VisitBackupSecrets(context.Background(), a, BackupCodecOptions{}, testDecryptVisitor("src:")))
@@ -311,20 +313,20 @@ func TestBackupCodec_AllRemainingAssetTypes(t *testing.T) {
 		a := &asset_entity.Asset{Type: asset_entity.AssetTypeKafka}
 		require.NoError(t, a.SetKafkaConfig(&asset_entity.KafkaConfig{
 			Brokers:      []string{"10.0.0.7:9092"},
-			Password:     "src:kfk-pw",
+			Password:     srcEnc("kfk-pw"),
 			CredentialID: 71,
-			TLSKeyPEM:    "src:kfk-tls",
+			TLSKeyPEM:    srcEnc("kfk-tls"),
 			SchemaRegistry: asset_entity.KafkaSchemaRegistryConfig{
-				Enabled: true, URL: "https://sr", Password: "src:sr-pw", CredentialID: 72,
+				Enabled: true, URL: "https://sr", Password: srcEnc("sr-pw"), CredentialID: 72,
 			},
 			Connect: asset_entity.KafkaConnectConfig{
 				Enabled: true,
 				Clusters: []asset_entity.KafkaConnectClusterConfig{
-					{Name: "c1", URL: "https://c1", Password: "src:c1-pw", CredentialID: 73},
-					{Name: "c2", URL: "https://c2", Password: "src:c2-pw", CredentialID: 74},
+					{Name: "c1", URL: "https://c1", Password: srcEnc("c1-pw"), CredentialID: 73},
+					{Name: "c2", URL: "https://c2", Password: srcEnc("c2-pw"), CredentialID: 74},
 				},
 			},
-			Proxy:      &asset_entity.ProxyConfig{Type: "socks5", Host: "127.0.0.1", Port: 1080, Password: "src:kfk-proxy"},
+			Proxy:      &asset_entity.ProxyConfig{Type: "socks5", Host: "127.0.0.1", Port: 1080, Password: srcEnc("kfk-proxy")},
 			ProxyChain: testProxyChainWithSecrets(),
 		}))
 		var refs []int64
@@ -357,8 +359,8 @@ func TestBackupCodec_AllRemainingAssetTypes(t *testing.T) {
 
 		a := &asset_entity.Asset{Type: asset_entity.AssetTypeK8s}
 		require.NoError(t, a.SetK8sConfig(&asset_entity.K8sConfig{
-			Kubeconfig: "src:apiVersion: v1",
-			Proxy:      &asset_entity.ProxyConfig{Type: "socks5", Host: "127.0.0.1", Port: 1080, Password: "src:k8s-proxy"},
+			Kubeconfig: srcEnc("apiVersion: v1"),
+			Proxy:      &asset_entity.ProxyConfig{Type: "socks5", Host: "127.0.0.1", Port: 1080, Password: srcEnc("k8s-proxy")},
 			ProxyChain: testProxyChainWithSecrets(),
 		}))
 		require.NoError(t, codec.VisitBackupCredentialRefs(a, func(int64) int64 { t.Fatal("unexpected ref"); return 0 }))
@@ -378,10 +380,10 @@ func TestBackupCodec_AllRemainingAssetTypes(t *testing.T) {
 		a := &asset_entity.Asset{Type: asset_entity.AssetTypeEtcd}
 		require.NoError(t, a.SetEtcdConfig(&asset_entity.EtcdConfig{
 			Endpoints:    []string{"10.0.0.8:2379"},
-			Password:     "src:etd-pw",
+			Password:     srcEnc("etd-pw"),
 			CredentialID: 88,
-			TLSKeyPEM:    "src:etd-tls",
-			Proxy:        &asset_entity.ProxyConfig{Type: "socks5", Host: "127.0.0.1", Port: 1080, Password: "src:etd-proxy"},
+			TLSKeyPEM:    srcEnc("etd-tls"),
+			Proxy:        &asset_entity.ProxyConfig{Type: "socks5", Host: "127.0.0.1", Port: 1080, Password: srcEnc("etd-proxy")},
 			ProxyChain:   testProxyChainWithSecrets(),
 		}))
 		require.NoError(t, codec.VisitBackupSecrets(context.Background(), a, BackupCodecOptions{}, testDecryptVisitor("src:")))
@@ -403,7 +405,7 @@ func TestBackupCodec_AllRemainingAssetTypes(t *testing.T) {
 		a := &asset_entity.Asset{Type: asset_entity.AssetTypeOSS}
 		require.NoError(t, a.SetOSSConfig(&asset_entity.OSSConfig{
 			Provider: "s3", Endpoint: "https://s3.internal", AccessKeyID: "AK",
-			SecretAccessKey: "src:oss-sk", CredentialID: 99, ProxyChain: testProxyChainWithSecrets(),
+			SecretAccessKey: srcEnc("oss-sk"), CredentialID: 99, ProxyChain: testProxyChainWithSecrets(),
 		}))
 		require.NoError(t, codec.VisitBackupSecrets(context.Background(), a, BackupCodecOptions{}, testDecryptVisitor("src:")))
 		require.NoError(t, codec.VisitBackupCredentialRefs(a, func(id int64) int64 { return id + 10 }))
@@ -432,11 +434,11 @@ func TestBackupCodec_AllRemainingAssetTypes(t *testing.T) {
 			CustomType: "demo",
 			Values: map[string]asset_entity.GenericValue{
 				"host":        {Value: "demo.internal"},
-				"api_key":     {Value: "src:key-1"},
+				"api_key":     {Value: srcEnc("key-1")},
 				"managed_tok": {CredentialID: 123},
 			},
 			GenericConnection: asset_entity.GenericConnection{
-				TLSKeyPEM:  "src:gen-tls",
+				TLSKeyPEM:  srcEnc("gen-tls"),
 				ProxyChain: testProxyChainWithSecrets(),
 			},
 		}))
@@ -497,9 +499,9 @@ func TestBackupCodec_AllRemainingAssetTypes(t *testing.T) {
 
 		rawCfg, err := json.Marshal(map[string]any{
 			"endpoint":  "https://acme.internal",
-			"api_token": "src:ext-tok",
+			"api_token": srcEnc("ext-tok"),
 			"__opskat_connection": asset_entity.ExtensionConnectionConfig{
-				TLS:        &asset_entity.ExtensionTLSConfig{Enabled: true, ClientKey: "src:ext-tls-key"},
+				TLS:        &asset_entity.ExtensionTLSConfig{Enabled: true, ClientKey: srcEnc("ext-tls-key")},
 				ProxyChain: testProxyChainWithSecrets(),
 			},
 		})

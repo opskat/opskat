@@ -61,7 +61,7 @@ func detectSSHConfigPaths(homeDir string, statFn func(string) (os.FileInfo, erro
 }
 
 func (sshConfigImporter) Template() ([]byte, string, error) {
-	return nil, "", fmt.Errorf("SSH Config 导入源不支持模板导出")
+	return nil, "", fmt.Errorf("不支持导出 SSH Config 模板")
 }
 
 func (sshConfigImporter) Parse(files []SourceFile, _ ParseOptions) (*ParsedBatch, error) {
