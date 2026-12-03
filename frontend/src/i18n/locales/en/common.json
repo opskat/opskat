@@ -1911,7 +1911,8 @@
         "noOpenTabs": "No open tabs",
         "clearBinding": "Clear binding",
         "syncHint": "When on: this tab activates this chat, and this chat activates the tab",
-        "tabClosed": "The bound tab is closed · rebind to relink"
+        "tabClosed": "The bound tab is closed · rebind to relink",
+        "autoLinkOnNew": "Auto-link active tab on new chat"
       },
       "sync": "Link to this tab",
       "syncing": "Linked",

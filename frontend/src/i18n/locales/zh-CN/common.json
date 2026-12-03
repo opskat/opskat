@@ -1911,7 +1911,8 @@
         "noOpenTabs": "暂无打开的标签页",
         "clearBinding": "清除绑定",
         "syncHint": "开启后：切到此 tab 自动切到本会话，切到本会话自动切到此 tab",
-        "tabClosed": "绑定的 tab 已关闭 · 可重新绑定"
+        "tabClosed": "绑定的 tab 已关闭 · 可重新绑定",
+        "autoLinkOnNew": "新建会话默认关联当前标签"
       },
       "sync": "联动此 tab",
       "syncing": "联动中",

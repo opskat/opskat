@@ -578,6 +578,51 @@ function createPendingQueueId() {
   return `queue-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
+// 记录用户手动绑定或清除过绑定的未发送空白会话，切工作区标签时不再自动覆盖用户选择；
+// 会话发送落库、关闭或用户显式点击「新对话」重关联时清理。
+const manualBlankLinkTabs = new Set<string>();
+
+type AutoLinkBinding = Pick<SidebarAITab, "linkedTabId" | "linkedAssetId" | "linkedAssetName" | "linkedAssetType">;
+
+function resolveAutoLinkForActiveWorkspaceTab(
+  existingSidebarTabs: readonly SidebarAITab[],
+  targetTabId?: string
+): AutoLinkBinding | null {
+  const { tabs, activeTabId } = useTabStore.getState();
+  if (!activeTabId) return null;
+  const activeTab = tabs.find((tab) => tab.id === activeTabId);
+  if (!activeTab) return null;
+  const ref = tabToAssetRef(activeTab, useAssetStore.getState().assets);
+  if (!ref) return null;
+  // 已有其它侧栏会话显式开启「联动此 tab」时不抢占，保持用户主动固定的双向联动归属。
+  if (
+    existingSidebarTabs.some(
+      (tab) => tab.id !== targetTabId && tab.linkedTabId === activeTab.id && tab.syncTab === true
+    )
+  ) {
+    return null;
+  }
+  return {
+    linkedTabId: activeTab.id,
+    linkedAssetId: ref.assetId,
+    linkedAssetName: ref.assetName,
+    linkedAssetType: ref.assetType,
+  };
+}
+
+// 1:1 独占让位：把 workspaceTabId 让给目标侧栏会话时，旧非联动会话保留其资产上下文，仅断开 tab 链。
+function yieldNonSyncTabLink(
+  tabs: readonly SidebarAITab[],
+  workspaceTabId: string,
+  exceptSidebarTabId?: string
+): SidebarAITab[] {
+  return tabs.map((tab) =>
+    tab.id !== exceptSidebarTabId && tab.linkedTabId === workspaceTabId
+      ? { ...tab, linkedTabId: null, syncTab: false }
+      : tab
+  );
+}
+
 function createSidebarTab(overrides?: Partial<SidebarAITab>): SidebarAITab {
   return {
     id: overrides?.id ?? createSidebarTabId(),
@@ -2292,7 +2337,7 @@ interface AIState {
   getActiveSidebarConversationId: () => number | null;
   getSidebarTabState: (tabId: string) => SidebarTabUIState;
   getSidebarTabStatus: (tabId: string) => SidebarTabStatus;
-  openNewSidebarTab: (options?: { activate?: boolean }) => string;
+  openNewSidebarTab: (options?: { activate?: boolean; autoLink?: boolean }) => string;
   bindSidebarTabToConversation: (tabId: string, conversationId: number, options?: { activate?: boolean }) => string;
   openSidebarConversationInSidebar: (
     conversationId: number,
@@ -2645,19 +2690,39 @@ export const useAIStore = create<AIState>((set, get) => {
     },
 
     openNewSidebarTab: (options) => {
-      // 已经存在空白会话宿主时直接跳转，避免重复创建未使用的新会话 tab。
+      const shouldAutoLink = options?.autoLink ?? getAIAutoLinkActiveTab();
+      // 已经存在空白会话宿主时直接复用，避免重复创建未使用的新会话 tab；
+      // 若开启自动关联且当前左侧工作区停在另一个资产标签页，同步刷新空白会话的默认关联。
       const blankTab = get().sidebarTabs.find((tab) => tab.conversationId == null);
       if (blankTab) {
+        if (shouldAutoLink) {
+          const autoLink = resolveAutoLinkForActiveWorkspaceTab(get().sidebarTabs, blankTab.id);
+          if (autoLink && blankTab.linkedTabId !== autoLink.linkedTabId) {
+            manualBlankLinkTabs.delete(blankTab.id);
+            set((state) => ({
+              sidebarTabs: yieldNonSyncTabLink(state.sidebarTabs, autoLink.linkedTabId!, blankTab.id).map((tab) =>
+                tab.id === blankTab.id ? { ...tab, ...autoLink, syncTab: false } : tab
+              ),
+            }));
+          }
+        }
         if (options?.activate !== false || !get().activeSidebarTabId) {
           get().activateSidebarTab(blankTab.id);
         }
         return blankTab.id;
       }
-      const nextTab = createSidebarTab();
-      set((state) => ({
-        sidebarTabs: [...state.sidebarTabs, nextTab],
-        activeSidebarTabId: resolveNextActiveId(state.activeSidebarTabId, nextTab.id, options?.activate),
-      }));
+      // 新建空白侧栏会话时，按设置默认关联左侧当前激活的资产标签页（不抢占已开双向联动的会话）。
+      const autoLink = shouldAutoLink ? resolveAutoLinkForActiveWorkspaceTab(get().sidebarTabs) : null;
+      const nextTab = createSidebarTab(autoLink ?? undefined);
+      set((state) => {
+        const baseTabs = autoLink?.linkedTabId
+          ? yieldNonSyncTabLink(state.sidebarTabs, autoLink.linkedTabId)
+          : state.sidebarTabs;
+        return {
+          sidebarTabs: [...baseTabs, nextTab],
+          activeSidebarTabId: resolveNextActiveId(state.activeSidebarTabId, nextTab.id, options?.activate),
+        };
+      });
       return nextTab.id;
     },
 
@@ -2696,6 +2761,7 @@ export const useAIStore = create<AIState>((set, get) => {
         activeSidebarTabId: resolveNextActiveId(state.activeSidebarTabId, tabId, options?.activate),
       }));
       conversationStopRequests.delete(conversationId);
+      manualBlankLinkTabs.delete(tabId);
       clearPendingTabSelection(set, tabId);
       void ensureConversationMessagesLoaded(conversationId);
       if (previousConversationId != null && previousConversationId !== conversationId) {
@@ -2746,6 +2812,10 @@ export const useAIStore = create<AIState>((set, get) => {
       const workspaceTab = useTabStore.getState().tabs.find((tab) => tab.id === binding.workspaceTabId);
       const ref = workspaceTab ? tabToAssetRef(workspaceTab, useAssetStore.getState().assets) : null;
       if (!ref) return;
+      const targetTab = get().sidebarTabs.find((tab) => tab.id === sidebarTabId);
+      if (targetTab && targetTab.conversationId == null) {
+        manualBlankLinkTabs.add(sidebarTabId);
+      }
       set((state) => ({
         sidebarTabs: state.sidebarTabs.map((tab) => {
           // 1:1 独占：其它绑到同一 workspace tab 的会话让位（保留其资产上下文，仅断 tab 链 + 关联动）。
@@ -2766,6 +2836,10 @@ export const useAIStore = create<AIState>((set, get) => {
       }));
     },
     unbindSidebarTab: (sidebarTabId) => {
+      const targetTab = get().sidebarTabs.find((tab) => tab.id === sidebarTabId);
+      if (targetTab && targetTab.conversationId == null) {
+        manualBlankLinkTabs.add(sidebarTabId);
+      }
       set((state) => ({
         sidebarTabs: state.sidebarTabs.map((tab) =>
           tab.id === sidebarTabId
@@ -2817,6 +2891,7 @@ export const useAIStore = create<AIState>((set, get) => {
         };
       });
 
+      manualBlankLinkTabs.delete(tabId);
       clearPendingTabSelection(set, tabId);
       if (closingTab.conversationId != null) {
         cleanupConversationIfUnused(closingTab.conversationId, { ignoreSidebarTabId: tabId });
@@ -3095,6 +3170,7 @@ export const useAIStore = create<AIState>((set, get) => {
         );
         if (newId == null) return;
         convId = newId;
+        manualBlankLinkTabs.delete(tabId);
         clearPendingTabSelection(set, tabId);
       }
 
@@ -3310,7 +3386,9 @@ useAIStore.subscribe((state, prevState) => {
   }
 });
 
-// 联动方向 A：激活工作区 tab 变化 → 激活绑定它且开了联动的会话。
+// 联动方向 A：激活工作区 tab 变化 → 激活绑定它且开了联动的会话；
+// 若没有已开联动的会话且当前侧栏停在「未发送、未输入草稿、未手工改过绑定」的空白会话，
+// 按 autoLink 设置同步刷新到新激活的工作区资产标签，避免切标签后还得重新手选。
 let __lastActiveTabId: string | null = useTabStore.getState().activeTabId;
 useTabStore.subscribe((state) => {
   if (state.activeTabId === __lastActiveTabId) return;
@@ -3320,13 +3398,34 @@ useTabStore.subscribe((state) => {
   const target = store.sidebarTabs.find(
     (t) => t.syncTab === true && t.linkedTabId != null && t.linkedTabId === state.activeTabId
   );
-  if (!target || target.id === store.activeSidebarTabId) return;
-  syncingTabBinding = true;
-  try {
-    store.activateSidebarTab(target.id);
-  } finally {
-    syncingTabBinding = false;
+  if (target) {
+    if (target.id === store.activeSidebarTabId) return;
+    syncingTabBinding = true;
+    try {
+      store.activateSidebarTab(target.id);
+    } finally {
+      syncingTabBinding = false;
+    }
+    return;
   }
+
+  if (!getAIAutoLinkActiveTab()) return;
+  const activeSidebarTab = store.sidebarTabs.find((t) => t.id === store.activeSidebarTabId);
+  if (
+    !activeSidebarTab ||
+    activeSidebarTab.conversationId != null ||
+    manualBlankLinkTabs.has(activeSidebarTab.id) ||
+    activeSidebarTab.uiState.inputDraft.content.trim() !== ""
+  ) {
+    return;
+  }
+  const autoLink = resolveAutoLinkForActiveWorkspaceTab(store.sidebarTabs, activeSidebarTab.id);
+  if (!autoLink || activeSidebarTab.linkedTabId === autoLink.linkedTabId) return;
+  useAIStore.setState((current) => ({
+    sidebarTabs: yieldNonSyncTabLink(current.sidebarTabs, autoLink.linkedTabId!, activeSidebarTab.id).map((tab) =>
+      tab.id === activeSidebarTab.id ? { ...tab, ...autoLink, syncTab: false } : tab
+    ),
+  }));
 });
 
 // 终端重连换 id（connectionId→sessionId）时迁移绑定，使 linkedTabId 跨重连/重启存活。
@@ -3499,6 +3598,30 @@ export function useAISendOnEnter(): boolean {
     const handler = () => setValue(getAISendOnEnter());
     window.addEventListener("ai-send-on-enter-change", handler);
     return () => window.removeEventListener("ai-send-on-enter-change", handler);
+  }, []);
+  return value;
+}
+
+// === 新建对话自动关联当前工作区标签设置（默认开启） ===
+
+const AUTO_LINK_ACTIVE_TAB_KEY = "ai_auto_link_active_tab";
+
+export function getAIAutoLinkActiveTab(): boolean {
+  const val = localStorage.getItem(AUTO_LINK_ACTIVE_TAB_KEY);
+  return val === null ? true : val === "true";
+}
+
+export function setAIAutoLinkActiveTab(value: boolean) {
+  localStorage.setItem(AUTO_LINK_ACTIVE_TAB_KEY, String(value));
+  window.dispatchEvent(new Event("ai-auto-link-active-tab-change"));
+}
+
+export function useAIAutoLinkActiveTab(): boolean {
+  const [value, setValue] = useState(getAIAutoLinkActiveTab);
+  useEffect(() => {
+    const handler = () => setValue(getAIAutoLinkActiveTab());
+    window.addEventListener("ai-auto-link-active-tab-change", handler);
+    return () => window.removeEventListener("ai-auto-link-active-tab-change", handler);
   }, []);
   return value;
 }
