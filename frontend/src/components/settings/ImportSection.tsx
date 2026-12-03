@@ -35,7 +35,7 @@ import {
   PreviewImport,
   PreviewImportPaths,
 } from "../../../wailsjs/go/system/System";
-import { OnFileDrop, OnFileDropOff } from "../../../wailsjs/runtime/runtime";
+import { registerFileDropTarget } from "@/components/terminal/terminalFileDropCoordinator";
 import { import_svc } from "../../../wailsjs/go/models";
 import { getAssetType } from "@/lib/assetTypes";
 import { notifySuccess } from "@/lib/notify";
@@ -194,17 +194,16 @@ export function ImportSection() {
     [openWizard, sources]
   );
 
-  // Wails 原生文件拖拽监听：打开导入向导期间暂停监听，避免误触发覆盖会话。
+  // Wails 只有一个全局拖放回调，经协调器按坐标分发；打开导入向导期间注销，避免误触发覆盖会话。
   useEffect(() => {
     if (dialogOpen) return;
-    const handler = (_x: number, _y: number, paths: string[]) => {
-      setNativeDragOver(false);
-      void handleDropPaths(paths || []);
-    };
-    OnFileDrop(handler, true);
-    return () => {
-      OnFileDropOff();
-    };
+    return registerFileDropTarget({
+      getRect: () => dropZoneRef.current?.getBoundingClientRect() ?? null,
+      onDrop: (paths) => {
+        setNativeDragOver(false);
+        void handleDropPaths(paths);
+      },
+    });
   }, [dialogOpen, handleDropPaths]);
 
   useEffect(() => {

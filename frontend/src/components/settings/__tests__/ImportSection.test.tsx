@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { TooltipProvider } from "@opskat/ui";
@@ -10,8 +10,12 @@ import {
   PreviewImport,
   PreviewImportPaths,
 } from "../../../../wailsjs/go/system/System";
-import { OnFileDrop } from "../../../../wailsjs/runtime/runtime";
+import { OnFileDrop, OnFileDropOff } from "../../../../wailsjs/runtime/runtime";
 import { import_svc } from "../../../../wailsjs/go/models";
+import {
+  registerFileDropTarget,
+  resetTerminalFileDropCoordinatorForTest,
+} from "@/components/terminal/terminalFileDropCoordinator";
 
 const { notifySuccessMock } = vi.hoisted(() => ({ notifySuccessMock: vi.fn() }));
 vi.mock("@/lib/notify", () => ({ notifySuccess: notifySuccessMock, notifyCopied: vi.fn() }));
@@ -85,6 +89,19 @@ function sampleEnvelope(sourceId: string) {
   });
 }
 
+type DropCallback = (x: number, y: number, paths: string[]) => void;
+
+/** Wails 只有一个全局拖放回调：OnFileDrop 覆盖它，OnFileDropOff 清掉它。 */
+let wailsDropCallback: DropCallback | null = null;
+
+function wailsDrop(x: number, y: number, paths: string[]) {
+  wailsDropCallback?.(x, y, paths);
+}
+
+function rect(left: number, top: number, right: number, bottom: number): DOMRect {
+  return { left, top, right, bottom, width: right - left, height: bottom - top } as DOMRect;
+}
+
 function renderSection() {
   return render(
     <TooltipProvider>
@@ -96,10 +113,22 @@ function renderSection() {
 describe("ImportSection", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    resetTerminalFileDropCoordinatorForTest();
+    wailsDropCallback = null;
+    vi.mocked(OnFileDrop).mockImplementation((cb: DropCallback) => {
+      wailsDropCallback = cb;
+    });
+    vi.mocked(OnFileDropOff).mockImplementation(() => {
+      wailsDropCallback = null;
+    });
     vi.mocked(ListImportSources).mockResolvedValue(descriptors);
     vi.mocked(DetectImportSource).mockImplementation(async (id: string) =>
       id === "ssh_config" ? ["/home/user/.ssh/config"] : []
     );
+  });
+
+  afterEach(() => {
+    resetTerminalFileDropCoordinatorForTest();
   });
 
   it("renders a single unified panel driven by ListImportSources with detected local config actions", async () => {
@@ -154,21 +183,42 @@ describe("ImportSection", () => {
     await waitFor(() => expect(notifySuccessMock).toHaveBeenCalledWith("import.rdpExcelTemplateSaved"));
   });
 
-  it("opens the unified wizard when files are dropped via Wails OnFileDrop", async () => {
+  it("opens the unified wizard when files are dropped onto the drop zone", async () => {
     vi.mocked(PreviewImportPaths).mockResolvedValue(sampleEnvelope("rdp_excel"));
 
     renderSection();
     await screen.findByTestId("import-source-rdp_excel");
-
-    const dropCalls = vi.mocked(OnFileDrop).mock.calls;
-    expect(dropCalls.length).toBeGreaterThan(0);
-    const dropHandler = dropCalls[dropCalls.length - 1][0] as (x: number, y: number, paths: string[]) => void;
+    vi.spyOn(screen.getByTestId("import-dropzone"), "getBoundingClientRect").mockReturnValue(rect(0, 0, 400, 120));
 
     await act(async () => {
-      dropHandler(10, 10, ["/tmp/hosts.xlsx"]);
+      wailsDrop(10, 10, ["/tmp/hosts.xlsx"]);
     });
 
     await waitFor(() => expect(PreviewImportPaths).toHaveBeenCalledWith("", ["/tmp/hosts.xlsx"]));
     expect(await screen.findByTestId("import-wizard-dialog")).toBeInTheDocument();
+  });
+
+  it("shares the single Wails drop callback with other drop targets instead of taking it over", async () => {
+    const terminalDrop = vi.fn();
+    const unregisterTerminal = registerFileDropTarget({
+      getRect: () => rect(0, 200, 400, 600),
+      onDrop: terminalDrop,
+    });
+
+    const view = renderSection();
+    await screen.findByTestId("import-source-rdp_excel");
+    vi.spyOn(screen.getByTestId("import-dropzone"), "getBoundingClientRect").mockReturnValue(rect(0, 0, 400, 120));
+
+    // While the import page is open, a drop outside its zone still reaches the other target.
+    wailsDrop(10, 300, ["/tmp/a.txt"]);
+    expect(terminalDrop).toHaveBeenCalledWith(["/tmp/a.txt"]);
+    expect(PreviewImportPaths).not.toHaveBeenCalled();
+
+    // Leaving the import page must not tear down the listener the other target relies on.
+    view.unmount();
+    wailsDrop(10, 300, ["/tmp/b.txt"]);
+    expect(terminalDrop).toHaveBeenCalledWith(["/tmp/b.txt"]);
+
+    unregisterTerminal();
   });
 });
