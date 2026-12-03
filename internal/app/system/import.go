@@ -1,6 +1,7 @@
 package system
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -53,6 +54,13 @@ func (s *System) MatchImportSourceByPaths(paths []string) (string, error) {
 	return id, nil
 }
 
+// 预览入口来源，记录在预览日志里区分文件来自哪条路径
+const (
+	importPreviewOriginDialog   = "dialog"
+	importPreviewOriginDetected = "detected"
+	importPreviewOriginPaths    = "paths"
+)
+
 // PreviewImport 预览指定第三方导入源：useDetected=true 时读取本机探测路径，
 // 否则按源声明的多选/过滤器弹原生文件选择框（取消返回 nil, nil）。
 func (s *System) PreviewImport(sourceID string, useDetected bool) (*import_svc.PreviewEnvelope, error) {
@@ -66,12 +74,9 @@ func (s *System) PreviewImport(sourceID string, useDetected bool) (*import_svc.P
 		log.Error("import preview failed", zap.String("sourceID", sourceID), zap.Error(err))
 		return nil, err
 	}
-	desc := imp.Descriptor()
 
-	var paths []string
-	var err error
 	if useDetected {
-		paths, err = import_svc.DetectSourcePaths(sourceID)
+		paths, err := import_svc.DetectSourcePaths(sourceID)
 		if err != nil {
 			log.Error("import preview detect failed", zap.String("sourceID", sourceID), zap.Error(err))
 			return nil, err
@@ -83,49 +88,18 @@ func (s *System) PreviewImport(sourceID string, useDetected bool) (*import_svc.P
 			log.Error("import preview failed", zap.String("sourceID", sourceID), zap.Bool("useDetected", true), zap.Error(err))
 			return nil, err
 		}
-	} else {
-		paths, err = s.pickImportFiles(lang, desc)
-		if err != nil {
-			log.Error("import preview file dialog failed", zap.String("sourceID", sourceID), zap.Error(err))
-			return nil, err
-		}
-		if len(paths) == 0 {
-			return nil, nil
-		}
+		return previewImportFiles(ctx, lang, imp, paths, importPreviewOriginDetected)
 	}
 
-	log.Info("import preview start",
-		zap.String("sourceID", sourceID),
-		zap.Bool("useDetected", useDetected),
-		zap.Int("fileCount", len(paths)))
-
-	files, err := readImportSourceFiles(lang, desc, paths)
+	paths, err := s.pickImportFiles(lang, imp.Descriptor())
 	if err != nil {
-		log.Error("import preview failed",
-			zap.String("sourceID", sourceID),
-			zap.Bool("useDetected", useDetected),
-			zap.Int("fileCount", len(paths)),
-			zap.Error(err))
+		log.Error("import preview file dialog failed", zap.String("sourceID", sourceID), zap.Error(err))
 		return nil, err
 	}
-
-	env, err := import_svc.PreviewSource(ctx, sourceID, files)
-	if err != nil {
-		log.Error("import preview failed",
-			zap.String("sourceID", sourceID),
-			zap.Bool("useDetected", useDetected),
-			zap.Int("fileCount", len(files)),
-			zap.Error(err))
-		return nil, err
+	if len(paths) == 0 {
+		return nil, nil
 	}
-
-	log.Info("import preview end",
-		zap.String("sourceID", sourceID),
-		zap.String("sessionID", env.SessionID),
-		zap.Int("fileCount", len(files)),
-		zap.Int("itemCount", len(env.Preview.Items)),
-		zap.Int("groupCount", len(env.Preview.Groups)))
-	return env, nil
+	return previewImportFiles(ctx, lang, imp, paths, importPreviewOriginDialog)
 }
 
 // PreviewImportPaths 预览前端拖拽或直接传入的本地文件路径。
@@ -160,31 +134,29 @@ func (s *System) PreviewImportPaths(sourceID string, paths []string) (*import_sv
 		log.Error("import preview paths failed", zap.String("sourceID", resolvedSourceID), zap.Error(err))
 		return nil, err
 	}
+	return previewImportFiles(ctx, lang, imp, paths, importPreviewOriginPaths)
+}
 
-	log.Info("import preview paths start",
-		zap.String("sourceID", resolvedSourceID),
-		zap.Int("fileCount", len(paths)))
+// previewImportFiles 两个预览入口确定导入源与文件路径后共用的流程：
+// 有界读盘 → 解析预览并写入导入会话，起止/失败日志带上导入源与入口来源。
+func previewImportFiles(ctx context.Context, lang string, imp import_svc.Importer, paths []string, origin string) (*import_svc.PreviewEnvelope, error) {
+	desc := imp.Descriptor()
+	log := logger.Ctx(ctx).With(zap.String("sourceID", desc.ID), zap.String("origin", origin))
+	log.Info("import preview start", zap.Int("fileCount", len(paths)))
 
-	files, err := readImportSourceFiles(lang, imp.Descriptor(), paths)
+	files, err := readImportSourceFiles(lang, desc, paths)
 	if err != nil {
-		log.Error("import preview paths failed",
-			zap.String("sourceID", resolvedSourceID),
-			zap.Int("fileCount", len(paths)),
-			zap.Error(err))
+		log.Error("import preview failed", zap.Int("fileCount", len(paths)), zap.Error(err))
 		return nil, err
 	}
 
-	env, err := import_svc.PreviewSource(ctx, resolvedSourceID, files)
+	env, err := import_svc.PreviewSource(ctx, desc.ID, files)
 	if err != nil {
-		log.Error("import preview paths failed",
-			zap.String("sourceID", resolvedSourceID),
-			zap.Int("fileCount", len(files)),
-			zap.Error(err))
+		log.Error("import preview failed", zap.Int("fileCount", len(files)), zap.Error(err))
 		return nil, err
 	}
 
-	log.Info("import preview paths end",
-		zap.String("sourceID", resolvedSourceID),
+	log.Info("import preview end",
 		zap.String("sessionID", env.SessionID),
 		zap.Int("fileCount", len(files)),
 		zap.Int("itemCount", len(env.Preview.Items)),
