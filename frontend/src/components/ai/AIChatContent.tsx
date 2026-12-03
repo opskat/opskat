@@ -40,6 +40,8 @@ import {
 import { AIChatInput, type AIChatInputDraft, type AIChatInputHandle } from "@/components/ai/AIChatInput";
 import { UserMessage } from "@/components/ai/UserMessage";
 import { ModelSwitcher } from "@/components/ai/ModelSwitcher";
+import { ReasoningEffortPicker } from "@/components/ai/ReasoningEffortPicker";
+import { PermissionModePicker, type PermissionModePickerHandle } from "@/components/ai/PermissionModePicker";
 import { useTabStore, type AITabMeta } from "@/stores/tabStore";
 import { formatModKey } from "@/stores/shortcutStore";
 import { ToolBlock } from "@/components/ai/ToolBlock";
@@ -182,7 +184,11 @@ export function AIChatContent({
   const sidebarEditTarget = useAIStore((s) =>
     sideTabId ? (s.sidebarTabs.find((tab) => tab.id === sideTabId)?.uiState.editTarget ?? null) : null
   );
+  const linkedAssetId = useAIStore((s) =>
+    sideTabId ? (s.sidebarTabs.find((tab) => tab.id === sideTabId)?.linkedAssetId ?? null) : undefined
+  );
   const conversationId = propConvId ?? derivedConvId;
+  const hostTabId = tabId ?? sideTabId;
 
   const messages = useAIStore((s) =>
     conversationId != null ? s.conversationMessages[conversationId] || EMPTY_MESSAGES : EMPTY_MESSAGES
@@ -212,6 +218,7 @@ export function AIChatContent({
   const [empty, setEmpty] = useState(true);
   const bottomRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<AIChatInputHandle>(null);
+  const permissionPickerRef = useRef<PermissionModePickerHandle>(null);
   const scrollAreaRef = useRef<HTMLDivElement>(null);
   // 内层 messages 容器：ResizeObserver 挂在这里，捕获 useDeferredValue commit 撑高的那一帧。
   const contentRef = useRef<HTMLDivElement>(null);
@@ -492,6 +499,10 @@ export function AIChatContent({
     [setSidebarTabInputDraft, sideTabId]
   );
 
+  const handleCyclePermissionMode = useCallback(() => {
+    permissionPickerRef.current?.cycleMode();
+  }, []);
+
   const confirmRegenerate = () => {
     if (regenerateTarget !== null) {
       enableScrollFollow();
@@ -634,22 +645,34 @@ export function AIChatContent({
                 onSubmit={handleSend}
                 onEmptyChange={setEmpty}
                 onDraftChange={handleDraftChange}
+                onCyclePermissionMode={hostTabId ? handleCyclePermissionMode : undefined}
                 sendOnEnter={sendOnEnter}
                 userMessageHistory={userMessageHistory}
                 placeholder={t("ai.sendPlaceholder")}
               />
-              <div className="flex items-center justify-between gap-2 px-3 pb-2">
-                {(tabId ?? sideTabId) ? (
-                  <ModelSwitcher conversationId={conversationId} hostTabId={(tabId ?? sideTabId) as string} />
+              <div className="flex items-center justify-between gap-1.5 px-2.5 pb-2">
+                {hostTabId ? (
+                  <div className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden">
+                    <ModelSwitcher conversationId={conversationId} hostTabId={hostTabId} />
+                    <ReasoningEffortPicker conversationId={conversationId} hostTabId={hostTabId} />
+                    <PermissionModePicker
+                      ref={permissionPickerRef}
+                      conversationId={conversationId}
+                      hostTabId={hostTabId}
+                      linkedAssetId={linkedAssetId}
+                    />
+                  </div>
                 ) : (
                   <span />
                 )}
-                <div className="flex items-center gap-2">
-                  <span className="text-xs text-muted-foreground/40 select-none">
-                    {sendOnEnter
-                      ? `Enter ${t("ai.sendShortcutHint")}`
-                      : `${formatModKey("Enter")} ${t("ai.sendShortcutHint")}`}
-                  </span>
+                <div className="flex shrink-0 items-center gap-2">
+                  {!compact && (
+                    <span className="text-xs text-muted-foreground/40 select-none">
+                      {sendOnEnter
+                        ? `Enter ${t("ai.sendShortcutHint")}`
+                        : `${formatModKey("Enter")} ${t("ai.sendShortcutHint")}`}
+                    </span>
+                  )}
                   {sending ? (
                     <Button
                       size="icon"

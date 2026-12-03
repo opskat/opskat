@@ -265,7 +265,7 @@ func (c *CommandPolicyChecker) Check(ctx context.Context, assetID int64, command
 	if result.Decision != aictx.NeedConfirm {
 		return result
 	}
-	return c.handleConfirm(ctx, assetID, asset_entity.AssetTypeSSH, command, result.Review)
+	return c.handleConfirm(ctx, assetID, asset_entity.AssetTypeSSH, command, result)
 }
 
 // CheckForAsset 按资产类型分发权限检查。
@@ -281,21 +281,24 @@ func (c *CommandPolicyChecker) CheckRequest(ctx context.Context, req PermissionR
 	if result.Decision != aictx.NeedConfirm {
 		return result
 	}
-	return c.handleConfirm(ctx, req.AssetID, req.AssetType, req.Command, result.Review, detail...)
+	return c.handleConfirm(ctx, req.AssetID, req.AssetType, req.Command, result, detail...)
 }
 
 // HandleConfirm 处理需要用户确认的情况。
 // detail 是可选的展示补充（沿用本包 RegisterExecutor 的可选参数写法），
 // 只影响审批项在前端的呈现，不参与任何匹配；审批项由 ApprovalItemFor 的同一构造给出。
 func (c *CommandPolicyChecker) HandleConfirm(ctx context.Context, assetID int64, assetType, command string, detail ...string) aictx.CheckResult {
-	return c.handleConfirm(ctx, assetID, assetType, command, nil, detail...)
+	return c.handleConfirm(ctx, assetID, assetType, command, aictx.CheckResult{}, detail...)
 }
 
-// handleConfirm 同 HandleConfirm，review 是这条命令的模型审核结果（辅助审批下审核未通过或失败时才有）：
-// 放进审批项给人看，每一种结局（确认、拒绝、无从确认）的结果里也带上它，审计据此记下
-// "模型没通过、人批准了"。
-func (c *CommandPolicyChecker) handleConfirm(ctx context.Context, assetID int64, assetType, command string, review *aictx.ReviewInfo, detail ...string) (result aictx.CheckResult) {
-	defer func() { result.Review = review }()
+// handleConfirm 同 HandleConfirm，checkResult 携带检查阶段产出的模型审核结果（辅助审批下审核未通过
+// 或失败时才有）以及 shell 复合命令中未命中放行规则的子命令列表：两者都会放进审批项给人看，
+// 每一种结局（确认、拒绝、无从确认）的结果里也保留它们，审计据此记下"模型没通过、人批准了"。
+func (c *CommandPolicyChecker) handleConfirm(ctx context.Context, assetID int64, assetType, command string, checkResult aictx.CheckResult, detail ...string) (result aictx.CheckResult) {
+	defer func() {
+		result.Review = checkResult.Review
+		result.UnmatchedSubCmds = checkResult.UnmatchedSubCmds
+	}()
 	if c.confirmFunc == nil {
 		return aictx.CheckResult{Decision: aictx.Deny, Message: policy.PolicyMsg(ctx, "command not authorized and no confirmation mechanism", "命令未授权且无确认机制"), DecisionSource: aictx.SourcePolicyDeny}
 	}
@@ -310,7 +313,8 @@ func (c *CommandPolicyChecker) handleConfirm(ctx context.Context, assetID int64,
 	}
 
 	item, cls := buildApprovalItem(ctx, assetID, assetName, assetType, command, detail...)
-	item.Review = review
+	item.Review = checkResult.Review
+	item.UnmatchedSubCmds = checkResult.UnmatchedSubCmds
 	approvalType := item.Type
 	kind := ApprovalKindFor(ctx, assetID, approvalType, command)
 	resp := c.confirmFunc(ctx, kind, []ApprovalItem{item})

@@ -83,6 +83,44 @@ describe("classifyError", () => {
     expect(classifyError("429 rate limit exceeded").kind).toBe("rate_limit");
   });
 
+  it("命中 unsupported_reasoning（各协议不支持思考参数或无效档位的 400 错误）", () => {
+    expect(
+      classifyError(
+        `POST "https://api.openai.com/v1/chat/completions": 400 Bad Request {"error":{"message":"Unsupported parameter: 'reasoning_effort' is not supported with this model.","param":"reasoning_effort"}}`
+      ).kind
+    ).toBe("unsupported_reasoning");
+    expect(classifyError(`400 Bad Request: Unknown parameter: 'reasoning.effort' is not supported`).kind).toBe(
+      "unsupported_reasoning"
+    );
+    expect(
+      classifyError(
+        `POST "https://api.anthropic.com/v1/messages": 400 Bad Request {"error":{"message":"output_config: Extra inputs are not permitted"}}`
+      ).kind
+    ).toBe("unsupported_reasoning");
+    expect(classifyError(`400 Bad Request: budget_tokens: Input should be greater than or equal to 1024`).kind).toBe(
+      "unsupported_reasoning"
+    );
+    expect(classifyError(`400 Bad Request: Extended thinking is not supported for this model`).kind).toBe(
+      "unsupported_reasoning"
+    );
+    expect(classifyError(`invalid_request_error: thinking is not supported for claude-3-5-haiku`).kind).toBe(
+      "unsupported_reasoning"
+    );
+    expect(classifyError(`400 Bad Request: thinking.type invalid value "adaptive"`).kind).toBe("unsupported_reasoning");
+    expect(classifyError(`Unrecognized request argument supplied: reasoning_effort`).kind).toBe(
+      "unsupported_reasoning"
+    );
+  });
+
+  it("proxy / auth 优先于 unsupported_reasoning，普通 400 不误判为 unsupported_reasoning", () => {
+    expect(classifyError(`401 Unauthorized: invalid api key while setting reasoning_effort`).kind).toBe("auth");
+    expect(
+      classifyError(`Post "https://api.openai.com/v1/responses": proxyconnect tcp: reasoning_effort rejected`).kind
+    ).toBe("proxy");
+    expect(classifyError(`400 Bad Request: model not found`).kind).toBe("unknown");
+    expect(classifyError(`user mentioned reasoning_effort in a plain sentence`).kind).toBe("unknown");
+  });
+
   it("空字符串与未知错误归类为 unknown", () => {
     expect(classifyError("").kind).toBe("unknown");
     expect(classifyError(null).kind).toBe("unknown");
@@ -95,7 +133,16 @@ describe("classifyError", () => {
   });
 
   it("message 字段在所有 kind 上非空", () => {
-    const kinds = ["proxy", "rate_limit", "server", "network", "auth", "interrupted", "unknown"] as const;
+    const kinds = [
+      "proxy",
+      "rate_limit",
+      "server",
+      "network",
+      "auth",
+      "unsupported_reasoning",
+      "interrupted",
+      "unknown",
+    ] as const;
     for (const k of kinds) {
       const { message } = classifyError("any", k);
       expect(message).toBeTruthy();

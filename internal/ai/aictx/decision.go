@@ -18,9 +18,10 @@ const (
 	SourceGrantAllow  = "grant_allow"  // Grant 预批准匹配放行
 	SourceGrantDeny   = "grant_deny"   // Grant 权限申请被拒绝
 
-	SourceAssistedAllow  = "assisted_allow"  // 辅助审批：模型审核通过，自动放行
-	SourceAutopilotAllow = "autopilot_allow" // Autopilot：模型审核通过，自动放行
-	SourceAutopilotDeny  = "autopilot_deny"  // Autopilot：模型审核未通过或审核失败，直接拒绝
+	SourceAssistedAllow    = "assisted_allow"     // 辅助审批：模型审核通过，自动放行
+	SourceAutopilotAllow   = "autopilot_allow"    // Autopilot：模型审核通过，自动放行
+	SourceAutopilotDeny    = "autopilot_deny"     // Autopilot：模型审核未通过或审核失败，直接拒绝
+	SourceSessionAutoAllow = "session_auto_allow" // 会话自动执行模式：未命中拒绝规则与不可自动放行条件，自动放行
 )
 
 // 统一 exec 的短路来源：命令在触达权限检查之前就已经确定不会执行。
@@ -57,6 +58,8 @@ type CheckResult struct {
 	// （ReviewReasonPolicyUnparseable 等）：规则没法逐条检查它（如拆不出执行单元的 shell 命令），
 	// 模型放行它就等于绕过了禁止规则。审核时按这个原因记为没有送审（ReviewSkipped）。
 	UnreviewableReason string
+	// UnmatchedSubCmds 记录 shell 复合命令中未命中放行规则的具体子命令，供审批界面精准提示原因。
+	UnmatchedSubCmds []string
 }
 
 // DecisionString 返回决策的字符串表示（用于审计日志存储）

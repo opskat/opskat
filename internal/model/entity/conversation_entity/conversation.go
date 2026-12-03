@@ -15,12 +15,14 @@ const (
 
 // Conversation 会话实体
 type Conversation struct {
-	ID           int64  `gorm:"column:id;primaryKey;autoIncrement"`
-	Title        string `gorm:"column:title;type:varchar(255)"`
-	ProviderType string `gorm:"column:provider_type;type:varchar(50);not null"`
-	Model        string `gorm:"column:model;type:varchar(100)"`
-	ProviderID   int64  `gorm:"column:provider_id"`
-	SessionData  string `gorm:"column:session_data;type:text"`
+	ID              int64  `gorm:"column:id;primaryKey;autoIncrement"`
+	Title           string `gorm:"column:title;type:varchar(255)"`
+	ProviderType    string `gorm:"column:provider_type;type:varchar(50);not null"`
+	Model           string `gorm:"column:model;type:varchar(100)"`
+	ProviderID      int64  `gorm:"column:provider_id"`
+	ReasoningEffort string `gorm:"column:reasoning_effort;type:varchar(20);default:''"`
+	PermissionMode  string `gorm:"column:permission_mode;type:varchar(20);default:''"`
+	SessionData     string `gorm:"column:session_data;type:text"`
 	// ExternalSessionID 供第三方网关做会话路由的不透明标识（见 OpenCode 的 x-opencode-session）。
 	// 随机生成而非从 ID 派生，对端无从反推用户有多少会话。
 	ExternalSessionID string `gorm:"column:external_session_id;type:varchar(64)"`

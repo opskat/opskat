@@ -1,34 +1,61 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Button } from "@opskat/ui";
+import { Button, cn } from "@opskat/ui";
 import { useAIStore } from "@/stores/aiStore";
-import { CreateAIProvider } from "../../../wailsjs/go/ai/AI";
-import { SetActiveAIProvider } from "../../../wailsjs/go/ai/AI";
+import { CreateAIProvider, SetActiveAIProvider } from "../../../wailsjs/go/ai/AI";
 import { ai } from "../../../wailsjs/go/models";
-import { Bot, Zap, Sparkles, ArrowRight, Settings, SquareTerminal } from "lucide-react";
+import { Bot, Cpu, Zap, Sparkles, ArrowRight, Settings, SquareTerminal } from "lucide-react";
 import { toast } from "sonner";
 import { AIProviderForm, type AIProviderFormValues } from "./AIProviderForm";
-import { useTabStore } from "@/stores/tabStore";
+import { AI_PROTOCOLS, getProtocolMeta, type AIProtocolType } from "./protocols";
+import { openSettingsTab } from "@/stores/tabStore";
 import { errorMessage } from "@/lib/errorMessage";
+
+const PROTOCOL_CARD_META: Record<
+  AIProtocolType,
+  {
+    icon: typeof Zap;
+    iconWrapClass: string;
+    iconClass: string;
+    subtitleKey?: string;
+    subtitleText?: string;
+    subtitleClass: string;
+    descKey: string;
+  }
+> = {
+  openai: {
+    icon: Zap,
+    iconWrapClass: "bg-primary/10",
+    iconClass: "text-primary",
+    subtitleKey: "setup.recommended",
+    subtitleClass: "text-primary",
+    descKey: "setup.openAICompatibleDesc",
+  },
+  openai_responses: {
+    icon: Cpu,
+    iconWrapClass: "bg-info/10",
+    iconClass: "text-info",
+    subtitleText: "Responses API",
+    subtitleClass: "text-muted-foreground",
+    descKey: "setup.openaiResponsesDesc",
+  },
+  anthropic: {
+    icon: Sparkles,
+    iconWrapClass: "bg-warning/10",
+    iconClass: "text-warning",
+    subtitleText: "Claude API",
+    subtitleClass: "text-muted-foreground",
+    descKey: "setup.anthropicDesc",
+  },
+};
 
 export function AISetupWizard() {
   const { t } = useTranslation();
-  const [providerType, setProviderType] = useState<"openai" | "anthropic" | null>(null);
+  const [providerType, setProviderType] = useState<AIProtocolType | null>(null);
   const [saving, setSaving] = useState(false);
 
   const goToSettings = () => {
-    const tabStore = useTabStore.getState();
-    const existing = tabStore.tabs.find((tab) => tab.id === "settings");
-    if (existing) {
-      tabStore.activateTab("settings");
-    } else {
-      tabStore.openTab({
-        id: "settings",
-        type: "page",
-        label: t("nav.settings"),
-        meta: { type: "page", pageId: "settings" },
-      });
-    }
+    openSettingsTab(t("nav.settings"), "ai");
   };
 
   const handleSave = async (values: AIProviderFormValues) => {
@@ -47,7 +74,7 @@ export function AISetupWizard() {
 
   return (
     <div className="flex h-full overflow-y-auto">
-      <div className="m-auto w-full max-w-xl p-6 space-y-6">
+      <div className="m-auto w-full max-w-2xl p-6 space-y-6">
         {/* Header */}
         <div className="flex items-center gap-2.5">
           <Bot className="h-5 w-5 text-primary" />
@@ -82,42 +109,41 @@ export function AISetupWizard() {
         {/* Provider Type Selection */}
         <div className="space-y-3">
           <h3 className="text-sm font-semibold">{t("setup.selectProvider")}</h3>
-          <div className="grid grid-cols-2 gap-3">
-            <button
-              onClick={() => setProviderType("openai")}
-              className={`rounded-lg border-2 p-4 text-left transition-all hover:border-primary/50 ${
-                providerType === "openai" ? "border-primary bg-primary/5" : "border-border"
-              }`}
-            >
-              <div className="flex items-center gap-2.5 mb-2">
-                <div className="flex items-center justify-center h-9 w-9 rounded-lg bg-primary/10">
-                  <Zap className="h-4.5 w-4.5 text-primary" />
-                </div>
-                <div>
-                  <div className="font-medium text-sm">{t("setup.openAICompatible")}</div>
-                  <div className="text-[11px] text-primary font-medium">{t("setup.recommended")}</div>
-                </div>
-              </div>
-              <p className="text-xs text-muted-foreground">{t("setup.openAICompatibleDesc")}</p>
-            </button>
-
-            <button
-              onClick={() => setProviderType("anthropic")}
-              className={`rounded-lg border-2 p-4 text-left transition-all hover:border-primary/50 ${
-                providerType === "anthropic" ? "border-primary bg-primary/5" : "border-border"
-              }`}
-            >
-              <div className="flex items-center gap-2.5 mb-2">
-                <div className="flex items-center justify-center h-9 w-9 rounded-lg bg-warning/10">
-                  <Sparkles className="h-4.5 w-4.5 text-warning" />
-                </div>
-                <div>
-                  <div className="font-medium text-sm">{t("settings.anthropic")}</div>
-                  <div className="text-[11px] text-muted-foreground font-medium">Claude API</div>
-                </div>
-              </div>
-              <p className="text-xs text-muted-foreground">{t("setup.anthropicDesc")}</p>
-            </button>
+          <div className="grid grid-cols-3 gap-3">
+            {AI_PROTOCOLS.map((protocol) => {
+              const cardMeta = PROTOCOL_CARD_META[protocol.id];
+              const Icon = cardMeta.icon;
+              const selected = providerType === protocol.id;
+              return (
+                <button
+                  key={protocol.id}
+                  type="button"
+                  onClick={() => setProviderType(protocol.id)}
+                  className={cn(
+                    "rounded-lg border-2 p-4 text-left transition-colors hover:border-primary/50",
+                    selected ? "border-primary bg-primary/5" : "border-border"
+                  )}
+                >
+                  <div className="flex items-center gap-2.5 mb-2">
+                    <div
+                      className={cn(
+                        "flex items-center justify-center h-9 w-9 shrink-0 rounded-lg",
+                        cardMeta.iconWrapClass
+                      )}
+                    >
+                      <Icon className={cn("h-4.5 w-4.5", cardMeta.iconClass)} />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="font-medium text-sm leading-tight">{t(protocol.labelKey)}</div>
+                      <div className={cn("text-[11px] font-medium mt-0.5", cardMeta.subtitleClass)}>
+                        {cardMeta.subtitleKey ? t(cardMeta.subtitleKey) : cardMeta.subtitleText}
+                      </div>
+                    </div>
+                  </div>
+                  <p className="text-xs text-muted-foreground">{t(cardMeta.descKey)}</p>
+                </button>
+              );
+            })}
           </div>
         </div>
 
@@ -127,7 +153,7 @@ export function AISetupWizard() {
             <div className="rounded-lg border p-5">
               <h3 className="text-sm font-semibold mb-4">
                 {t("setup.configureProvider", {
-                  provider: providerType === "openai" ? t("setup.openAICompatible") : "Anthropic",
+                  provider: t(getProtocolMeta(providerType).labelKey),
                 })}
               </h3>
               <AIProviderForm
