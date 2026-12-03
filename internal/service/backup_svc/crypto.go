@@ -21,6 +21,9 @@ const (
 
 	encryptedBackupFormat    = "opskat-encrypted-backup"
 	encryptedBackupVersionV1 = 1
+	// encryptedBackupVersionV2 把信封元数据作为 AAD 绑定进认证标签。除此之外，它也是让只认
+	// 信封 v1 的旧版 OpsKat 拒绝这些备份的开关：旧版无法安全导入内容格式 2.0（会把明文密钥
+	// 原样落库），所以不要为了兼容旧版把加密时写出的信封版本降回 v1。
 	encryptedBackupVersionV2 = 2
 	kdfAlgorithmArgon2id     = "argon2id"
 	encAlgorithmAES256GCM    = "aes-256-gcm"
