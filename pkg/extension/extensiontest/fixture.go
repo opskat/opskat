@@ -181,10 +181,10 @@ func installBuild(t testing.TB, root, name string, tags []string, hostABI string
 		t.Fatal(err)
 	}
 	wasm, manifest := builtFixture(t, name, tags, hostABI)
-	if err := os.WriteFile(filepath.Join(dir, "main.wasm"), wasm, 0o600); err != nil { //nolint:gosec // dir is this test's own temp dir
+	if err := os.WriteFile(filepath.Join(dir, "main.wasm"), wasm, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "manifest.json"), manifest, 0o600); err != nil { //nolint:gosec // dir is this test's own temp dir
+	if err := os.WriteFile(filepath.Join(dir, "manifest.json"), manifest, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return dir
@@ -289,10 +289,10 @@ func linkCacheTree(src, dst string) {
 		if _, err := os.Stat(target); err == nil {
 			return nil // already there: nothing to add
 		}
-		if err := os.Link(path, target); err != nil {
+		if err := os.Link(path, target); err != nil { //nolint:gosec // G122: both trees are the test's own temp cache dirs
 			// Different filesystems or no hard links: a copy still beats compiling.
-			if data, readErr := os.ReadFile(path); readErr == nil { //nolint:gosec // the cache tree
-				_ = os.WriteFile(target, data, 0o600)
+			if data, readErr := os.ReadFile(path); readErr == nil { //nolint:gosec // G304/G703: the test's own cache tree
+				_ = os.WriteFile(target, data, 0o600) //nolint:gosec // G703: the test's own cache tree
 			}
 		}
 		return nil

@@ -8,11 +8,11 @@ import (
 func TestActivateWindowRestoresMinimisedWindowBeforeShowing(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
-		minimised bool
+		minimized bool
 		want      []string
 	}{
-		{name: "already visible", minimised: false, want: []string{"isMinimised", "show", "top", "notTop"}},
-		{name: "minimised", minimised: true, want: []string{"isMinimised", "unminimise", "show", "top", "notTop"}},
+		{name: "already visible", minimized: false, want: []string{"isMinimised", "show", "top", "notTop"}},
+		{name: "minimized", minimized: true, want: []string{"isMinimised", "unminimise", "show", "top", "notTop"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			orig := windowOps
@@ -22,7 +22,7 @@ func TestActivateWindowRestoresMinimisedWindowBeforeShowing(t *testing.T) {
 			windowOps = windowRuntimeOps{
 				IsMinimised: func(context.Context) bool {
 					calls = append(calls, "isMinimised")
-					return tc.minimised
+					return tc.minimized
 				},
 				Unminimise: func(context.Context) {
 					calls = append(calls, "unminimise")

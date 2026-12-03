@@ -223,13 +223,13 @@ func TestNetworkProxyEnvVarsMaskPasswordAndMatchWhatProcessReads(t *testing.T) {
 	}{
 		{
 			name: "percent-encoded password, entries without userinfo kept verbatim",
-			env: map[string]string{
+			env: map[string]string{ //nolint:gosec // G101: test inputs, the passwords are placeholders
 				"https_proxy": "http://bob:p%40ss@proxy.local:3128",
 				"HTTP_PROXY":  "proxy.local:3128",
 				"ALL_PROXY":   "socks5://x:y@z:1",
 			},
-			want: map[string]string{
-				"https_proxy": "http://bob:***@proxy.local:3128", //nolint:gosec // masked placeholder, not a credential
+			want: map[string]string{ //nolint:gosec // G101: masked placeholders, not credentials
+				"https_proxy": "http://bob:***@proxy.local:3128",
 				"HTTP_PROXY":  "proxy.local:3128",
 			},
 		},
@@ -239,9 +239,9 @@ func TestNetworkProxyEnvVarsMaskPasswordAndMatchWhatProcessReads(t *testing.T) {
 				"HTTPS_PROXY": "http://bob:p@ss@proxy.local:3128",
 				"HTTP_PROXY":  "bob:p@ss@proxy.local:3128/",
 			},
-			want: map[string]string{
-				"HTTPS_PROXY": "http://bob:***@proxy.local:3128", //nolint:gosec // masked placeholder, not a credential
-				"HTTP_PROXY":  "bob:***@proxy.local:3128/",       //nolint:gosec // masked placeholder, not a credential
+			want: map[string]string{ //nolint:gosec // G101: masked placeholders, not credentials
+				"HTTPS_PROXY": "http://bob:***@proxy.local:3128",
+				"HTTP_PROXY":  "bob:***@proxy.local:3128/",
 			},
 		},
 		{
@@ -250,9 +250,9 @@ func TestNetworkProxyEnvVarsMaskPasswordAndMatchWhatProcessReads(t *testing.T) {
 				"HTTPS_PROXY": "http://bob:pa/ss@proxy.local:3128",
 				"HTTP_PROXY":  "bob:p#s?s@proxy.local:3128",
 			},
-			want: map[string]string{
-				"HTTPS_PROXY": "http://bob:***@proxy.local:3128", //nolint:gosec // masked placeholder, not a credential
-				"HTTP_PROXY":  "bob:***@proxy.local:3128",        //nolint:gosec // masked placeholder, not a credential
+			want: map[string]string{ //nolint:gosec // G101: masked placeholders, not credentials
+				"HTTPS_PROXY": "http://bob:***@proxy.local:3128",
+				"HTTP_PROXY":  "bob:***@proxy.local:3128",
 			},
 		},
 	}
