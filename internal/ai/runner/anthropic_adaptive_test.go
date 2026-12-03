@@ -93,7 +93,7 @@ func TestAnthropicAdaptive_NewModelsSendAdaptiveThinkingAndOutputConfig(t *testi
 				{Name: "X-Gateway-Session", Value: "{{session}}"},
 			}))
 
-			prov, err := BuildProvider(ProviderOptions{Entity: entity, APIKey: "sk-ant-test", SessionID: "s-42"})
+			prov, err := BuildProvider(ProviderOptions{Entity: entity, APIKey: "test-anthropic-key", SessionID: "s-42"})
 			require.NoError(t, err)
 			assert.Equal(t, ProtocolAnthropic, prov.Name())
 
@@ -134,7 +134,7 @@ func TestAnthropicAdaptive_StreamingAlsoRewritesBody(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	prov := newAnthropicProvider(srv.URL, "sk-ant-test", nil)
+	prov := newAnthropicProvider(srv.URL, "test-anthropic-key", nil)
 	ch, err := prov.ChatStream(context.Background(), &cagoProvider.CompletionRequest{
 		Model:    "claude-sonnet-4-6",
 		Messages: []cagoProvider.Message{{Role: cagoProvider.RoleUser, Content: "hi"}},
@@ -179,7 +179,7 @@ func TestAnthropicAdaptive_LegacyModelsKeepEnabledBudgetAndValidMaxTokens(t *tes
 			}))
 			defer srv.Close()
 
-			prov := newAnthropicProvider(srv.URL, "sk-ant-test", nil)
+			prov := newAnthropicProvider(srv.URL, "test-anthropic-key", nil)
 			req := &cagoProvider.CompletionRequest{
 				Model:    tc.model,
 				Messages: []cagoProvider.Message{{Role: cagoProvider.RoleUser, Content: "hi"}},
@@ -230,7 +230,7 @@ func TestAnthropicAdaptive_DisabledSendsNeitherThinkingNorOutputConfig(t *testin
 			}))
 			defer srv.Close()
 
-			prov := newAnthropicProvider(srv.URL, "sk-ant-test", nil)
+			prov := newAnthropicProvider(srv.URL, "test-anthropic-key", nil)
 			_, err := prov.ChatCompletion(context.Background(), &cagoProvider.CompletionRequest{
 				Model:    "claude-sonnet-4-6",
 				Messages: []cagoProvider.Message{{Role: cagoProvider.RoleUser, Content: "hi"}},

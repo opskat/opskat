@@ -80,6 +80,7 @@ func (p *openAIResponsesProvider) ChatStream(ctx context.Context, req *cagoProvi
 	if err != nil {
 		return nil, err
 	}
+	//nolint:bodyclose // resp.Body is closed by consumeSSE via defer.
 	resp, err := p.doRequest(ctx, payload, true)
 	if err != nil {
 		return nil, err
@@ -186,9 +187,7 @@ func (p *openAIResponsesProvider) consumeSSE(ctx context.Context, body io.ReadCl
 			continue
 		}
 		if rest, ok := strings.CutPrefix(line, "data:"); ok {
-			if strings.HasPrefix(rest, " ") {
-				rest = rest[1:]
-			}
+			rest = strings.TrimPrefix(rest, " ")
 			dataLines = append(dataLines, rest)
 		}
 	}
@@ -721,7 +720,7 @@ func fromResponsesStatus(r *responsesAPIResponse) cagoProvider.FinishReason {
 			}
 		}
 		return cagoProvider.FinishLength
-	case "failed", "cancelled":
+	case "failed", "cancelled": //nolint:misspell // OpenAI Responses API uses British spelling "cancelled".
 		return cagoProvider.FinishContentFilter
 	default:
 		return cagoProvider.FinishReason(r.Status)

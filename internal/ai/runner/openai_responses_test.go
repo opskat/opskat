@@ -255,7 +255,7 @@ func TestOpenAIResponses_ChatStream_TextReasoningAndToolCalls(t *testing.T) {
 				if toolArgs[idx] == nil {
 					toolArgs[idx] = &strings.Builder{}
 				}
-				toolArgs[idx].WriteString(chunk.ToolCallDelta.ArgsDelta)
+				_, _ = toolArgs[idx].WriteString(chunk.ToolCallDelta.ArgsDelta)
 			}
 		}
 		if chunk.Usage != nil {
