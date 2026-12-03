@@ -180,7 +180,7 @@ describe("ImportSection", () => {
 
     vi.mocked(DownloadImportTemplate).mockResolvedValueOnce("/tmp/rdp-template.xlsx");
     await user.click(templateBtn);
-    await waitFor(() => expect(notifySuccessMock).toHaveBeenCalledWith("import.rdpExcelTemplateSaved"));
+    await waitFor(() => expect(notifySuccessMock).toHaveBeenCalledWith("import.templateSaved"));
   });
 
   it("opens the unified wizard when files are dropped onto the drop zone", async () => {

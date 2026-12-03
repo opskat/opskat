@@ -1400,7 +1400,7 @@
       }
     },
     "rdpExcelTemplate": "Download Excel template",
-    "rdpExcelTemplateSaved": "Template saved to {{path}}",
+    "templateSaved": "Template saved to {{path}}",
     "importing": "Importing…",
     "success": "Import successful",
     "resultTitle": "Import result",

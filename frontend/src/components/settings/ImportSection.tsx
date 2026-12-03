@@ -207,7 +207,7 @@ export function ImportSection() {
     try {
       const path = await DownloadImportTemplate(desc.id);
       if (path) {
-        notifySuccess(t("import.rdpExcelTemplateSaved", { path }));
+        notifySuccess(t("import.templateSaved", { path }));
       }
     } catch (e: unknown) {
       toast.error(errorMessage(e));

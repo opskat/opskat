@@ -1400,7 +1400,7 @@
       }
     },
     "rdpExcelTemplate": "下载 Excel 模板",
-    "rdpExcelTemplateSaved": "模板已保存至 {{path}}",
+    "templateSaved": "模板已保存到 {{path}}",
     "importing": "正在导入…",
     "success": "导入成功",
     "resultTitle": "导入结果",
