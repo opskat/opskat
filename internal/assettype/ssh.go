@@ -352,6 +352,27 @@ func (h *sshHandler) VisitBackupRefs(a *asset_entity.Asset, fn BackupRefVisitor)
 	return a.SetSSHConfig(cfg)
 }
 
+// ValidateBackupImport rejects a malformed SSH agent contract (non-canonical fingerprint,
+// agent source fields outside agent mode, ...) before an import writes anything. Configs that
+// use no agent field at all are left to the rest of the import.
+func (h *sshHandler) ValidateBackupImport(a *asset_entity.Asset) error {
+	if a == nil || a.Config == "" {
+		return nil
+	}
+	cfg, err := a.GetSSHConfig()
+	if err != nil {
+		return err
+	}
+	if cfg.AuthType != asset_entity.AuthTypeAgent && cfg.AgentSourceID == 0 && cfg.AgentKeyFingerprint == "" &&
+		!cfg.AgentForwarding && cfg.AgentForwardSourceID == 0 {
+		return nil
+	}
+	if err := a.Validate(); err != nil {
+		return fmt.Errorf("畸形的 Agent 字段: %w", err)
+	}
+	return nil
+}
+
 func (h *sshHandler) VisitBackupSecrets(_ context.Context, a *asset_entity.Asset, opts BackupCodecOptions, fn BackupSecretVisitor) error {
 	if a == nil || a.Config == "" {
 		return nil

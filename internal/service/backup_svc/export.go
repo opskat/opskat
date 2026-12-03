@@ -366,6 +366,36 @@ func visitAssetSecrets(ctx context.Context, a *asset_entity.Asset, opts assettyp
 	return assettype.VisitUnregisteredExtensionSecrets(a, extension.HostConnectionConfigKey, fn)
 }
 
+// assetCustomTypeSlug returns the custom type the asset's codec reports it is bound to ("" for
+// asset types that bind none).
+func assetCustomTypeSlug(a *asset_entity.Asset) (string, error) {
+	if a.Config == "" {
+		return "", nil
+	}
+	h, ok := assettype.Get(a.Type)
+	if !ok {
+		return "", nil
+	}
+	r, ok := h.(assettype.BackupCustomTypeReferrer)
+	if !ok {
+		return "", nil
+	}
+	return r.BackupCustomTypeSlug(a)
+}
+
+// validateAssetForImport runs the codec's pre-write contract check, if its type has one.
+func validateAssetForImport(a *asset_entity.Asset) error {
+	h, ok := assettype.Get(a.Type)
+	if !ok {
+		return nil
+	}
+	v, ok := h.(assettype.BackupImportValidator)
+	if !ok {
+		return nil
+	}
+	return v.ValidateBackupImport(a)
+}
+
 // reconcileAssetSchema lets codecs whose schema is resolved at runtime (generic assets bound
 // to a custom type) drop values the schema the asset will be stored under no longer accepts.
 func reconcileAssetSchema(ctx context.Context, a *asset_entity.Asset, opts assettype.BackupCodecOptions) error {
@@ -527,19 +557,19 @@ func exportCustomTypes(ctx context.Context, assets []*asset_entity.Asset, partia
 	cache := make(map[string]*custom_type_entity.CustomType)
 	var result []*custom_type_entity.CustomType
 	for _, a := range assets {
-		if !a.IsGeneric() || a.Config == "" {
-			continue
-		}
-		cfg, err := a.GetGenericConfig()
+		slug, err := assetCustomTypeSlug(a)
 		if err != nil {
+			return nil, fmt.Errorf("读取资产 %s 绑定的自定义类型失败: %w", a.Name, err)
+		}
+		if slug == "" {
 			continue
 		}
-		if _, seen := cache[cfg.CustomType]; seen {
+		if _, seen := cache[slug]; seen {
 			continue
 		}
-		ct, err := lookupCustomType(ctx, cache, cfg.CustomType)
+		ct, err := lookupCustomType(ctx, cache, slug)
 		if err != nil {
-			return nil, fmt.Errorf("资产 %s 引用的自定义类型 %q: %w", a.Name, cfg.CustomType, err)
+			return nil, fmt.Errorf("资产 %s 引用的自定义类型 %q: %w", a.Name, slug, err)
 		}
 		if ct != nil {
 			result = append(result, ct)

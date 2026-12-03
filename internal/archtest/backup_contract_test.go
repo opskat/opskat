@@ -3,6 +3,7 @@ package archtest
 import (
 	"encoding/json"
 	"fmt"
+	"go/ast"
 	"reflect"
 	"slices"
 	"strings"
@@ -266,6 +267,80 @@ func assertVisitsRefs(t *testing.T, want map[string]int64, visit func(assettype.
 	}
 	if got := collect(); !reflect.DeepEqual(got, remapped) {
 		t.Fatalf("after remapping, references are %v, want %v", got, remapped)
+	}
+}
+
+// backupSvcDir is the backup service; per-type backup knowledge belongs to the BackupCodec
+// (and its optional BackupImportReconciler / BackupImportValidator / BackupCustomTypeReferrer
+// hooks), never to type branches here.
+const backupSvcDir = "internal/service/backup_svc/"
+
+// backupSvcTypeBranchExempt is the frozen description of backup format 1.0, keyed by asset
+// type on purpose (see the file's header comment). Only shrinks.
+var backupSvcTypeBranchExempt = map[string]bool{"internal/service/backup_svc/legacy_v1.go": true}
+
+// assetTypePredicates are the *asset_entity.Asset methods that test the asset type (IsSSH,
+// IsGeneric, ...), reflected so a new predicate is covered automatically.
+func assetTypePredicates() map[string]bool {
+	preds := make(map[string]bool)
+	t := reflect.TypeOf(&asset_entity.Asset{})
+	for i := 0; i < t.NumMethod(); i++ {
+		m := t.Method(i)
+		if strings.HasPrefix(m.Name, "Is") && m.Type.NumIn() == 1 && m.Type.NumOut() == 1 && m.Type.Out(0).Kind() == reflect.Bool {
+			preds[m.Name] = true
+		}
+	}
+	return preds
+}
+
+// checkAssetTypeBranch reports references to asset_entity.AssetType* constants and calls of
+// asset type predicates.
+func checkAssetTypeBranch(pf parsedFile, preds map[string]bool) []violation {
+	var vs []violation
+	ast.Inspect(pf.ast, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.SelectorExpr:
+			if strings.HasPrefix(n.Sel.Name, "AssetType") {
+				vs = append(vs, violation{file: pf.path, line: pf.fset.Position(n.Pos()).Line, message: "references " + n.Sel.Name})
+			}
+		case *ast.CallExpr:
+			if sel, ok := n.Fun.(*ast.SelectorExpr); ok && preds[sel.Sel.Name] && len(n.Args) == 0 {
+				vs = append(vs, violation{file: pf.path, line: pf.fset.Position(n.Pos()).Line, message: "calls " + sel.Sel.Name + "()"})
+			}
+		}
+		return true
+	})
+	return vs
+}
+
+// TestBackupSvcDoesNotBranchOnAssetType keeps per-type backup behavior behind the codec
+// registry (AGENTS.md OCP rule): a new asset type must not need edits in backup_svc.
+func TestBackupSvcDoesNotBranchOnAssetType(t *testing.T) {
+	preds := assetTypePredicates()
+	if !preds["IsSSH"] || !preds["IsGeneric"] {
+		t.Fatalf("asset type predicates not found by reflection: %v", preds)
+	}
+	// Guard: the checker must flag both forms and pass type-agnostic code.
+	bad := parseSource(t, "x.go", `package x
+import e "e"
+func f(a *e.Asset) bool { return a.IsSSH() || a.Type == e.AssetTypeGeneric }`)
+	if got := checkAssetTypeBranch(bad, preds); len(got) != 2 {
+		t.Fatalf("checker should flag 2 branches, got %v", got)
+	}
+	good := parseSource(t, "x.go", `package x
+func f(h interface{ VisitBackupRefs() error }) error { return h.VisitBackupRefs() }`)
+	if got := checkAssetTypeBranch(good, preds); len(got) != 0 {
+		t.Fatalf("checker flagged type-agnostic code: %v", got)
+	}
+
+	root := repoRoot(t)
+	for _, rel := range collectGoFiles(t, root) {
+		if !strings.HasPrefix(rel, backupSvcDir) || strings.HasSuffix(rel, "_test.go") || backupSvcTypeBranchExempt[rel] {
+			continue
+		}
+		for _, v := range checkAssetTypeBranch(parseRepoFile(t, root, rel), preds) {
+			t.Errorf("%s:%d: %s — backup_svc must not branch on asset type; declare it in the type's BackupCodec", v.file, v.line, v.message)
+		}
 	}
 }
 

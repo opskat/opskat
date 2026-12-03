@@ -357,6 +357,18 @@ func (h *genericHandler) VisitBackupRefs(a *asset_entity.Asset, fn BackupRefVisi
 	return a.SetGenericConfig(cfg)
 }
 
+// BackupCustomTypeSlug reports the custom type the generic asset is bound to.
+func (h *genericHandler) BackupCustomTypeSlug(a *asset_entity.Asset) (string, error) {
+	if a == nil || a.Config == "" {
+		return "", nil
+	}
+	cfg, err := a.GetGenericConfig()
+	if err != nil {
+		return "", err
+	}
+	return cfg.CustomType, nil
+}
+
 func (h *genericHandler) VisitBackupSecrets(ctx context.Context, a *asset_entity.Asset, opts BackupCodecOptions, fn BackupSecretVisitor) error {
 	if a == nil || a.Config == "" {
 		return nil

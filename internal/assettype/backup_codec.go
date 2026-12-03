@@ -86,6 +86,20 @@ type BackupImportReconciler interface {
 	ReconcileBackupImport(ctx context.Context, a *asset_entity.Asset, opts BackupCodecOptions) error
 }
 
+// BackupImportValidator is implemented by codecs whose config carries a contract that must
+// hold before anything is written (e.g. the SSH agent fields). backup_svc calls it on every
+// imported asset during the pre-write check; an error rejects the whole import.
+type BackupImportValidator interface {
+	ValidateBackupImport(a *asset_entity.Asset) error
+}
+
+// BackupCustomTypeReferrer is implemented by codecs whose config binds the asset to a custom
+// type (generic assets). It reports the type's slug ("" when none), so backup_svc can export
+// the type definitions the selected assets use and keep the ones surviving assets still use.
+type BackupCustomTypeReferrer interface {
+	BackupCustomTypeSlug(a *asset_entity.Asset) (string, error)
+}
+
 // BackupCodecOf returns the BackupCodec implemented by h, if any.
 func BackupCodecOf(h AssetTypeHandler) (BackupCodec, bool) {
 	c, ok := h.(BackupCodec)

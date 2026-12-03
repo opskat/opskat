@@ -242,11 +242,17 @@ func (ic *importContext) storeCustomTypes() error {
 	ctx, tx := ic.ctx, ic.tx
 	localAssetsSurvive := !ic.isReplace || len(ic.data.Assets) == 0
 	if ic.isReplace {
-		var wipe *gorm.DB
+		var inUse []string
 		if localAssetsSurvive {
-			wipe = tx.Exec(`DELETE FROM custom_types WHERE slug NOT IN (
-				SELECT json_extract(config, '$.custom_type') FROM assets WHERE type = ? AND status = ? AND json_extract(config, '$.custom_type') IS NOT NULL)`,
-				asset_entity.AssetTypeGeneric, asset_entity.StatusActive)
+			slugs, err := ic.customTypesUsedByActiveAssets()
+			if err != nil {
+				return err
+			}
+			inUse = slugs
+		}
+		var wipe *gorm.DB
+		if len(inUse) > 0 {
+			wipe = tx.Exec("DELETE FROM custom_types WHERE slug NOT IN ?", inUse)
 		} else {
 			wipe = tx.Exec("DELETE FROM custom_types")
 		}
@@ -293,6 +299,25 @@ func (ic *importContext) storeCustomTypes() error {
 		ic.result.CustomTypesImported++
 	}
 	return nil
+}
+
+// customTypesUsedByActiveAssets 返回本地活跃资产（status = 1）绑定的自定义类型标识。
+func (ic *importContext) customTypesUsedByActiveAssets() ([]string, error) {
+	var active []*asset_entity.Asset
+	if err := ic.tx.Where("status = ?", asset_entity.StatusActive).Find(&active).Error; err != nil {
+		return nil, fmt.Errorf("查询在用的自定义类型失败: %w", err)
+	}
+	var slugs []string
+	for _, a := range active {
+		slug, err := assetCustomTypeSlug(a)
+		if err != nil {
+			return nil, fmt.Errorf("读取资产 %s 绑定的自定义类型失败: %w", a.Name, err)
+		}
+		if slug != "" && !slices.Contains(slugs, slug) {
+			slugs = append(slugs, slug)
+		}
+	}
+	return slugs, nil
 }
 
 // importGroups 导入分组（父分组先于子分组），并准备资产与分组共用的策略组引用解析。
@@ -638,8 +663,9 @@ func cloneBackupData(src *BackupData) *BackupData {
 // precheckAgentSources 在写入前拒绝来源/资产中的 Agent 引用问题：
 //   - 重复来源 ID；
 //   - 结构非法的来源端点（畸形 Agent 字段；平台不兼容但结构合法的来源保留为 unsupported）；
-//   - Agent 认证 SSH 资产引用了备份中不存在的来源；
-//   - Agent 认证 SSH 资产的 Agent 契约畸形（指纹非法、非 Agent 认证携带来源字段等）。
+//   - 资产（编解码声明的 Agent 来源引用）引用了备份中不存在的来源；
+//   - 资产类型自己的导入前契约不成立（BackupImportValidator，如 SSH 的 Agent 指纹非法、
+//     非 Agent 认证携带来源字段等）。
 //
 // 只校验备份数据本身，不触碰数据库；任一项失败即整体拒绝导入。
 func precheckAgentSources(data *BackupData) error {
@@ -655,25 +681,20 @@ func precheckAgentSources(data *BackupData) error {
 		}
 	}
 	for _, a := range data.Assets {
-		if !a.IsSSH() || a.Config == "" {
-			continue
-		}
-		cfg, err := a.GetSSHConfig()
-		if err != nil {
+		var missing error
+		if err := visitAssetRefs(a, refsOfKind(assettype.BackupRefAgentSource, func(ref assettype.BackupRef) int64 {
+			if missing == nil && !seen[ref.ID] {
+				missing = fmt.Errorf("资产 %s 的 %s 引用的 Agent 来源 %d 不在备份中", a.Name, ref.Field, ref.ID)
+			}
+			return ref.ID
+		})); err != nil {
 			return fmt.Errorf("资产 %s 的配置无法解析: %w", a.Name, err)
 		}
-		if cfg.AuthType != asset_entity.AuthTypeAgent && cfg.AgentSourceID == 0 && cfg.AgentKeyFingerprint == "" &&
-			!cfg.AgentForwarding && cfg.AgentForwardSourceID == 0 {
-			continue
+		if missing != nil {
+			return missing
 		}
-		if cfg.AuthType == asset_entity.AuthTypeAgent && cfg.AgentSourceID > 0 && !seen[cfg.AgentSourceID] {
-			return fmt.Errorf("资产 %s 引用的 Agent 来源 %d 不在备份中", a.Name, cfg.AgentSourceID)
-		}
-		if cfg.AgentForwarding && cfg.AgentForwardSourceID > 0 && !seen[cfg.AgentForwardSourceID] {
-			return fmt.Errorf("资产 %s 引用的 Agent 转发来源 %d 不在备份中", a.Name, cfg.AgentForwardSourceID)
-		}
-		if err := a.Validate(); err != nil {
-			return fmt.Errorf("资产 %s 的 Agent 字段畸形: %w", a.Name, err)
+		if err := validateAssetForImport(a); err != nil {
+			return fmt.Errorf("资产 %s 的配置无效: %w", a.Name, err)
 		}
 	}
 	return nil
