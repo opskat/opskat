@@ -89,6 +89,17 @@ export function SideAssistantContextBar({ conversationId, sidebarTabId }: SideAs
   };
 
   if (!conversationId) {
+    if (sidebarTabId) {
+      return (
+        <div
+          data-testid="blank-linked-asset-bar"
+          className="flex items-center justify-between gap-2 px-3 py-1.5 text-xs border-b border-panel-divider"
+        >
+          <span className="truncate text-muted-foreground">{t("ai.newConversation")}</span>
+          <LinkedAssetControl sidebarTabId={sidebarTabId} />
+        </div>
+      );
+    }
     return (
       <div className="px-3 py-2 text-xs text-muted-foreground border-b border-panel-divider">
         {t("ai.sidebar.noConversation")}

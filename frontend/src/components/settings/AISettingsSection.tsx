@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { AsyncState, type AsyncStatus } from "@/components/common/AsyncState";
 import { useTranslation } from "react-i18next";
 import {
@@ -17,6 +17,7 @@ import {
   DialogHeader,
   DialogTitle,
   ConfirmDialog,
+  cn,
 } from "@opskat/ui";
 import { DetectOpsctl } from "../../../wailsjs/go/system/System";
 import {
@@ -42,6 +43,7 @@ import {
 import { ai } from "../../../wailsjs/go/models";
 import {
   Check,
+  Copy,
   Loader2,
   ExternalLink,
   ChevronDown,
@@ -56,8 +58,15 @@ import {
 import { toast } from "sonner";
 import { notifySuccess } from "@/lib/notify";
 import { BrowserOpenURL } from "../../../wailsjs/runtime/runtime";
-import { AIProviderForm, type AIProviderFormValues, type ReasoningEffort } from "@/components/ai/AIProviderForm";
+import { AIProviderForm, type AIProviderFormProps, type AIProviderFormValues } from "@/components/ai/AIProviderForm";
+import {
+  getModelDisplayName,
+  getProtocolMeta,
+  resolveProviderModels,
+  type ProviderModelValue,
+} from "@/components/ai/protocols";
 import { useAIStore } from "@/stores/aiStore";
+import { useSettingsUiStore } from "@/stores/settingsUiStore";
 import { errorMessage } from "@/lib/errorMessage";
 
 // 与后端 universalSkillKey 对应：通用目录（~/.agents/skills）作为一个安装目标参与安装/卸载
@@ -539,13 +548,49 @@ function IntegrationSection() {
   );
 }
 
+function toProviderFormInitialValues(provider: ai.AIProviderInfo): NonNullable<AIProviderFormProps["initialValues"]> {
+  const resolvedModels: ProviderModelValue[] =
+    provider.models && provider.models.length > 0
+      ? resolveProviderModels(provider)
+      : provider.model
+        ? [{ id: provider.model, maxOutputTokens: provider.maxOutputTokens, contextWindow: provider.contextWindow }]
+        : [];
+  return {
+    name: provider.name,
+    type: provider.type,
+    apiBase: provider.apiBase,
+    apiKey: provider.apiKey || "",
+    model: provider.model || resolvedModels[0]?.id || "",
+    models: resolvedModels,
+    maxOutputTokens: provider.maxOutputTokens,
+    contextWindow: provider.contextWindow,
+    extraHeaders: (provider.extraHeaders ?? []).map((h) => ({ name: h.name, value: h.value })),
+  };
+}
+
 export function AISettingsSection() {
   const { t } = useTranslation();
   const [providers, setProviders] = useState<ai.AIProviderInfo[]>([]);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editingProvider, setEditingProvider] = useState<ai.AIProviderInfo | null>(null);
+  const [draftInitialValues, setDraftInitialValues] = useState<AIProviderFormProps["initialValues"]>(undefined);
+  const [dialogFormKey, setDialogFormKey] = useState("new");
+  const dialogSeqRef = useRef(0);
+  const providersCardRef = useRef<HTMLDivElement>(null);
   const [deleteTarget, setDeleteTarget] = useState<ai.AIProviderInfo | null>(null);
   const [saving, setSaving] = useState(false);
+
+  const focusSection = useSettingsUiStore((s) => s.focusSection);
+  const clearFocusSection = useSettingsUiStore((s) => s.clearFocusSection);
+
+  useEffect(() => {
+    if (focusSection !== "ai-providers") return;
+    const el = providersCardRef.current;
+    if (el && typeof el.scrollIntoView === "function") {
+      el.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+    clearFocusSection();
+  }, [focusSection, clearFocusSection]);
 
   const loadProviders = useCallback(async () => {
     try {
@@ -565,12 +610,29 @@ export function AISettingsSection() {
   }, [loadProviders]);
 
   const openAddDialog = () => {
+    dialogSeqRef.current += 1;
     setEditingProvider(null);
+    setDraftInitialValues(undefined);
+    setDialogFormKey(`new-${dialogSeqRef.current}`);
     setDialogOpen(true);
   };
 
   const openEditDialog = (provider: ai.AIProviderInfo) => {
+    dialogSeqRef.current += 1;
     setEditingProvider(provider);
+    setDraftInitialValues(toProviderFormInitialValues(provider));
+    setDialogFormKey(`edit-${provider.id}-${dialogSeqRef.current}`);
+    setDialogOpen(true);
+  };
+
+  const openDuplicateDialog = (provider: ai.AIProviderInfo) => {
+    dialogSeqRef.current += 1;
+    setEditingProvider(null);
+    setDraftInitialValues({
+      ...toProviderFormInitialValues(provider),
+      name: `${provider.name} - ${t("settings.duplicateSuffix")}`,
+    });
+    setDialogFormKey(`duplicate-${provider.id}-${dialogSeqRef.current}`);
     setDialogOpen(true);
   };
 
@@ -607,19 +669,10 @@ export function AISettingsSection() {
     }
   };
 
-  const handleSetActive = async (id: number) => {
-    try {
-      await SetActiveAIProvider(id);
-      await loadProviders();
-    } catch (e) {
-      toast.error(errorMessage(e));
-    }
-  };
-
   return (
     <>
       {/* Provider list */}
-      <Card>
+      <Card ref={providersCardRef} data-testid="ai-providers-card">
         <CardHeader>
           <CardTitle className="text-base">{t("settings.providers")}</CardTitle>
         </CardHeader>
@@ -628,45 +681,83 @@ export function AISettingsSection() {
             <p className="text-sm text-muted-foreground">{t("settings.noProviders")}</p>
           ) : (
             <div className="space-y-2">
-              {providers.map((provider) => (
-                <div
-                  key={provider.id}
-                  className={`flex items-center justify-between rounded-md border p-3 ${
-                    provider.isActive ? "border-primary bg-primary/5" : ""
-                  }`}
-                >
-                  <div className="flex items-center gap-2 min-w-0">
-                    {provider.isActive && <Check className="h-4 w-4 text-primary shrink-0" />}
-                    <div className="min-w-0">
+              {providers.map((provider) => {
+                const protocolMeta = getProtocolMeta(provider.type);
+                const resolvedModels = resolveProviderModels(provider);
+                const visibleModels = resolvedModels.slice(0, 3);
+                const extraModelCount = resolvedModels.length - visibleModels.length;
+                return (
+                  <div key={provider.id} className="flex items-center justify-between gap-3 rounded-md border p-3">
+                    <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2">
                         <span className="text-sm font-medium truncate">{provider.name}</span>
-                        <span className="text-xs text-muted-foreground">
-                          {provider.type === "anthropic" ? t("settings.anthropic") : t("settings.openai")}
+                        <span className="inline-flex items-center rounded-sm bg-muted px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground shrink-0">
+                          {t(protocolMeta.labelKey)}
                         </span>
                       </div>
-                      <span className="text-xs text-muted-foreground">{provider.model}</span>
+                      {resolvedModels.length > 0 && (
+                        <div
+                          className="flex flex-wrap items-center gap-1 mt-1 text-xs text-muted-foreground"
+                          title={resolvedModels.map((m) => getModelDisplayName(m)).join(", ")}
+                        >
+                          {visibleModels.map((m) => {
+                            const label = getModelDisplayName(m);
+                            const hasCustomDisplay = label !== m.id;
+                            return (
+                              <span
+                                key={m.id}
+                                className={cn(
+                                  "inline-block max-w-[200px] truncate rounded bg-muted/60 px-1.5 py-0.5 text-[11px]",
+                                  !hasCustomDisplay && "font-mono"
+                                )}
+                              >
+                                {label}
+                              </span>
+                            );
+                          })}
+                          {extraModelCount > 0 && (
+                            <span className="shrink-0 rounded bg-secondary px-1.5 py-0.5 text-[11px] text-secondary-foreground">
+                              +{extraModelCount}
+                            </span>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        className="h-8 w-8"
+                        aria-label={t("settings.duplicateProvider")}
+                        title={t("settings.duplicateProvider")}
+                        onClick={() => openDuplicateDialog(provider)}
+                      >
+                        <Copy className="h-3.5 w-3.5" />
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        className="h-8 w-8"
+                        aria-label={t("settings.editProvider")}
+                        title={t("settings.editProvider")}
+                        onClick={() => openEditDialog(provider)}
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        className="h-8 w-8 text-destructive hover:text-destructive"
+                        aria-label={t("settings.deleteProvider")}
+                        title={t("settings.deleteProvider")}
+                        onClick={() => setDeleteTarget(provider)}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
                     </div>
                   </div>
-                  <div className="flex items-center gap-1 shrink-0">
-                    {!provider.isActive && (
-                      <Button variant="ghost" size="sm" onClick={() => handleSetActive(provider.id)}>
-                        {t("settings.setActive")}
-                      </Button>
-                    )}
-                    <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => openEditDialog(provider)}>
-                      <Pencil className="h-3.5 w-3.5" />
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      className="h-8 w-8 text-destructive hover:text-destructive"
-                      onClick={() => setDeleteTarget(provider)}
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </Button>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
           <Button variant="outline" size="sm" onClick={openAddDialog}>
@@ -686,23 +777,8 @@ export function AISettingsSection() {
             </DialogDescription>
           </DialogHeader>
           <AIProviderForm
-            key={editingProvider?.id ?? "new"}
-            initialValues={
-              editingProvider
-                ? {
-                    name: editingProvider.name,
-                    type: editingProvider.type,
-                    apiBase: editingProvider.apiBase,
-                    apiKey: editingProvider.apiKey || "",
-                    model: editingProvider.model,
-                    maxOutputTokens: editingProvider.maxOutputTokens,
-                    contextWindow: editingProvider.contextWindow,
-                    reasoningEffort: (editingProvider.reasoningEffort ||
-                      (editingProvider.reasoningEnabled ? "medium" : "none")) as ReasoningEffort,
-                    extraHeaders: editingProvider.extraHeaders ?? [],
-                  }
-                : undefined
-            }
+            key={dialogFormKey}
+            initialValues={draftInitialValues}
             showTypeSelector={true}
             onSave={handleSave}
             saving={saving}

@@ -23,6 +23,7 @@ export interface AIChatInputProps {
   onSubmit: (content: string) => void;
   onEmptyChange?: (empty: boolean) => void;
   onDraftChange?: (draft: AIChatInputDraft) => void;
+  onCyclePermissionMode?: () => void;
   sendOnEnter: boolean;
   userMessageHistory?: string[];
   placeholder?: string;
@@ -36,6 +37,7 @@ function AIChatInputComponent({
   onSubmit,
   onEmptyChange,
   onDraftChange,
+  onCyclePermissionMode,
   sendOnEnter,
   userMessageHistory = [],
   placeholder,
@@ -47,6 +49,7 @@ function AIChatInputComponent({
   const sendOnEnterRef = useRef(sendOnEnter);
   const onEmptyChangeRef = useRef(onEmptyChange);
   const onDraftChangeRef = useRef(onDraftChange);
+  const onCyclePermissionModeRef = useRef(onCyclePermissionMode);
   const historyRef = useRef(userMessageHistory);
   const historyIndexRef = useRef(-1);
   const applyingHistoryRef = useRef(false);
@@ -79,6 +82,10 @@ function AIChatInputComponent({
   }, [onDraftChange]);
 
   useEffect(() => {
+    onCyclePermissionModeRef.current = onCyclePermissionMode;
+  }, [onCyclePermissionMode]);
+
+  useEffect(() => {
     historyRef.current = userMessageHistory;
     historyIndexRef.current = -1;
   }, [userMessageHistory]);
@@ -95,7 +102,7 @@ function AIChatInputComponent({
     ],
     editorProps: {
       attributes: {
-        class: "ProseMirror min-h-[3rem] max-h-[25vh] overflow-y-auto px-3 pt-3 pb-1 text-sm outline-none resize-none",
+        class: "ProseMirror min-h-[2.5rem] max-h-[25vh] overflow-y-auto px-3 py-2 text-sm outline-none resize-none",
         role: "textbox",
         "data-testid": "ai-chat-input",
       },
@@ -134,6 +141,19 @@ function AIChatInputComponent({
         }
 
         const suggestionActive = mentionActiveRef.current || snippetSuggestionActiveRef.current;
+        if (
+          event.key === "Tab" &&
+          event.shiftKey &&
+          !event.ctrlKey &&
+          !event.metaKey &&
+          !event.altKey &&
+          !suggestionActive &&
+          onCyclePermissionModeRef.current
+        ) {
+          event.preventDefault();
+          onCyclePermissionModeRef.current();
+          return true;
+        }
         if (isEnter && suggestionActive) {
           return false;
         }

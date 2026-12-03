@@ -39,6 +39,8 @@ type BatchItem struct {
 	RememberPattern string   `json:"remember_pattern,omitempty"`
 	// Review 是这一条的模型审核结果（辅助审批下审核未通过或失败时才有）。
 	Review *aictx.ReviewInfo `json:"review,omitempty"`
+	// UnmatchedSubCmds 记录 shell 复合命令中未命中放行规则的子命令，供审批界面精准提示原因。
+	UnmatchedSubCmds []string `json:"unmatched_sub_cmds,omitempty"`
 }
 
 // ApprovalRequest is sent from opsctl to the desktop app.
@@ -72,6 +74,8 @@ type ApprovalRequest struct {
 	RememberPattern string   `json:"remember_pattern,omitempty"`
 	// Review 是模型审核结果（辅助审批下审核未通过或失败时才有），审批提示据此说明为什么要确认。
 	Review *aictx.ReviewInfo `json:"review,omitempty"`
+	// UnmatchedSubCmds 记录 shell 复合命令中未命中放行规则的子命令，供审批界面精准提示原因。
+	UnmatchedSubCmds []string `json:"unmatched_sub_cmds,omitempty"`
 	// PipedInput 表示命令执行时还会从管道读入内容（opsctl exec 转发 stdin），只在 opsctl
 	// 本地做权限检查时用（见 permission.PermissionRequest.PipedInput），不发给桌面端。
 	PipedInput bool `json:"-"`

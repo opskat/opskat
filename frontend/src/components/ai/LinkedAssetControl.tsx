@@ -10,8 +10,8 @@ import {
   DropdownMenuSeparator,
   Switch,
 } from "@opskat/ui";
-import { Check, ChevronDown, CircleDashed, Link2, X } from "lucide-react";
-import { useAIStore } from "@/stores/aiStore";
+import { Check, ChevronDown, CircleDashed, Link2, Sparkles, X } from "lucide-react";
+import { setAIAutoLinkActiveTab, useAIAutoLinkActiveTab, useAIStore } from "@/stores/aiStore";
 import { useAssetStore } from "@/stores/assetStore";
 import { useTabStore } from "@/stores/tabStore";
 import { tabToAssetRef } from "@/lib/tabAsset";
@@ -28,6 +28,7 @@ export function LinkedAssetControl({ sidebarTabId }: { sidebarTabId: string | nu
   const setSync = useAIStore((s) => s.setSidebarTabSync);
   const assets = useAssetStore((s) => s.assets);
   const tabs = useTabStore((s) => s.tabs);
+  const autoLinkOnNew = useAIAutoLinkActiveTab();
 
   // 已打开的工作区 tab → 资产引用,按 tab 逐个列出(同一资产多开各列一项,靠 tab 标题区分)。
   const openTabs = useMemo(() => {
@@ -146,6 +147,19 @@ export function LinkedAssetControl({ sidebarTabId }: { sidebarTabId: string | nu
           <div className="px-2 py-1 text-[11px] leading-4 text-muted-foreground/60">
             {bound && !tabLive ? t("ai.sidebar.linkedAsset.tabClosed") : t("ai.sidebar.linkedAsset.syncHint")}
           </div>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem
+            data-testid="menu-auto-link"
+            onSelect={(e) => {
+              e.preventDefault();
+              setAIAutoLinkActiveTab(!autoLinkOnNew);
+            }}
+            className="gap-2"
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+            <span className="flex-1">{t("ai.sidebar.linkedAsset.autoLinkOnNew")}</span>
+            <Switch checked={autoLinkOnNew} aria-hidden tabIndex={-1} className="pointer-events-none" />
+          </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
     </div>

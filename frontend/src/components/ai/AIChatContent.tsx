@@ -40,6 +40,8 @@ import {
 import { AIChatInput, type AIChatInputDraft, type AIChatInputHandle } from "@/components/ai/AIChatInput";
 import { UserMessage } from "@/components/ai/UserMessage";
 import { ModelSwitcher } from "@/components/ai/ModelSwitcher";
+import { ReasoningEffortPicker } from "@/components/ai/ReasoningEffortPicker";
+import { PermissionModePicker, type PermissionModePickerHandle } from "@/components/ai/PermissionModePicker";
 import { useTabStore, type AITabMeta } from "@/stores/tabStore";
 import { formatModKey } from "@/stores/shortcutStore";
 import { ToolBlock } from "@/components/ai/ToolBlock";
@@ -182,7 +184,11 @@ export function AIChatContent({
   const sidebarEditTarget = useAIStore((s) =>
     sideTabId ? (s.sidebarTabs.find((tab) => tab.id === sideTabId)?.uiState.editTarget ?? null) : null
   );
+  const linkedAssetId = useAIStore((s) =>
+    sideTabId ? (s.sidebarTabs.find((tab) => tab.id === sideTabId)?.linkedAssetId ?? null) : undefined
+  );
   const conversationId = propConvId ?? derivedConvId;
+  const hostTabId = tabId ?? sideTabId;
 
   const messages = useAIStore((s) =>
     conversationId != null ? s.conversationMessages[conversationId] || EMPTY_MESSAGES : EMPTY_MESSAGES
@@ -212,6 +218,7 @@ export function AIChatContent({
   const [empty, setEmpty] = useState(true);
   const bottomRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<AIChatInputHandle>(null);
+  const permissionPickerRef = useRef<PermissionModePickerHandle>(null);
   const scrollAreaRef = useRef<HTMLDivElement>(null);
   // 内层 messages 容器：ResizeObserver 挂在这里，捕获 useDeferredValue commit 撑高的那一帧。
   const contentRef = useRef<HTMLDivElement>(null);
@@ -492,6 +499,10 @@ export function AIChatContent({
     [setSidebarTabInputDraft, sideTabId]
   );
 
+  const handleCyclePermissionMode = useCallback(() => {
+    permissionPickerRef.current?.cycleMode();
+  }, []);
+
   const confirmRegenerate = () => {
     if (regenerateTarget !== null) {
       enableScrollFollow();
@@ -608,12 +619,18 @@ export function AIChatContent({
           </div>
         )}
 
-        {/* Input */}
-        <div className="border-t p-3">
+        {/* Input — 3 层紧凑 Composer：顶部编辑/上下文槽 → 中部输入+右侧发送/停止 → 底部独立工具栏 */}
+        <div className={compact ? "border-t p-2.5" : "border-t p-3"}>
           <div className="max-w-3xl mx-auto">
-            <div className="rounded-xl border border-input bg-background transition-colors duration-150 focus-within:border-ring focus-within:ring-1 focus-within:ring-ring/50">
+            <div
+              data-testid="ai-composer"
+              className="rounded-xl border border-input bg-background transition-colors duration-150 focus-within:border-ring focus-within:ring-1 focus-within:ring-ring/50"
+            >
               {editTarget && (
-                <div className="flex items-start justify-between gap-3 border-b px-3 py-2">
+                <div
+                  data-testid="ai-composer-header"
+                  className="flex items-start justify-between gap-3 border-b bg-muted/20 px-3 py-2"
+                >
                   <div className="min-w-0">
                     <p className="text-xs font-medium text-foreground">{t("ai.editingMessage")}</p>
                     <p className="text-xs text-muted-foreground">{t("ai.editResendHint")}</p>
@@ -629,33 +646,26 @@ export function AIChatContent({
                   </Button>
                 </div>
               )}
-              <AIChatInput
-                ref={inputRef}
-                onSubmit={handleSend}
-                onEmptyChange={setEmpty}
-                onDraftChange={handleDraftChange}
-                sendOnEnter={sendOnEnter}
-                userMessageHistory={userMessageHistory}
-                placeholder={t("ai.sendPlaceholder")}
-              />
-              <div className="flex items-center justify-between gap-2 px-3 pb-2">
-                {(tabId ?? sideTabId) ? (
-                  <ModelSwitcher conversationId={conversationId} hostTabId={(tabId ?? sideTabId) as string} />
-                ) : (
-                  <span />
-                )}
-                <div className="flex items-center gap-2">
-                  <span className="text-xs text-muted-foreground/40 select-none">
-                    {sendOnEnter
-                      ? `Enter ${t("ai.sendShortcutHint")}`
-                      : `${formatModKey("Enter")} ${t("ai.sendShortcutHint")}`}
-                  </span>
+              <div data-testid="ai-composer-input-row" className="flex items-end gap-1.5 py-1 pr-2">
+                <div className="min-w-0 flex-1">
+                  <AIChatInput
+                    ref={inputRef}
+                    onSubmit={handleSend}
+                    onEmptyChange={setEmpty}
+                    onDraftChange={handleDraftChange}
+                    onCyclePermissionMode={hostTabId ? handleCyclePermissionMode : undefined}
+                    sendOnEnter={sendOnEnter}
+                    userMessageHistory={userMessageHistory}
+                    placeholder={t("ai.sendPlaceholder")}
+                  />
+                </div>
+                <div className="flex shrink-0 items-center pb-1">
                   {sending ? (
                     <Button
                       size="icon"
                       variant="destructive"
                       data-testid="ai-stop-button"
-                      className="h-7 w-7 shrink-0 rounded-lg"
+                      className="h-8 w-8 shrink-0 rounded-lg"
                       onClick={handleStop}
                     >
                       <Square className="h-3 w-3" />
@@ -664,7 +674,12 @@ export function AIChatContent({
                     <Button
                       size="icon"
                       data-testid="ai-send-button"
-                      className="h-7 w-7 shrink-0 rounded-lg"
+                      className="h-8 w-8 shrink-0 rounded-lg"
+                      title={
+                        sendOnEnter
+                          ? `Enter ${t("ai.sendShortcutHint")}`
+                          : `${formatModKey("Enter")} ${t("ai.sendShortcutHint")}`
+                      }
                       onClick={() => inputRef.current?.submit()}
                       disabled={empty}
                     >
@@ -673,6 +688,34 @@ export function AIChatContent({
                   )}
                 </div>
               </div>
+              {(hostTabId || !compact) && (
+                <div
+                  data-testid="ai-composer-toolbar"
+                  className="flex items-center justify-between gap-1.5 border-t border-border/50 px-2 py-1.5"
+                >
+                  {hostTabId ? (
+                    <div className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden">
+                      <ModelSwitcher conversationId={conversationId} hostTabId={hostTabId} />
+                      <ReasoningEffortPicker conversationId={conversationId} hostTabId={hostTabId} />
+                      <PermissionModePicker
+                        ref={permissionPickerRef}
+                        conversationId={conversationId}
+                        hostTabId={hostTabId}
+                        linkedAssetId={linkedAssetId}
+                      />
+                    </div>
+                  ) : (
+                    <span />
+                  )}
+                  {!compact && (
+                    <span className="shrink-0 text-xs text-muted-foreground/40 select-none">
+                      {sendOnEnter
+                        ? `Enter ${t("ai.sendShortcutHint")}`
+                        : `${formatModKey("Enter")} ${t("ai.sendShortcutHint")}`}
+                    </span>
+                  )}
+                </div>
+              )}
             </div>
           </div>
         </div>
