@@ -130,8 +130,22 @@ func validateK8sIdentifier(field, value string) error {
 	return nil
 }
 
-func (h *k8sHandler) VisitBackupCredentialRefs(_ *asset_entity.Asset, _ BackupCredentialRefVisitor) error {
-	return nil
+// VisitBackupRefs: a K8S cluster routes through its proxy chain only (its single SSH tunnel is
+// the asset's SSHTunnelID column); the kubeconfig is not a managed credential.
+func (h *k8sHandler) VisitBackupRefs(a *asset_entity.Asset, fn BackupRefVisitor) error {
+	if a == nil || a.Config == "" {
+		return nil
+	}
+	cfg, err := a.GetK8sConfig()
+	if err != nil {
+		return err
+	}
+	changed := false
+	visitProxyChainRefs("proxy_chain", &cfg.ProxyChain, fn, &changed)
+	if !changed {
+		return nil
+	}
+	return a.SetK8sConfig(cfg)
 }
 
 func (h *k8sHandler) VisitBackupSecrets(_ context.Context, a *asset_entity.Asset, _ BackupCodecOptions, fn BackupSecretVisitor) error {

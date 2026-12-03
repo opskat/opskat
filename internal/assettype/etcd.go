@@ -158,7 +158,7 @@ func etcdTLSCertStore(cfg *asset_entity.EtcdConfig) tlsCertStore {
 	}
 }
 
-func (h *etcdHandler) VisitBackupCredentialRefs(a *asset_entity.Asset, fn BackupCredentialRefVisitor) error {
+func (h *etcdHandler) VisitBackupRefs(a *asset_entity.Asset, fn BackupRefVisitor) error {
 	if a == nil || a.Config == "" {
 		return nil
 	}
@@ -167,7 +167,9 @@ func (h *etcdHandler) VisitBackupCredentialRefs(a *asset_entity.Asset, fn Backup
 		return err
 	}
 	changed := false
-	visitCredentialRef(&cfg.CredentialID, fn, &changed)
+	visitRef(BackupRefCredential, "credential_id", &cfg.CredentialID, fn, &changed)
+	visitRef(BackupRefAsset, "ssh_asset_id", &cfg.SSHAssetID, fn, &changed)
+	visitProxyChainRefs("proxy_chain", &cfg.ProxyChain, fn, &changed)
 	if !changed {
 		return nil
 	}

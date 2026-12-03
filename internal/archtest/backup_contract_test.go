@@ -2,13 +2,17 @@ package archtest
 
 import (
 	"encoding/json"
+	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/opskat/opskat/internal/assettype"
+	"github.com/opskat/opskat/internal/model/entity/asset_entity"
 	"github.com/opskat/opskat/internal/model/entity/group_entity"
 	"github.com/opskat/opskat/internal/service/backup_svc"
+	"github.com/opskat/opskat/pkg/extension"
 )
 
 // TestAllAssetTypeHandlersImplementBackupCodec enforces the OCP BackupCodec contract:
@@ -48,6 +52,220 @@ func TestAllAssetTypeHandlersImplementBackupCodec(t *testing.T) {
 	}
 	if _, ok := assettype.BackupCodecOf(extHandler); !ok {
 		t.Errorf("extension asset type handler %q does not implement assettype.BackupCodec", probeExtType)
+	}
+}
+
+// TestBackupCodecVisitsEveryConfigRef enforces that each asset type's BackupCodec declares every
+// reference its config schema holds. An int64 config field whose JSON name ends in "_id" points
+// at another backed-up entity (managed credential, SSH asset, SSH agent source); a field the
+// codec misses is exported without its target and left dangling — or pointing at an unrelated
+// row — after a restore on another machine. The config structs are reflected independently of
+// the handlers, so adding such a field without teaching the codec fails here.
+func TestBackupCodecVisitsEveryConfigRef(t *testing.T) {
+	sshChain := func() *asset_entity.ProxyChainConfig {
+		return &asset_entity.ProxyChainConfig{Layers: []asset_entity.ProxyChainLayer{{Type: asset_entity.ProxyChainLayerSSH}}}
+	}
+	// Containers are non-empty and mode switches on so that every reference slot is live.
+	configs := map[string]any{
+		asset_entity.AssetTypeSSH: &asset_entity.SSHConfig{
+			AuthType: asset_entity.AuthTypeAgent, AgentForwarding: true, ProxyChain: sshChain(),
+		},
+		asset_entity.AssetTypeRDP:      &asset_entity.RDPConfig{ProxyChain: sshChain()},
+		asset_entity.AssetTypeVNC:      &asset_entity.VNCConfig{ProxyChain: sshChain()},
+		asset_entity.AssetTypeDatabase: &asset_entity.DatabaseConfig{ProxyChain: sshChain()},
+		asset_entity.AssetTypeRedis:    &asset_entity.RedisConfig{ProxyChain: sshChain()},
+		asset_entity.AssetTypeEtcd:     &asset_entity.EtcdConfig{ProxyChain: sshChain()},
+		asset_entity.AssetTypeMongoDB:  &asset_entity.MongoDBConfig{ProxyChain: sshChain()},
+		asset_entity.AssetTypeKafka: &asset_entity.KafkaConfig{
+			ProxyChain: sshChain(),
+			Connect:    asset_entity.KafkaConnectConfig{Clusters: make([]asset_entity.KafkaConnectClusterConfig, 2)},
+		},
+		asset_entity.AssetTypeK8s: &asset_entity.K8sConfig{ProxyChain: sshChain()},
+		asset_entity.AssetTypeOSS: &asset_entity.OSSConfig{ProxyChain: sshChain()},
+		asset_entity.AssetTypeGeneric: &asset_entity.GenericConfig{
+			CustomType:        "probe",
+			Values:            map[string]asset_entity.GenericValue{"token": {}, "password": {}},
+			GenericConnection: asset_entity.GenericConnection{ProxyChain: sshChain()},
+		},
+		asset_entity.AssetTypeLocal:  &asset_entity.LocalConfig{},
+		asset_entity.AssetTypeSerial: &asset_entity.SerialConfig{},
+	}
+	for _, h := range assettype.All() {
+		cfg, ok := configs[h.Type()]
+		if !ok {
+			t.Errorf("asset type %q has no config schema in this test; add it so its references are checked", h.Type())
+			continue
+		}
+		codec, ok := assettype.BackupCodecOf(h)
+		if !ok {
+			continue // reported by TestAllAssetTypeHandlersImplementBackupCodec
+		}
+		t.Run(h.Type(), func(t *testing.T) {
+			want := fillConfigRefs(t, reflect.ValueOf(cfg), "")
+			raw, err := json.Marshal(cfg)
+			if err != nil {
+				t.Fatalf("marshal config: %v", err)
+			}
+			a := &asset_entity.Asset{Type: h.Type(), Config: string(raw)}
+			assertVisitsRefs(t, want, func(fn assettype.BackupRefVisitor) error { return codec.VisitBackupRefs(a, fn) })
+		})
+	}
+
+	// Extension assets hold references only in the host-owned connection config, whether or
+	// not the asset type is registered.
+	const probeExtType = "archtest-backup-ref-ext"
+	if err := assettype.RegisterExtensionType(assettype.ExtensionTypeSpec{
+		Type:          probeExtType,
+		ExtensionName: "archtest-ext",
+		ConfigFields:  []string{"endpoint"},
+		Connection:    assettype.ExtensionConnectionSpec{ConfigKey: extension.HostConnectionConfigKey, ProxyChain: true, TLS: true},
+	}); err != nil {
+		t.Fatalf("RegisterExtensionType: %v", err)
+	}
+	t.Cleanup(func() { assettype.Unregister(probeExtType) })
+	extHandler, ok := assettype.Get(probeExtType)
+	if !ok {
+		t.Fatalf("registered extension type %q not found", probeExtType)
+	}
+	extCodec, ok := assettype.BackupCodecOf(extHandler)
+	if !ok {
+		t.Fatalf("extension asset type handler %q does not implement assettype.BackupCodec", probeExtType)
+	}
+	extAsset := func(t *testing.T) (*asset_entity.Asset, map[string]int64) {
+		conn := &asset_entity.ExtensionConnectionConfig{ProxyChain: sshChain()}
+		want := fillConfigRefs(t, reflect.ValueOf(conn), extension.HostConnectionConfigKey)
+		raw, err := json.Marshal(map[string]any{"endpoint": "https://probe", extension.HostConnectionConfigKey: conn})
+		if err != nil {
+			t.Fatalf("marshal config: %v", err)
+		}
+		return &asset_entity.Asset{Type: probeExtType, Config: string(raw)}, want
+	}
+	t.Run("extension", func(t *testing.T) {
+		a, want := extAsset(t)
+		assertVisitsRefs(t, want, func(fn assettype.BackupRefVisitor) error { return extCodec.VisitBackupRefs(a, fn) })
+	})
+	t.Run("extension not loaded", func(t *testing.T) {
+		a, want := extAsset(t)
+		assertVisitsRefs(t, want, func(fn assettype.BackupRefVisitor) error {
+			return assettype.VisitUnregisteredExtensionRefs(a, extension.HostConnectionConfigKey, fn)
+		})
+	})
+}
+
+// fillConfigRefs gives every int64 field whose JSON name ends in "_id" under v a distinct ID and
+// returns them by JSON path ("proxy_chain.layers[0].ssh_asset_id", "values.token.credential_id").
+func fillConfigRefs(t *testing.T, v reflect.Value, path string) map[string]int64 {
+	t.Helper()
+	refs := make(map[string]int64)
+	next := int64(1000)
+	var walk func(v reflect.Value, path string)
+	walk = func(v reflect.Value, path string) {
+		switch v.Kind() {
+		case reflect.Pointer:
+			if !v.IsNil() {
+				walk(v.Elem(), path)
+			}
+		case reflect.Struct:
+			for i := 0; i < v.NumField(); i++ {
+				f := v.Type().Field(i)
+				name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+				if name == "-" || !f.IsExported() {
+					continue
+				}
+				if f.Anonymous && name == "" {
+					walk(v.Field(i), path)
+					continue
+				}
+				if name == "" {
+					name = f.Name
+				}
+				child := joinPath(path, name)
+				if f.Type.Kind() == reflect.Int64 && strings.HasSuffix(name, "_id") {
+					next++
+					v.Field(i).SetInt(next)
+					refs[child] = next
+					continue
+				}
+				walk(v.Field(i), child)
+			}
+		case reflect.Slice:
+			for i := 0; i < v.Len(); i++ {
+				walk(v.Index(i), fmt.Sprintf("%s[%d]", path, i))
+			}
+		case reflect.Map:
+			if v.Type().Key().Kind() != reflect.String || v.Type().Elem().Kind() == reflect.Interface {
+				return
+			}
+			keys := v.MapKeys()
+			slices.SortFunc(keys, func(a, b reflect.Value) int { return strings.Compare(a.String(), b.String()) })
+			for _, k := range keys {
+				elem := reflect.New(v.Type().Elem()).Elem()
+				elem.Set(v.MapIndex(k))
+				walk(elem, joinPath(path, k.String()))
+				v.SetMapIndex(k, elem)
+			}
+		}
+	}
+	walk(v, path)
+	return refs
+}
+
+func joinPath(parent, name string) string {
+	if parent == "" {
+		return name
+	}
+	return parent + "." + name
+}
+
+// refKindForField classifies a reference field by its JSON name.
+func refKindForField(path string) (assettype.BackupRefKind, bool) {
+	switch {
+	case strings.HasSuffix(path, "credential_id"):
+		return assettype.BackupRefCredential, true
+	case strings.HasSuffix(path, "_source_id"):
+		return assettype.BackupRefAgentSource, true
+	case strings.HasSuffix(path, "asset_id"), strings.HasSuffix(path, "jump_host_id"):
+		return assettype.BackupRefAsset, true
+	}
+	return 0, false
+}
+
+// assertVisitsRefs checks that visit reports exactly the want references with the right kind
+// and JSON path, and writes back what the visitor returns.
+func assertVisitsRefs(t *testing.T, want map[string]int64, visit func(assettype.BackupRefVisitor) error) {
+	t.Helper()
+	collect := func() map[string]int64 {
+		got := make(map[string]int64)
+		if err := visit(func(ref assettype.BackupRef) int64 {
+			if kind, ok := refKindForField(ref.Field); !ok || kind != ref.Kind {
+				t.Errorf("reference %s reported as kind %d", ref.Field, ref.Kind)
+			}
+			got[ref.Field] = ref.ID
+			return ref.ID
+		}); err != nil {
+			t.Fatalf("VisitBackupRefs: %v", err)
+		}
+		return got
+	}
+	for field := range want {
+		if _, ok := refKindForField(field); !ok {
+			t.Errorf("config field %s looks like a reference but is neither a credential, an SSH asset nor an SSH agent source; classify it here and in the codec", field)
+		}
+	}
+	if got := collect(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("visited references %v, want %v", got, want)
+	}
+
+	const offset = 100000
+	if err := visit(func(ref assettype.BackupRef) int64 { return ref.ID + offset }); err != nil {
+		t.Fatalf("VisitBackupRefs (remap): %v", err)
+	}
+	remapped := make(map[string]int64, len(want))
+	for field, id := range want {
+		remapped[field] = id + offset
+	}
+	if got := collect(); !reflect.DeepEqual(got, remapped) {
+		t.Fatalf("after remapping, references are %v, want %v", got, remapped)
 	}
 }
 

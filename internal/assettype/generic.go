@@ -329,16 +329,15 @@ func requirePasswordCredential(ctx context.Context, id int64) error {
 	return err
 }
 
-func (h *genericHandler) VisitBackupCredentialRefs(a *asset_entity.Asset, fn BackupCredentialRefVisitor) error {
+// VisitBackupRefs: a generic asset holds a managed credential per secret value and routes
+// through its proxy chain (its single SSH tunnel is the asset's SSHTunnelID column).
+func (h *genericHandler) VisitBackupRefs(a *asset_entity.Asset, fn BackupRefVisitor) error {
 	if a == nil || a.Config == "" {
 		return nil
 	}
 	cfg, err := a.GetGenericConfig()
 	if err != nil {
 		return err
-	}
-	if len(cfg.Values) == 0 {
-		return nil
 	}
 	names := make([]string, 0, len(cfg.Values))
 	for name := range cfg.Values {
@@ -348,16 +347,10 @@ func (h *genericHandler) VisitBackupCredentialRefs(a *asset_entity.Asset, fn Bac
 	changed := false
 	for _, name := range names {
 		v := cfg.Values[name]
-		if v.CredentialID <= 0 {
-			continue
-		}
-		next := fn(BackupCredentialRef{ID: v.CredentialID})
-		if next != v.CredentialID {
-			v.CredentialID = next
-			cfg.Values[name] = v
-			changed = true
-		}
+		visitRef(BackupRefCredential, "values."+name+".credential_id", &v.CredentialID, fn, &changed)
+		cfg.Values[name] = v
 	}
+	visitProxyChainRefs("proxy_chain", &cfg.ProxyChain, fn, &changed)
 	if !changed {
 		return nil
 	}

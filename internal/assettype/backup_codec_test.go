@@ -50,6 +50,16 @@ func testStripVisitor() BackupSecretVisitor {
 	}
 }
 
+// visitCredentialRefsOf visits only the managed credential references c finds in a.
+func visitCredentialRefsOf(c BackupCodec, a *asset_entity.Asset, fn BackupRefVisitor) error {
+	return c.VisitBackupRefs(a, func(ref BackupRef) int64 {
+		if ref.Kind != BackupRefCredential {
+			return ref.ID
+		}
+		return fn(ref)
+	})
+}
+
 func TestBackupCodec_AllBuiltinHandlersImplementContract(t *testing.T) {
 	handlers := All()
 	require.NotEmpty(t, handlers)
@@ -85,13 +95,13 @@ func TestBackupCodec_SSH(t *testing.T) {
 	t.Run("collect and remap credential ref", func(t *testing.T) {
 		a := makeAsset()
 		var collected []int64
-		require.NoError(t, codec.VisitBackupCredentialRefs(a, func(ref BackupCredentialRef) int64 {
+		require.NoError(t, visitCredentialRefsOf(codec, a, func(ref BackupRef) int64 {
 			collected = append(collected, ref.ID)
 			return ref.ID
 		}))
 		assert.Equal(t, []int64{11}, collected)
 
-		require.NoError(t, codec.VisitBackupCredentialRefs(a, func(ref BackupCredentialRef) int64 { return ref.ID + 100 }))
+		require.NoError(t, visitCredentialRefsOf(codec, a, func(ref BackupRef) int64 { return ref.ID + 100 }))
 		cfg, err := a.GetSSHConfig()
 		require.NoError(t, err)
 		assert.Equal(t, int64(111), cfg.CredentialID)
@@ -121,7 +131,7 @@ func TestBackupCodec_SSH(t *testing.T) {
 	t.Run("strip clears all secrets and private key paths", func(t *testing.T) {
 		a := makeAsset()
 		require.NoError(t, codec.VisitBackupSecrets(context.Background(), a, BackupCodecOptions{Strip: true}, testStripVisitor()))
-		require.NoError(t, codec.VisitBackupCredentialRefs(a, func(BackupCredentialRef) int64 { return 0 }))
+		require.NoError(t, visitCredentialRefsOf(codec, a, func(BackupRef) int64 { return 0 }))
 		cfg, err := a.GetSSHConfig()
 		require.NoError(t, err)
 		assert.Empty(t, cfg.Password)
@@ -183,7 +193,7 @@ func TestBackupCodec_Database(t *testing.T) {
 
 	a := makeAsset()
 	var refs []int64
-	require.NoError(t, codec.VisitBackupCredentialRefs(a, func(ref BackupCredentialRef) int64 {
+	require.NoError(t, visitCredentialRefsOf(codec, a, func(ref BackupRef) int64 {
 		refs = append(refs, ref.ID)
 		return 222
 	}))
@@ -232,7 +242,7 @@ func TestBackupCodec_AllRemainingAssetTypes(t *testing.T) {
 			ProxyChain: testProxyChainWithSecrets(),
 		}))
 		require.NoError(t, codec.VisitBackupSecrets(context.Background(), a, BackupCodecOptions{}, testDecryptVisitor("src:")))
-		require.NoError(t, codec.VisitBackupCredentialRefs(a, func(ref BackupCredentialRef) int64 { return ref.ID + 10 }))
+		require.NoError(t, visitCredentialRefsOf(codec, a, func(ref BackupRef) int64 { return ref.ID + 10 }))
 		cfg, err := a.GetRedisConfig()
 		require.NoError(t, err)
 		assert.Equal(t, "r-pw", cfg.Password)
@@ -256,7 +266,7 @@ func TestBackupCodec_AllRemainingAssetTypes(t *testing.T) {
 			ProxyChain: testProxyChainWithSecrets(),
 		}))
 		require.NoError(t, codec.VisitBackupSecrets(context.Background(), a, BackupCodecOptions{}, testDecryptVisitor("src:")))
-		require.NoError(t, codec.VisitBackupCredentialRefs(a, func(ref BackupCredentialRef) int64 { return ref.ID + 10 }))
+		require.NoError(t, visitCredentialRefsOf(codec, a, func(ref BackupRef) int64 { return ref.ID + 10 }))
 		cfg, err := a.GetRDPConfig()
 		require.NoError(t, err)
 		assert.Equal(t, "rdp-pw", cfg.Password)
@@ -276,7 +286,7 @@ func TestBackupCodec_AllRemainingAssetTypes(t *testing.T) {
 			ProxyChain: testProxyChainWithSecrets(),
 		}))
 		require.NoError(t, codec.VisitBackupSecrets(context.Background(), a, BackupCodecOptions{}, testDecryptVisitor("src:")))
-		require.NoError(t, codec.VisitBackupCredentialRefs(a, func(ref BackupCredentialRef) int64 { return ref.ID + 10 }))
+		require.NoError(t, visitCredentialRefsOf(codec, a, func(ref BackupRef) int64 { return ref.ID + 10 }))
 		cfg, err := a.GetVNCConfig()
 		require.NoError(t, err)
 		assert.Equal(t, "vnc-pw", cfg.Password)
@@ -296,7 +306,7 @@ func TestBackupCodec_AllRemainingAssetTypes(t *testing.T) {
 			ProxyChain: testProxyChainWithSecrets(),
 		}))
 		require.NoError(t, codec.VisitBackupSecrets(context.Background(), a, BackupCodecOptions{}, testDecryptVisitor("src:")))
-		require.NoError(t, codec.VisitBackupCredentialRefs(a, func(ref BackupCredentialRef) int64 { return ref.ID + 10 }))
+		require.NoError(t, visitCredentialRefsOf(codec, a, func(ref BackupRef) int64 { return ref.ID + 10 }))
 		cfg, err := a.GetMongoDBConfig()
 		require.NoError(t, err)
 		assert.Equal(t, "mgo-pw", cfg.Password)
@@ -330,7 +340,7 @@ func TestBackupCodec_AllRemainingAssetTypes(t *testing.T) {
 			ProxyChain: testProxyChainWithSecrets(),
 		}))
 		var refs []int64
-		require.NoError(t, codec.VisitBackupCredentialRefs(a, func(ref BackupCredentialRef) int64 {
+		require.NoError(t, visitCredentialRefsOf(codec, a, func(ref BackupRef) int64 {
 			refs = append(refs, ref.ID)
 			return ref.ID + 100
 		}))
@@ -363,7 +373,7 @@ func TestBackupCodec_AllRemainingAssetTypes(t *testing.T) {
 			Proxy:      &asset_entity.ProxyConfig{Type: "socks5", Host: "127.0.0.1", Port: 1080, Password: srcEnc("k8s-proxy")},
 			ProxyChain: testProxyChainWithSecrets(),
 		}))
-		require.NoError(t, codec.VisitBackupCredentialRefs(a, func(BackupCredentialRef) int64 { t.Fatal("unexpected ref"); return 0 }))
+		require.NoError(t, codec.VisitBackupRefs(a, func(BackupRef) int64 { t.Fatal("unexpected ref"); return 0 }))
 		require.NoError(t, codec.VisitBackupSecrets(context.Background(), a, BackupCodecOptions{}, testDecryptVisitor("src:")))
 		cfg, err := a.GetK8sConfig()
 		require.NoError(t, err)
@@ -387,7 +397,7 @@ func TestBackupCodec_AllRemainingAssetTypes(t *testing.T) {
 			ProxyChain:   testProxyChainWithSecrets(),
 		}))
 		require.NoError(t, codec.VisitBackupSecrets(context.Background(), a, BackupCodecOptions{}, testDecryptVisitor("src:")))
-		require.NoError(t, codec.VisitBackupCredentialRefs(a, func(ref BackupCredentialRef) int64 { return ref.ID + 10 }))
+		require.NoError(t, visitCredentialRefsOf(codec, a, func(ref BackupRef) int64 { return ref.ID + 10 }))
 		cfg, err := a.GetEtcdConfig()
 		require.NoError(t, err)
 		assert.Equal(t, "etd-pw", cfg.Password)
@@ -408,7 +418,7 @@ func TestBackupCodec_AllRemainingAssetTypes(t *testing.T) {
 			SecretAccessKey: srcEnc("oss-sk"), CredentialID: 99, ProxyChain: testProxyChainWithSecrets(),
 		}))
 		require.NoError(t, codec.VisitBackupSecrets(context.Background(), a, BackupCodecOptions{}, testDecryptVisitor("src:")))
-		require.NoError(t, codec.VisitBackupCredentialRefs(a, func(ref BackupCredentialRef) int64 { return ref.ID + 10 }))
+		require.NoError(t, visitCredentialRefsOf(codec, a, func(ref BackupRef) int64 { return ref.ID + 10 }))
 		cfg, err := a.GetOSSConfig()
 		require.NoError(t, err)
 		assert.Equal(t, "oss-sk", cfg.SecretAccessKey)
@@ -449,7 +459,7 @@ func TestBackupCodec_AllRemainingAssetTypes(t *testing.T) {
 			return nil, nil
 		}}
 		require.NoError(t, codec.VisitBackupSecrets(context.Background(), a, opts, testDecryptVisitor("src:")))
-		require.NoError(t, codec.VisitBackupCredentialRefs(a, func(ref BackupCredentialRef) int64 { return ref.ID + 1 }))
+		require.NoError(t, visitCredentialRefsOf(codec, a, func(ref BackupRef) int64 { return ref.ID + 1 }))
 		cfg, err := a.GetGenericConfig()
 		require.NoError(t, err)
 		assert.Equal(t, "demo.internal", cfg.Values["host"].Value)
@@ -470,8 +480,8 @@ func TestBackupCodec_AllRemainingAssetTypes(t *testing.T) {
 				t.Fatalf("%s should not visit any secrets", typ)
 				return "", nil
 			}))
-			require.NoError(t, codec.VisitBackupCredentialRefs(a, func(BackupCredentialRef) int64 {
-				t.Fatalf("%s should not visit any credential refs", typ)
+			require.NoError(t, codec.VisitBackupRefs(a, func(BackupRef) int64 {
+				t.Fatalf("%s should not visit any refs", typ)
 				return 0
 			}))
 		}
@@ -537,4 +547,82 @@ func TestBackupCodec_AllRemainingAssetTypes(t *testing.T) {
 		assert.Empty(t, conn.ProxyChain.Layers[0].Token)
 		assert.Empty(t, conn.ProxyChain.Layers[1].Password)
 	})
+}
+
+func TestBackupCodec_ProxyChainRefs(t *testing.T) {
+	h, ok := Get(asset_entity.AssetTypeRedis)
+	require.True(t, ok)
+	codec, ok := BackupCodecOf(h)
+	require.True(t, ok)
+	makeAsset := func() *asset_entity.Asset {
+		a := &asset_entity.Asset{Type: asset_entity.AssetTypeRedis}
+		require.NoError(t, a.SetRedisConfig(&asset_entity.RedisConfig{Host: "h", Port: 6379, ProxyChain: &asset_entity.ProxyChainConfig{
+			Layers: []asset_entity.ProxyChainLayer{
+				{ID: asset_entity.LegacySSHProxyLayerID(5), Type: asset_entity.ProxyChainLayerSSH, SSHAssetID: 5},
+				{ID: "socks", Type: asset_entity.ProxyChainLayerSOCKS5, Host: "127.0.0.1", Port: 1080},
+				{ID: "named", Type: asset_entity.ProxyChainLayerSSH, SSHAssetID: 6},
+				{ID: asset_entity.LegacySSHProxyLayerID(7), Type: asset_entity.ProxyChainLayerSSH, SSHAssetID: 7},
+			},
+		}}))
+		return a
+	}
+
+	t.Run("remapped hops keep their layer, cleared hops lose it", func(t *testing.T) {
+		a := makeAsset()
+		require.NoError(t, codec.VisitBackupRefs(a, func(ref BackupRef) int64 {
+			return map[int64]int64{5: 50, 6: 60}[ref.ID]
+		}))
+		cfg, err := a.GetRedisConfig()
+		require.NoError(t, err)
+		require.NotNil(t, cfg.ProxyChain)
+		assert.Equal(t, []asset_entity.ProxyChainLayer{
+			{ID: asset_entity.LegacySSHProxyLayerID(50), Type: asset_entity.ProxyChainLayerSSH, SSHAssetID: 50},
+			{ID: "socks", Type: asset_entity.ProxyChainLayerSOCKS5, Host: "127.0.0.1", Port: 1080},
+			{ID: "named", Type: asset_entity.ProxyChainLayerSSH, SSHAssetID: 60},
+		}, cfg.ProxyChain.Layers)
+	})
+
+	t.Run("a chain left without layers is removed", func(t *testing.T) {
+		a := &asset_entity.Asset{Type: asset_entity.AssetTypeRedis}
+		require.NoError(t, a.SetRedisConfig(&asset_entity.RedisConfig{Host: "h", Port: 6379, ProxyChain: &asset_entity.ProxyChainConfig{
+			Layers: []asset_entity.ProxyChainLayer{{Type: asset_entity.ProxyChainLayerSSH, SSHAssetID: 5}},
+		}}))
+		require.NoError(t, codec.VisitBackupRefs(a, func(BackupRef) int64 { return 0 }))
+		cfg, err := a.GetRedisConfig()
+		require.NoError(t, err)
+		assert.Nil(t, cfg.ProxyChain)
+	})
+
+	t.Run("unchanged refs leave the config byte-identical", func(t *testing.T) {
+		a := makeAsset()
+		before := a.Config
+		require.NoError(t, codec.VisitBackupRefs(a, func(ref BackupRef) int64 { return ref.ID }))
+		assert.Equal(t, before, a.Config)
+	})
+}
+
+func TestBackupCodec_SSHAgentSourceRefsFollowTheirMode(t *testing.T) {
+	h, ok := Get(asset_entity.AssetTypeSSH)
+	require.True(t, ok)
+	codec, ok := BackupCodecOf(h)
+	require.True(t, ok)
+	visitAgentRefs := func(cfg *asset_entity.SSHConfig) []string {
+		a := &asset_entity.Asset{Type: asset_entity.AssetTypeSSH}
+		require.NoError(t, a.SetSSHConfig(cfg))
+		var fields []string
+		require.NoError(t, codec.VisitBackupRefs(a, func(ref BackupRef) int64 {
+			if ref.Kind == BackupRefAgentSource {
+				fields = append(fields, ref.Field)
+			}
+			return ref.ID
+		}))
+		return fields
+	}
+
+	assert.Equal(t, []string{"agent_source_id", "agent_forward_source_id"}, visitAgentRefs(&asset_entity.SSHConfig{
+		AuthType: asset_entity.AuthTypeAgent, AgentSourceID: 3, AgentForwarding: true, AgentForwardSourceID: 4,
+	}))
+	assert.Empty(t, visitAgentRefs(&asset_entity.SSHConfig{
+		AuthType: asset_entity.AuthTypePassword, AgentSourceID: 3, AgentForwardSourceID: 4,
+	}), "source IDs outside their mode are not references")
 }

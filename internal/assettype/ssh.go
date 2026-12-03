@@ -327,7 +327,7 @@ func (h *sshHandler) ApplyUpdateArgs(ctx context.Context, a *asset_entity.Asset,
 	return a.SetSSHConfig(cfg)
 }
 
-func (h *sshHandler) VisitBackupCredentialRefs(a *asset_entity.Asset, fn BackupCredentialRefVisitor) error {
+func (h *sshHandler) VisitBackupRefs(a *asset_entity.Asset, fn BackupRefVisitor) error {
 	if a == nil || a.Config == "" {
 		return nil
 	}
@@ -336,7 +336,16 @@ func (h *sshHandler) VisitBackupCredentialRefs(a *asset_entity.Asset, fn BackupC
 		return err
 	}
 	changed := false
-	visitCredentialRef(&cfg.CredentialID, fn, &changed)
+	visitRef(BackupRefCredential, "credential_id", &cfg.CredentialID, fn, &changed)
+	visitRef(BackupRefAsset, "jump_host_id", &cfg.JumpHostID, fn, &changed)
+	visitProxyChainRefs("proxy_chain", &cfg.ProxyChain, fn, &changed)
+	// Agent 来源字段只在对应模式开启时才是引用（与 precheck / 写入边界的契约一致）。
+	if cfg.AuthType == asset_entity.AuthTypeAgent {
+		visitRef(BackupRefAgentSource, "agent_source_id", &cfg.AgentSourceID, fn, &changed)
+	}
+	if cfg.AgentForwarding {
+		visitRef(BackupRefAgentSource, "agent_forward_source_id", &cfg.AgentForwardSourceID, fn, &changed)
+	}
 	if !changed {
 		return nil
 	}

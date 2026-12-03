@@ -101,8 +101,8 @@ func (h *serialHandler) ApplyUpdateArgs(_ context.Context, a *asset_entity.Asset
 	return a.SetSerialConfig(cfg)
 }
 
-// VisitBackupCredentialRefs: serial assets hold no managed credentials.
-func (h *serialHandler) VisitBackupCredentialRefs(_ *asset_entity.Asset, _ BackupCredentialRefVisitor) error {
+// VisitBackupRefs: serial assets reference no other entities.
+func (h *serialHandler) VisitBackupRefs(_ *asset_entity.Asset, _ BackupRefVisitor) error {
 	return nil
 }
 

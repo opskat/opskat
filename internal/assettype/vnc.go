@@ -146,7 +146,7 @@ func (h *vncHandler) ApplyUpdateArgs(_ context.Context, a *asset_entity.Asset, a
 	return a.SetVNCConfig(cfg)
 }
 
-func (h *vncHandler) VisitBackupCredentialRefs(a *asset_entity.Asset, fn BackupCredentialRefVisitor) error {
+func (h *vncHandler) VisitBackupRefs(a *asset_entity.Asset, fn BackupRefVisitor) error {
 	if a == nil || a.Config == "" {
 		return nil
 	}
@@ -155,7 +155,9 @@ func (h *vncHandler) VisitBackupCredentialRefs(a *asset_entity.Asset, fn BackupC
 		return err
 	}
 	changed := false
-	visitCredentialRef(&cfg.CredentialID, fn, &changed)
+	visitRef(BackupRefCredential, "credential_id", &cfg.CredentialID, fn, &changed)
+	visitRef(BackupRefAsset, "file_ssh_asset_id", &cfg.FileSSHAssetID, fn, &changed)
+	visitProxyChainRefs("proxy_chain", &cfg.ProxyChain, fn, &changed)
 	if !changed {
 		return nil
 	}

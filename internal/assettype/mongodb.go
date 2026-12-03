@@ -120,7 +120,7 @@ func (h *mongodbHandler) ApplyUpdateArgs(_ context.Context, a *asset_entity.Asse
 	return a.SetMongoDBConfig(cfg)
 }
 
-func (h *mongodbHandler) VisitBackupCredentialRefs(a *asset_entity.Asset, fn BackupCredentialRefVisitor) error {
+func (h *mongodbHandler) VisitBackupRefs(a *asset_entity.Asset, fn BackupRefVisitor) error {
 	if a == nil || a.Config == "" {
 		return nil
 	}
@@ -129,7 +129,9 @@ func (h *mongodbHandler) VisitBackupCredentialRefs(a *asset_entity.Asset, fn Bac
 		return err
 	}
 	changed := false
-	visitCredentialRef(&cfg.CredentialID, fn, &changed)
+	visitRef(BackupRefCredential, "credential_id", &cfg.CredentialID, fn, &changed)
+	visitRef(BackupRefAsset, "ssh_asset_id", &cfg.SSHAssetID, fn, &changed)
+	visitProxyChainRefs("proxy_chain", &cfg.ProxyChain, fn, &changed)
 	if !changed {
 		return nil
 	}

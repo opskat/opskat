@@ -253,10 +253,10 @@ func TestExportImport_AllAssetTypesSecretsAndCredentials(t *testing.T) {
 			require.True(t, ok)
 			codec, ok := assettype.BackupCodecOf(h)
 			require.True(t, ok)
-			require.NoError(t, codec.VisitBackupCredentialRefs(a, func(ref assettype.BackupCredentialRef) int64 {
+			require.NoError(t, codec.VisitBackupRefs(a, refsOfKind(assettype.BackupRefCredential, func(ref assettype.BackupRef) int64 {
 				t.Errorf("asset %s still has non-zero CredentialID %d after strip", a.Name, ref.ID)
 				return ref.ID
-			}))
+			})))
 		}
 	})
 

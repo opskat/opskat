@@ -28,15 +28,33 @@ type BackupSecret struct {
 // aborts traversal immediately so callers never swallow encryption/decryption failures.
 type BackupSecretVisitor func(s BackupSecret, value string) (string, error)
 
-// BackupCredentialRef is one managed credential_id (> 0) stored inside an asset config.
-type BackupCredentialRef struct {
-	ID int64
+// BackupRefKind identifies the table a BackupRef points into.
+type BackupRefKind int
+
+const (
+	// BackupRefCredential is a managed credential (credential_id > 0).
+	BackupRefCredential BackupRefKind = iota + 1
+	// BackupRefAsset is another asset the config routes through: an SSH jump host, SSH tunnel,
+	// file-transfer SSH asset or proxy-chain SSH hop.
+	BackupRefAsset
+	// BackupRefAgentSource is an SSH agent source the config authenticates or forwards with.
+	BackupRefAgentSource
+)
+
+// BackupRef is one reference (ID > 0) from an asset config to another backed-up entity.
+type BackupRef struct {
+	Kind BackupRefKind
+	// Field is the reference's path inside the asset config (e.g. "credential_id",
+	// "proxy_chain.layers[0].ssh_asset_id"), for logs.
+	Field string
+	ID    int64
 }
 
-// BackupCredentialRefVisitor inspects or rewrites a managed credential reference stored
-// inside an asset config. Returning the original ID leaves the config untouched; returning
-// 0 clears the reference.
-type BackupCredentialRefVisitor func(ref BackupCredentialRef) int64
+// BackupRefVisitor inspects or rewrites a reference stored inside an asset config. Returning
+// ref.ID leaves the config untouched; returning another ID rewrites the reference; returning 0
+// clears it. Clearing a proxy-chain SSH hop removes the whole layer (a hop without its SSH asset
+// cannot dial), and a chain left without layers is removed.
+type BackupRefVisitor func(ref BackupRef) int64
 
 // BackupCodecOptions supplies optional context for dynamic asset types (such as generic).
 type BackupCodecOptions struct {
@@ -50,11 +68,15 @@ type BackupCodecOptions struct {
 }
 
 // BackupCodec is the OCP contract every registered AssetTypeHandler implements so
-// backup_svc can collect/remap credential references and decrypt/strip/re-encrypt all
-// type-owned secret fields without branching on asset type strings.
+// backup_svc can collect/remap the references a config holds to other entities and
+// decrypt/strip/re-encrypt all type-owned secret fields without branching on asset type
+// strings.
 type BackupCodec interface {
 	VisitBackupSecrets(ctx context.Context, a *asset_entity.Asset, opts BackupCodecOptions, fn BackupSecretVisitor) error
-	VisitBackupCredentialRefs(a *asset_entity.Asset, fn BackupCredentialRefVisitor) error
+	// VisitBackupRefs visits every reference the asset's config holds (managed credentials,
+	// SSH assets, SSH agent sources). The asset's own SSHTunnelID column is not config and is
+	// left to the caller.
+	VisitBackupRefs(a *asset_entity.Asset, fn BackupRefVisitor) error
 }
 
 // BackupImportReconciler is implemented by codecs whose config schema is resolved at runtime
@@ -86,16 +108,57 @@ func visitSecretField(s BackupSecret, slot *string, fn BackupSecretVisitor, chan
 	return nil
 }
 
-// visitCredentialRef invokes fn on *slot when > 0 and marks *changed if mutated.
-func visitCredentialRef(slot *int64, fn BackupCredentialRefVisitor, changed *bool) {
-	if slot == nil || *slot <= 0 {
+// visitRef invokes fn on *slot when > 0 and marks *changed if mutated.
+func visitRef(kind BackupRefKind, field string, slot *int64, fn BackupRefVisitor, changed *bool) {
+	if *slot <= 0 {
 		return
 	}
-	next := fn(BackupCredentialRef{ID: *slot})
+	next := fn(BackupRef{Kind: kind, Field: field, ID: *slot})
 	if next != *slot {
 		*slot = next
 		*changed = true
 	}
+}
+
+// visitProxyChainRefs visits the SSH asset of every SSH layer in *chain (stored under field).
+// A remapped hop whose layer ID was derived from the old asset ID (legacy-ssh-<id>) gets the
+// matching new layer ID; a cleared hop is removed, and so is a chain left without layers.
+func visitProxyChainRefs(field string, chain **asset_entity.ProxyChainConfig, fn BackupRefVisitor, changed *bool) {
+	if *chain == nil {
+		return
+	}
+	layers := (*chain).Layers
+	kept := make([]asset_entity.ProxyChainLayer, 0, len(layers))
+	mutated, dropped := false, false
+	for i, layer := range layers {
+		if layer.Type != asset_entity.ProxyChainLayerSSH || layer.SSHAssetID <= 0 {
+			kept = append(kept, layer)
+			continue
+		}
+		oldID := layer.SSHAssetID
+		next := fn(BackupRef{Kind: BackupRefAsset, Field: fmt.Sprintf("%s.layers[%d].ssh_asset_id", field, i), ID: oldID})
+		switch {
+		case next == 0:
+			dropped, mutated = true, true
+			continue
+		case next != oldID:
+			layer.SSHAssetID = next
+			if layer.ID == asset_entity.LegacySSHProxyLayerID(oldID) {
+				layer.ID = asset_entity.LegacySSHProxyLayerID(next)
+			}
+			mutated = true
+		}
+		kept = append(kept, layer)
+	}
+	if !mutated {
+		return
+	}
+	*changed = true
+	if dropped && len(kept) == 0 {
+		*chain = nil
+		return
+	}
+	(*chain).Layers = kept
 }
 
 // visitProxySecrets visits the password field on a legacy SOCKS5 ProxyConfig.
@@ -165,6 +228,66 @@ func VisitUnregisteredExtensionSecrets(a *asset_entity.Asset, connKey string, fn
 	return nil
 }
 
+// VisitUnregisteredExtensionRefs is the BackupCodec reference traversal for an extension
+// asset whose asset type is not registered: only the host-owned connection config under
+// connKey has a known schema, so its proxy chain is the only place a reference can be found.
+func VisitUnregisteredExtensionRefs(a *asset_entity.Asset, connKey string, fn BackupRefVisitor) error {
+	if a == nil || a.Config == "" {
+		return nil
+	}
+	var cfg map[string]any
+	if err := json.Unmarshal([]byte(a.Config), &cfg); err != nil {
+		return fmt.Errorf("decode extension config: %w", err)
+	}
+	changed, err := visitExtensionConnectionRefs(cfg, connKey, fn)
+	if err != nil || !changed {
+		return err
+	}
+	encoded, err := json.Marshal(cfg)
+	if err != nil {
+		return fmt.Errorf("encode extension config: %w", err)
+	}
+	a.Config = string(encoded)
+	return nil
+}
+
+// visitExtensionConnectionRefs visits the proxy chain of the host-owned connection config
+// under connKey; a connection config left empty is removed.
+func visitExtensionConnectionRefs(cfg map[string]any, connKey string, fn BackupRefVisitor) (bool, error) {
+	conn, ok, err := decodeExtensionConnection(cfg, connKey)
+	if err != nil || !ok {
+		return false, err
+	}
+	changed := false
+	visitProxyChainRefs(connKey+".proxyChain", &conn.ProxyChain, fn, &changed)
+	if !changed {
+		return false, nil
+	}
+	if conn.ProxyChain == nil && conn.TLS == nil {
+		delete(cfg, connKey)
+	} else {
+		cfg[connKey] = conn
+	}
+	return true, nil
+}
+
+// decodeExtensionConnection reads the host-owned connection config stored under connKey.
+func decodeExtensionConnection(cfg map[string]any, connKey string) (*asset_entity.ExtensionConnectionConfig, bool, error) {
+	stored, ok := cfg[connKey]
+	if !ok || stored == nil {
+		return nil, false, nil
+	}
+	rawBytes, err := json.Marshal(stored)
+	if err != nil {
+		return nil, false, fmt.Errorf("encode %s: %w", connKey, err)
+	}
+	var conn asset_entity.ExtensionConnectionConfig
+	if err := json.Unmarshal(rawBytes, &conn); err != nil {
+		return nil, false, fmt.Errorf("decode %s: %w", connKey, err)
+	}
+	return &conn, true, nil
+}
+
 // visitConfigMapString invokes fn on m[key] when it is a non-empty string; an empty result
 // deletes the key.
 func visitConfigMapString(m map[string]any, key string, s BackupSecret, fn BackupSecretVisitor) (bool, error) {
@@ -188,17 +311,9 @@ func visitConfigMapString(m map[string]any, key string, s BackupSecret, fn Backu
 }
 
 func visitExtensionConnectionMap(cfg map[string]any, connKey string, fn BackupSecretVisitor) (bool, error) {
-	stored, ok := cfg[connKey]
-	if !ok || stored == nil {
-		return false, nil
-	}
-	rawBytes, err := json.Marshal(stored)
-	if err != nil {
-		return false, fmt.Errorf("encode %s: %w", connKey, err)
-	}
-	var conn asset_entity.ExtensionConnectionConfig
-	if err := json.Unmarshal(rawBytes, &conn); err != nil {
-		return false, fmt.Errorf("decode %s: %w", connKey, err)
+	conn, ok, err := decodeExtensionConnection(cfg, connKey)
+	if err != nil || !ok {
+		return false, err
 	}
 	changed := false
 	if conn.TLS != nil {

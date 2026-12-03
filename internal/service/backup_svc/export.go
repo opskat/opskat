@@ -63,7 +63,9 @@ func Export(ctx context.Context, opts *ExportOptions, crypto CredentialCrypto) (
 			selectedIDs[id] = true
 		}
 		// 自动解析依赖
-		resolveDependentAssets(selectedIDs, assetMap)
+		if err := resolveDependentAssets(selectedIDs, assetMap); err != nil {
+			return nil, err
+		}
 		for _, a := range allAssets {
 			if selectedIDs[a.ID] {
 				selectedAssets = append(selectedAssets, a)
@@ -167,8 +169,9 @@ func Export(ctx context.Context, opts *ExportOptions, crypto CredentialCrypto) (
 
 // --- 导出辅助函数 ---
 
-// resolveDependentAssets 递归补全跳板机和 SSH 隧道资产
-func resolveDependentAssets(selectedIDs map[int64]bool, assetMap map[int64]*asset_entity.Asset) {
+// resolveDependentAssets 递归补全选中资产引用的资产：SSH 隧道列与各类型配置里声明的跳板机、
+// 隧道与代理链 SSH 资产。
+func resolveDependentAssets(selectedIDs map[int64]bool, assetMap map[int64]*asset_entity.Asset) error {
 	changed := true
 	for changed {
 		changed = false
@@ -177,7 +180,11 @@ func resolveDependentAssets(selectedIDs map[int64]bool, assetMap map[int64]*asse
 			if !ok {
 				continue
 			}
-			for _, refID := range collectAssetSSHRefIDs(a) {
+			refIDs, err := referencedAssetIDs(a)
+			if err != nil {
+				return fmt.Errorf("收集资产 %s 引用的资产失败: %w", a.Name, err)
+			}
+			for _, refID := range refIDs {
 				if _, exists := assetMap[refID]; exists && !selectedIDs[refID] {
 					selectedIDs[refID] = true
 					changed = true
@@ -185,6 +192,20 @@ func resolveDependentAssets(selectedIDs map[int64]bool, assetMap map[int64]*asse
 			}
 		}
 	}
+	return nil
+}
+
+// referencedAssetIDs 返回资产引用的全部资产 ID：SSHTunnelID 列加上配置里的资产引用。
+func referencedAssetIDs(a *asset_entity.Asset) ([]int64, error) {
+	var ids []int64
+	if a.SSHTunnelID > 0 {
+		ids = append(ids, a.SSHTunnelID)
+	}
+	err := visitAssetRefs(a, refsOfKind(assettype.BackupRefAsset, func(ref assettype.BackupRef) int64 {
+		ids = append(ids, ref.ID)
+		return ref.ID
+	}))
+	return ids, err
 }
 
 // collectAncestorGroups 收集分组及其所有祖先
@@ -305,20 +326,29 @@ func exportPolicyGroups(ctx context.Context, assets []*asset_entity.Asset, group
 	return pgs, nil
 }
 
-// visitAssetCredentialRefs delegates credential_id traversal to the registered BackupCodec.
-func visitAssetCredentialRefs(a *asset_entity.Asset, fn assettype.BackupCredentialRefVisitor) error {
+// visitAssetRefs delegates traversal of the references an asset config holds to the registered
+// BackupCodec. An asset whose type is not registered belongs to an extension that is not
+// loaded: only its host-owned connection config has a known schema.
+func visitAssetRefs(a *asset_entity.Asset, fn assettype.BackupRefVisitor) error {
 	if a == nil || a.Config == "" {
 		return nil
 	}
-	h, ok := assettype.Get(a.Type)
-	if !ok {
-		return nil
+	if h, ok := assettype.Get(a.Type); ok {
+		if codec, ok := assettype.BackupCodecOf(h); ok {
+			return codec.VisitBackupRefs(a, fn)
+		}
 	}
-	codec, ok := assettype.BackupCodecOf(h)
-	if !ok {
-		return nil
+	return assettype.VisitUnregisteredExtensionRefs(a, extension.HostConnectionConfigKey, fn)
+}
+
+// refsOfKind adapts fn to the references of one kind, leaving every other reference untouched.
+func refsOfKind(kind assettype.BackupRefKind, fn assettype.BackupRefVisitor) assettype.BackupRefVisitor {
+	return func(ref assettype.BackupRef) int64 {
+		if ref.Kind != kind {
+			return ref.ID
+		}
+		return fn(ref)
 	}
-	return codec.VisitBackupCredentialRefs(a, fn)
 }
 
 // visitAssetSecrets delegates secret traversal to the registered BackupCodec. An asset whose
@@ -364,10 +394,10 @@ func exportCredentials(ctx context.Context, assets []*asset_entity.Asset, partia
 	} else {
 		credIDs := make(map[int64]bool)
 		for _, a := range assets {
-			if err := visitAssetCredentialRefs(a, func(ref assettype.BackupCredentialRef) int64 {
+			if err := visitAssetRefs(a, refsOfKind(assettype.BackupRefCredential, func(ref assettype.BackupRef) int64 {
 				credIDs[ref.ID] = true
 				return ref.ID
-			}); err != nil {
+			})); err != nil {
 				return nil, fmt.Errorf("收集资产 %s 凭据引用失败: %w", a.Name, err)
 			}
 		}
@@ -447,7 +477,7 @@ func exportAssetSecrets(ctx context.Context, assets []*asset_entity.Asset, crypt
 		if includeSecrets {
 			continue
 		}
-		if err := visitAssetCredentialRefs(a, func(assettype.BackupCredentialRef) int64 { return 0 }); err != nil {
+		if err := visitAssetRefs(a, refsOfKind(assettype.BackupRefCredential, func(assettype.BackupRef) int64 { return 0 })); err != nil {
 			return nil, fmt.Errorf("清除资产 %s 凭据引用失败: %w", a.Name, err)
 		}
 	}
@@ -538,21 +568,14 @@ func exportAgentSources(ctx context.Context, assets []*asset_entity.Asset, parti
 		return list, nil
 	}
 
-	// 收集被导出 Agent 认证或 Agent 转发 SSH 资产引用的来源 ID。
+	// 收集被导出资产（Agent 认证或 Agent 转发）引用的来源 ID。
 	sourceIDs := make(map[int64]bool)
 	for _, a := range assets {
-		if !a.IsSSH() || a.Config == "" {
-			continue
-		}
-		cfg, err := a.GetSSHConfig()
-		if err != nil {
-			continue
-		}
-		if cfg.AuthType == asset_entity.AuthTypeAgent && cfg.AgentSourceID > 0 {
-			sourceIDs[cfg.AgentSourceID] = true
-		}
-		if cfg.AgentForwarding && cfg.AgentForwardSourceID > 0 {
-			sourceIDs[cfg.AgentForwardSourceID] = true
+		if err := visitAssetRefs(a, refsOfKind(assettype.BackupRefAgentSource, func(ref assettype.BackupRef) int64 {
+			sourceIDs[ref.ID] = true
+			return ref.ID
+		})); err != nil {
+			return nil, fmt.Errorf("收集资产 %s 引用的 SSH Agent 来源失败: %w", a.Name, err)
 		}
 	}
 	if len(sourceIDs) == 0 {

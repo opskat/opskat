@@ -389,8 +389,29 @@ func (h *extensionHandler) decodeConfig(a *asset_entity.Asset) map[string]any {
 // importing pkg/extension (see package-level comment on ExtensionTypeSpec).
 const defaultExtensionConnectionKey = "__opskat_connection"
 
-func (h *extensionHandler) VisitBackupCredentialRefs(_ *asset_entity.Asset, _ BackupCredentialRefVisitor) error {
-	return nil
+// VisitBackupRefs: an extension asset references other entities only through the proxy chain
+// of its host-owned connection config (its single SSH tunnel is the asset's SSHTunnelID column).
+// connectionKey is the Config key holding the host-owned connection config.
+func (h *extensionHandler) connectionKey() string {
+	if h.spec.Connection.ConfigKey == "" {
+		return defaultExtensionConnectionKey
+	}
+	return h.spec.Connection.ConfigKey
+}
+
+func (h *extensionHandler) VisitBackupRefs(a *asset_entity.Asset, fn BackupRefVisitor) error {
+	if a == nil || a.Config == "" {
+		return nil
+	}
+	var cfg map[string]any
+	if err := json.Unmarshal([]byte(a.Config), &cfg); err != nil {
+		return fmt.Errorf("decode extension config: %w", err)
+	}
+	changed, err := visitExtensionConnectionRefs(cfg, h.connectionKey(), fn)
+	if err != nil || !changed {
+		return err
+	}
+	return h.storeConfig(a, cfg)
 }
 
 func (h *extensionHandler) VisitBackupSecrets(_ context.Context, a *asset_entity.Asset, _ BackupCodecOptions, fn BackupSecretVisitor) error {
@@ -410,11 +431,7 @@ func (h *extensionHandler) VisitBackupSecrets(_ context.Context, a *asset_entity
 		}
 		changed = changed || fieldChanged
 	}
-	connKey := h.spec.Connection.ConfigKey
-	if connKey == "" {
-		connKey = defaultExtensionConnectionKey
-	}
-	connChanged, err := visitExtensionConnectionMap(cfg, connKey, fn)
+	connChanged, err := visitExtensionConnectionMap(cfg, h.connectionKey(), fn)
 	if err != nil {
 		return err
 	}

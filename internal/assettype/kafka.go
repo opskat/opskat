@@ -183,7 +183,7 @@ func kafkaTLSCertStore(cfg *asset_entity.KafkaConfig) tlsCertStore {
 	}
 }
 
-func (h *kafkaHandler) VisitBackupCredentialRefs(a *asset_entity.Asset, fn BackupCredentialRefVisitor) error {
+func (h *kafkaHandler) VisitBackupRefs(a *asset_entity.Asset, fn BackupRefVisitor) error {
 	if a == nil || a.Config == "" {
 		return nil
 	}
@@ -192,11 +192,13 @@ func (h *kafkaHandler) VisitBackupCredentialRefs(a *asset_entity.Asset, fn Backu
 		return err
 	}
 	changed := false
-	visitCredentialRef(&cfg.CredentialID, fn, &changed)
-	visitCredentialRef(&cfg.SchemaRegistry.CredentialID, fn, &changed)
+	visitRef(BackupRefCredential, "credential_id", &cfg.CredentialID, fn, &changed)
+	visitRef(BackupRefCredential, "schema_registry.credential_id", &cfg.SchemaRegistry.CredentialID, fn, &changed)
 	for i := range cfg.Connect.Clusters {
-		visitCredentialRef(&cfg.Connect.Clusters[i].CredentialID, fn, &changed)
+		visitRef(BackupRefCredential, fmt.Sprintf("connect.clusters[%d].credential_id", i), &cfg.Connect.Clusters[i].CredentialID, fn, &changed)
 	}
+	visitRef(BackupRefAsset, "ssh_asset_id", &cfg.SSHAssetID, fn, &changed)
+	visitProxyChainRefs("proxy_chain", &cfg.ProxyChain, fn, &changed)
 	if !changed {
 		return nil
 	}

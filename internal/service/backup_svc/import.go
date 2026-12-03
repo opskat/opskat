@@ -24,7 +24,6 @@ import (
 	"github.com/opskat/opskat/internal/model/entity/ssh_agent_source_entity"
 	"github.com/opskat/opskat/internal/service/custom_type_svc"
 	"github.com/opskat/opskat/internal/sshagent"
-	"github.com/opskat/opskat/pkg/extension"
 )
 
 // Import 导入备份数据（不原地修改入参 data）。
@@ -261,12 +260,9 @@ func Import(ctx context.Context, input *BackupData, opts *ImportOptions, crypto 
 					}
 				}
 				remapAssetPolicyGroupIDs(a, pgRefs.resolve)
-				if err := remapSSHAgentSourceRefs(a, agentSourceIDMap); err != nil {
-					return fmt.Errorf("重映射资产 %s 的 SSH Agent 来源失败: %w", a.Name, err)
-				}
 				if err := prepareAssetSecretsAndCredsForImport(
 					ctx, a, oldID, secrets, importInlineSecrets,
-					credIDMap, customTypesBySlug, localTypesBySlug, crypto,
+					credIDMap, agentSourceIDMap, customTypesBySlug, localTypesBySlug, crypto,
 				); err != nil {
 					return err
 				}
@@ -280,7 +276,11 @@ func Import(ctx context.Context, input *BackupData, opts *ImportOptions, crypto 
 
 			// 回填所有资产的跳板机、SSH 隧道与代理链 SSH 引用（映射不到时显式清零）
 			for _, a := range data.Assets {
-				if remapAssetSSHRefs(ctx, a, assetIDMap) {
+				changed, err := remapAssetRefs(ctx, a, assetIDMap)
+				if err != nil {
+					return fmt.Errorf("重映射资产 %s 引用的资产失败: %w", a.Name, err)
+				}
+				if changed {
 					if err := tx.Save(a).Error; err != nil {
 						return fmt.Errorf("更新资产引用失败: %w", err)
 					}
@@ -371,39 +371,10 @@ func Import(ctx context.Context, input *BackupData, opts *ImportOptions, crypto 
 	return result, nil
 }
 
-func remapSSHAgentSourceRefs(a *asset_entity.Asset, agentSourceIDMap map[int64]int64) error {
-	if !a.IsSSH() || a.Config == "" {
-		return nil
-	}
-	cfg, err := a.GetSSHConfig()
-	if err != nil {
-		return err
-	}
-	changed := false
-	if cfg.AuthType == asset_entity.AuthTypeAgent && cfg.AgentSourceID > 0 {
-		next := agentSourceIDMap[cfg.AgentSourceID]
-		if cfg.AgentSourceID != next {
-			cfg.AgentSourceID = next
-			changed = true
-		}
-	}
-	if cfg.AgentForwarding && cfg.AgentForwardSourceID > 0 {
-		next := agentSourceIDMap[cfg.AgentForwardSourceID]
-		if cfg.AgentForwardSourceID != next {
-			cfg.AgentForwardSourceID = next
-			changed = true
-		}
-	}
-	if !changed {
-		return nil
-	}
-	return a.SetSSHConfig(cfg)
-}
-
-// prepareAssetSecretsAndCredsForImport remaps the asset's managed credential references and
-// strips or re-encrypts its secrets through the asset type's BackupCodec. Only values the
-// secret policy identifies as plaintext are transformed; source ciphertext carried verbatim
-// stays as is. Any encryption failure returns an error so plaintext is never written into
+// prepareAssetSecretsAndCredsForImport remaps the asset's managed credential and SSH agent
+// source references and strips or re-encrypts its secrets through the asset type's
+// BackupCodec. Only values the secret policy identifies as plaintext are transformed; source
+// ciphertext carried verbatim stays as is. Any encryption failure returns an error so plaintext is never written into
 // SQLite.
 //
 // Values in the backup are read against the backup's own custom types; the asset is stored
@@ -416,6 +387,7 @@ func prepareAssetSecretsAndCredsForImport(
 	secrets secretImportPolicy,
 	importInlineSecrets bool,
 	credIDMap map[int64]int64,
+	agentSourceIDMap map[int64]int64,
 	customTypesBySlug map[string]*custom_type_entity.CustomType,
 	localTypesBySlug map[string]*custom_type_entity.CustomType,
 	crypto CredentialCrypto,
@@ -445,16 +417,25 @@ func prepareAssetSecretsAndCredsForImport(
 	if err := reconcileAssetSchema(ctx, a, storeOpts); err != nil {
 		return fmt.Errorf("对齐资产 %s 的配置失败: %w", a.Name, err)
 	}
-	if err := visitAssetCredentialRefs(a, func(ref assettype.BackupCredentialRef) int64 {
-		if newID, ok := credIDMap[ref.ID]; ok {
-			return newID
-		}
-		if secrets.keepsCredentialRef(a.Type) {
+	// 资产引用要等全部资产建好才有新 ID，留给 remapAssetRefs 回填。
+	if err := visitAssetRefs(a, func(ref assettype.BackupRef) int64 {
+		switch ref.Kind {
+		case assettype.BackupRefCredential:
+			if newID, ok := credIDMap[ref.ID]; ok {
+				return newID
+			}
+			if secrets.keepsCredentialRef(a.Type) {
+				return ref.ID
+			}
+			return 0
+		case assettype.BackupRefAgentSource:
+			// precheckAgentSources 已保证引用的来源都在备份里。
+			return agentSourceIDMap[ref.ID]
+		default:
 			return ref.ID
 		}
-		return 0
 	}); err != nil {
-		return fmt.Errorf("重映射资产 %s 的凭据引用失败: %w", a.Name, err)
+		return fmt.Errorf("重映射资产 %s 的凭据与 SSH Agent 来源引用失败: %w", a.Name, err)
 	}
 	encrypt := func(_ assettype.BackupSecret, plain string) (string, error) {
 		if crypto == nil {
@@ -692,60 +673,9 @@ func (r policyGroupRefResolver) resolve(oldID int64) (int64, bool) {
 	return 0, false
 }
 
-// configSSHRefKeys 是资产 Config JSON 顶层存放单条 SSH 资产 ID 引用的键。
-var configSSHRefKeys = []string{
-	"jump_host_id",
-	"ssh_asset_id",
-	"file_ssh_asset_id",
-}
-
-// collectAssetSSHRefIDs 收集单个资产在 SSHTunnelID 列、Config 顶层单跳字段、
-// proxy_chain 与扩展宿主连接配置（__opskat_connection.proxyChain）中引用的全部 SSH 资产 ID。
-func collectAssetSSHRefIDs(a *asset_entity.Asset) []int64 {
-	var ids []int64
-	if a.SSHTunnelID > 0 {
-		ids = append(ids, a.SSHTunnelID)
-	}
-	if a.Config == "" {
-		return ids
-	}
-	var raw map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(a.Config), &raw); err != nil {
-		return ids
-	}
-	for _, key := range configSSHRefKeys {
-		if valRaw, ok := raw[key]; ok {
-			var refID int64
-			if err := json.Unmarshal(valRaw, &refID); err == nil && refID > 0 {
-				ids = append(ids, refID)
-			}
-		}
-	}
-	if chainRaw, ok := raw["proxy_chain"]; ok {
-		ids = append(ids, collectProxyChainSSHRefIDs(chainRaw)...)
-	}
-	if extRaw, ok := raw[extension.HostConnectionConfigKey]; ok {
-		var extConn map[string]json.RawMessage
-		if err := json.Unmarshal(extRaw, &extConn); err == nil {
-			if chainRaw, hasChain := extConn["proxyChain"]; hasChain {
-				ids = append(ids, collectProxyChainSSHRefIDs(chainRaw)...)
-			}
-		}
-	}
-	return ids
-}
-
-func collectProxyChainSSHRefIDs(chainRaw json.RawMessage) []int64 {
-	var chain asset_entity.ProxyChainConfig
-	if err := json.Unmarshal(chainRaw, &chain); err != nil {
-		return nil
-	}
-	return assettype.ProxyChainSSHAssetIDs(&chain)
-}
-
-// remapAssetSSHRefs 将资产的 SSHTunnelID 列及 Config 中的 SSH 资产引用重映射到新 ID；
-// 无法映射的引用显式清零，避免悬空或串号到目标库中的其它资产。
-func remapAssetSSHRefs(ctx context.Context, a *asset_entity.Asset, assetIDMap map[int64]int64) bool {
+// remapAssetRefs 将资产的 SSHTunnelID 列及配置中的资产引用重映射到新 ID；
+// 无法映射的引用显式清零（代理链的 SSH 层整层移除），避免悬空或串号到目标库中的其它资产。
+func remapAssetRefs(ctx context.Context, a *asset_entity.Asset, assetIDMap map[int64]int64) (bool, error) {
 	changed := false
 	if a.SSHTunnelID > 0 {
 		oldRefID := a.SSHTunnelID
@@ -760,152 +690,18 @@ func remapAssetSSHRefs(ctx context.Context, a *asset_entity.Asset, assetIDMap ma
 			changed = true
 		}
 	}
-	if a.Config != "" {
-		if newConfig, cfgChanged := remapConfigSSHRefs(ctx, a.Name, a.Config, assetIDMap); cfgChanged {
-			a.Config = newConfig
-			changed = true
-		}
-	}
-	return changed
-}
-
-func remapConfigSSHRefs(ctx context.Context, assetName, configJSON string, assetIDMap map[int64]int64) (string, bool) {
-	var raw map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(configJSON), &raw); err != nil {
-		return configJSON, false
-	}
-	changed := false
-	for _, key := range configSSHRefKeys {
-		valRaw, ok := raw[key]
+	err := visitAssetRefs(a, refsOfKind(assettype.BackupRefAsset, func(ref assettype.BackupRef) int64 {
+		newRefID, ok := assetIDMap[ref.ID]
 		if !ok {
-			continue
-		}
-		var oldRefID int64
-		if err := json.Unmarshal(valRaw, &oldRefID); err != nil || oldRefID <= 0 {
-			continue
-		}
-		if newRefID, mapped := assetIDMap[oldRefID]; mapped {
-			if newRefID != oldRefID {
-				if encoded, err := json.Marshal(newRefID); err == nil {
-					raw[key] = encoded
-					changed = true
-				}
-			}
-		} else {
 			logger.Ctx(ctx).Warn("unmapped ssh ref cleared on import",
-				zap.String("asset", assetName), zap.String("field", key), zap.Int64("oldRefID", oldRefID))
-			delete(raw, key)
+				zap.String("asset", a.Name), zap.String("field", ref.Field), zap.Int64("oldRefID", ref.ID))
+		}
+		if newRefID != ref.ID {
 			changed = true
 		}
-	}
-	if chainRaw, ok := raw["proxy_chain"]; ok {
-		if newChainRaw, chainChanged := remapProxyChainSSHRefs(ctx, assetName, chainRaw, assetIDMap); chainChanged {
-			if newChainRaw == nil {
-				delete(raw, "proxy_chain")
-			} else {
-				raw["proxy_chain"] = newChainRaw
-			}
-			changed = true
-		}
-	}
-	if extRaw, ok := raw[extension.HostConnectionConfigKey]; ok {
-		var extConn map[string]json.RawMessage
-		if err := json.Unmarshal(extRaw, &extConn); err == nil {
-			if chainRaw, hasChain := extConn["proxyChain"]; hasChain {
-				if newChainRaw, chainChanged := remapProxyChainSSHRefs(ctx, assetName, chainRaw, assetIDMap); chainChanged {
-					if newChainRaw == nil {
-						delete(extConn, "proxyChain")
-					} else {
-						extConn["proxyChain"] = newChainRaw
-					}
-					if len(extConn) == 0 {
-						delete(raw, extension.HostConnectionConfigKey)
-						changed = true
-					} else if newExtRaw, err := json.Marshal(extConn); err == nil {
-						raw[extension.HostConnectionConfigKey] = newExtRaw
-						changed = true
-					}
-				}
-			}
-		}
-	}
-	if !changed {
-		return configJSON, false
-	}
-	out, err := json.Marshal(raw)
-	if err != nil {
-		return configJSON, false
-	}
-	return string(out), true
-}
-
-func remapProxyChainSSHRefs(ctx context.Context, assetName string, chainRaw json.RawMessage, assetIDMap map[int64]int64) (json.RawMessage, bool) {
-	var chainObj map[string]json.RawMessage
-	if err := json.Unmarshal(chainRaw, &chainObj); err != nil {
-		return chainRaw, false
-	}
-	layersRaw, ok := chainObj["layers"]
-	if !ok {
-		return chainRaw, false
-	}
-	var layers []map[string]json.RawMessage
-	if err := json.Unmarshal(layersRaw, &layers); err != nil {
-		return chainRaw, false
-	}
-	changed := false
-	kept := make([]map[string]json.RawMessage, 0, len(layers))
-	for _, layer := range layers {
-		var layerType string
-		if typeRaw, ok := layer["type"]; !ok || json.Unmarshal(typeRaw, &layerType) != nil || layerType != asset_entity.ProxyChainLayerSSH {
-			kept = append(kept, layer)
-			continue
-		}
-		sshRaw, ok := layer["ssh_asset_id"]
-		if !ok {
-			kept = append(kept, layer)
-			continue
-		}
-		var oldRefID int64
-		if err := json.Unmarshal(sshRaw, &oldRefID); err != nil || oldRefID <= 0 {
-			kept = append(kept, layer)
-			continue
-		}
-		if newRefID, mapped := assetIDMap[oldRefID]; mapped {
-			if newRefID != oldRefID {
-				if encoded, err := json.Marshal(newRefID); err == nil {
-					layer["ssh_asset_id"] = encoded
-					changed = true
-				}
-				var layerID string
-				if idRaw, hasID := layer["id"]; hasID && json.Unmarshal(idRaw, &layerID) == nil && layerID == asset_entity.LegacySSHProxyLayerID(oldRefID) {
-					if encodedID, err := json.Marshal(asset_entity.LegacySSHProxyLayerID(newRefID)); err == nil {
-						layer["id"] = encodedID
-					}
-				}
-			}
-			kept = append(kept, layer)
-		} else {
-			logger.Ctx(ctx).Warn("unmapped proxy_chain ssh layer removed on import",
-				zap.String("asset", assetName), zap.Int64("oldRefID", oldRefID))
-			changed = true
-		}
-	}
-	if !changed {
-		return chainRaw, false
-	}
-	if len(kept) == 0 {
-		return nil, true
-	}
-	newLayersRaw, err := json.Marshal(kept)
-	if err != nil {
-		return chainRaw, false
-	}
-	chainObj["layers"] = newLayersRaw
-	newChainRaw, err := json.Marshal(chainObj)
-	if err != nil {
-		return chainRaw, false
-	}
-	return newChainRaw, true
+		return newRefID
+	}))
+	return changed, err
 }
 
 // remapExtPolicyGroupRefs 重映射扩展策略面 map（{<policyType>: ExtensionPolicy}）中的策略组 ID。
