@@ -12,12 +12,14 @@ import (
 	"github.com/opskat/opskat/internal/model/entity/asset_entity"
 )
 
-// Excel 安全解析上限（防 zip-bomb 与超大表 OOM）
+// Excel 安全解析上限（防 zip-bomb 与超大表 OOM）。
+// 行号本身由 excelize 限制在 TotalRows（1048576）以内，空行间隙不解析 XML；
+// 实测在解压上限内塞满百万物理空行也只需秒级，因此不再按行号计扫描行数（会把格式行之前的间隙误算进去），
+// 只限制非空数据行。
 const (
 	MaxExcelUnzipSize    = 50 << 20 // 50 MiB 最大解压后总大小
 	MaxExcelUnzipXMLSize = 16 << 20 // 16 MiB 单 XML 内存解压上限
 	MaxExcelRows         = 5000     // 有效数据行上限
-	MaxExcelScannedRows  = 50000    // 扫描物理行上限（防百万空行拖死）
 
 	rdpExcelTemplateFilename = "rdp-import-template.xlsx"
 )
@@ -238,12 +240,9 @@ func parseRDPExcelWithMaxRows(data []byte, maxRows int) ([]rdpExcelRow, error) {
 	}
 
 	var parsed []rdpExcelRow
-	scanned := 0
+	hasRowAfterHeader := false
 	for rowsIter.Next() {
-		scanned++
-		if scanned > MaxExcelScannedRows {
-			return nil, fmt.Errorf("导入的 Excel 扫描行数超过上限（%d 行）", MaxExcelScannedRows)
-		}
+		hasRowAfterHeader = true
 		row, err := rowsIter.Columns()
 		if err != nil {
 			return nil, fmt.Errorf("读取工作表数据行失败: %w", err)
@@ -275,7 +274,7 @@ func parseRDPExcelWithMaxRows(data []byte, maxRows int) ([]rdpExcelRow, error) {
 	if err := rowsIter.Error(); err != nil {
 		return nil, fmt.Errorf("读取工作表失败: %w", err)
 	}
-	if scanned == 0 {
+	if !hasRowAfterHeader {
 		return nil, fmt.Errorf("没有数据行：首行应为表头（名称/分组/地址/端口/用户名/密码/域/宽度/高度/剪贴板），从第二行开始填写连接")
 	}
 	if len(parsed) == 0 {

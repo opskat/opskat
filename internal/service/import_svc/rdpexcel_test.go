@@ -479,3 +479,22 @@ func TestImportRDPExcelSelected(t *testing.T) {
 		})
 	})
 }
+
+func TestParseRDPExcelSparseTrailingRow(t *testing.T) {
+	Convey("数据行之后远处只有格式/行高的空行不影响导入", t, func() {
+		setupMemoryRepos(t)
+		f := excelize.NewFile()
+		defer func() { _ = f.Close() }()
+		const sheet = "Sheet1"
+		So(f.SetSheetRow(sheet, "A1", &[]interface{}{"名称", "地址", "用户名"}), ShouldBeNil)
+		So(f.SetSheetRow(sheet, "A2", &[]interface{}{"srv", "10.0.0.1", "ops"}), ShouldBeNil)
+		So(f.SetRowHeight(sheet, 60000, 30), ShouldBeNil)
+		buf, err := f.WriteToBuffer()
+		So(err, ShouldBeNil)
+
+		preview, err := runPreview(context.Background(), SourceIDRDPExcel, []SourceFile{{Name: "rdp.xlsx", Content: buf.Bytes()}})
+		So(err, ShouldBeNil)
+		So(preview.Items, ShouldHaveLength, 1)
+		So(preview.Items[0].Host, ShouldEqual, "10.0.0.1")
+	})
+}
