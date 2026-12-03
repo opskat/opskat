@@ -474,14 +474,14 @@ func (h *databaseHandler) VisitBackupCredentialRefs(a *asset_entity.Asset, fn Ba
 		return nil //nolint:nilerr // malformed config preserves lenient backup traversal
 	}
 	changed := false
-	visitCredentialRef(&cfg.CredentialID, fn, &changed)
+	visitCredentialRef(&cfg.CredentialID, false, fn, &changed)
 	if !changed {
 		return nil
 	}
 	return a.SetDatabaseConfig(cfg)
 }
 
-func (h *databaseHandler) VisitBackupSecrets(_ context.Context, a *asset_entity.Asset, opts BackupCodecOptions, fn BackupSecretVisitor) error {
+func (h *databaseHandler) VisitBackupSecrets(_ context.Context, a *asset_entity.Asset, _ BackupCodecOptions, fn BackupSecretVisitor) error {
 	if a == nil || a.Config == "" {
 		return nil
 	}
@@ -490,53 +490,19 @@ func (h *databaseHandler) VisitBackupSecrets(_ context.Context, a *asset_entity.
 		return nil //nolint:nilerr // malformed config preserves lenient backup traversal
 	}
 	changed := false
-	if err := visitSecretField("password", &cfg.Password, fn, &changed); err != nil {
+	if err := visitSecretField(BackupSecret{Field: "password", V1Plaintext: true}, &cfg.Password, fn, &changed); err != nil {
 		return err
 	}
-	if err := visitSecretField("tls_key_pem", &cfg.TLSKeyPEM, fn, &changed); err != nil {
+	if err := visitSecretField(BackupSecret{Field: "tls_key_pem"}, &cfg.TLSKeyPEM, fn, &changed); err != nil {
 		return err
 	}
-	if err := visitSecretField("krb_password", &cfg.KrbPassword, fn, &changed); err != nil {
+	if err := visitSecretField(BackupSecret{Field: "krb_password"}, &cfg.KrbPassword, fn, &changed); err != nil {
 		return err
 	}
-	if len(cfg.DriverOptions) > 0 {
-		drv, lookupErr := dbregistry.Lookup(cfg.Driver)
-		if lookupErr != nil {
-			if opts.Strip {
-				cfg.DriverOptions = nil
-				changed = true
-			} else {
-				return fmt.Errorf("database driver %q unavailable for driver_options secrets: %w", cfg.Driver, lookupErr)
-			}
-		} else {
-			for _, f := range drv.Descriptor().DriverFields {
-				if f.Type != dbdriver.FieldTypePassword {
-					continue
-				}
-				raw, ok := cfg.DriverOptions[f.Key]
-				if !ok {
-					continue
-				}
-				val, isStr := raw.(string)
-				if !isStr || val == "" {
-					continue
-				}
-				next, visitErr := fn("driver_options."+f.Key, val)
-				if visitErr != nil {
-					return fmt.Errorf("field driver_options.%s: %w", f.Key, visitErr)
-				}
-				if next != val {
-					if next == "" {
-						delete(cfg.DriverOptions, f.Key)
-					} else {
-						cfg.DriverOptions[f.Key] = next
-					}
-					changed = true
-				}
-			}
-		}
+	if err := visitDriverOptionSecrets(cfg, fn, &changed); err != nil {
+		return err
 	}
-	if err := visitProxySecrets(cfg.Proxy, fn, &changed); err != nil {
+	if err := visitProxySecrets(cfg.Proxy, false, fn, &changed); err != nil {
 		return err
 	}
 	if err := visitProxyChainSecrets(cfg.ProxyChain, fn, &changed); err != nil {
@@ -546,4 +512,42 @@ func (h *databaseHandler) VisitBackupSecrets(_ context.Context, a *asset_entity.
 		return nil
 	}
 	return a.SetDatabaseConfig(cfg)
+}
+
+// visitDriverOptionSecrets visits the password-typed driver_options the driver's descriptor
+// declares. When the driver is not registered (e.g. its extension is disabled or not yet
+// installed) the secret keys are unknown, so every string option is visited as Unclassified:
+// backup_svc carries such values verbatim instead of failing the backup or dropping the
+// non-secret options.
+func visitDriverOptionSecrets(cfg *asset_entity.DatabaseConfig, fn BackupSecretVisitor, changed *bool) error {
+	if len(cfg.DriverOptions) == 0 {
+		return nil
+	}
+	drv, err := dbregistry.Lookup(cfg.Driver)
+	if err != nil {
+		keys := make([]string, 0, len(cfg.DriverOptions))
+		for key := range cfg.DriverOptions {
+			keys = append(keys, key)
+		}
+		slices.Sort(keys)
+		for _, key := range keys {
+			keyChanged, visitErr := visitConfigMapString(cfg.DriverOptions, key, BackupSecret{Field: "driver_options." + key, Unclassified: true}, fn)
+			if visitErr != nil {
+				return visitErr
+			}
+			*changed = *changed || keyChanged
+		}
+		return nil
+	}
+	for _, f := range drv.Descriptor().DriverFields {
+		if f.Type != dbdriver.FieldTypePassword {
+			continue
+		}
+		keyChanged, visitErr := visitConfigMapString(cfg.DriverOptions, f.Key, BackupSecret{Field: "driver_options." + f.Key}, fn)
+		if visitErr != nil {
+			return visitErr
+		}
+		*changed = *changed || keyChanged
+	}
+	return nil
 }

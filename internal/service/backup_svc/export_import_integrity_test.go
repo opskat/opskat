@@ -253,9 +253,9 @@ func TestExportImport_AllAssetTypesSecretsAndCredentials(t *testing.T) {
 			require.True(t, ok)
 			codec, ok := assettype.BackupCodecOf(h)
 			require.True(t, ok)
-			require.NoError(t, codec.VisitBackupCredentialRefs(a, func(id int64) int64 {
-				t.Errorf("asset %s still has non-zero CredentialID %d after strip", a.Name, id)
-				return id
+			require.NoError(t, codec.VisitBackupCredentialRefs(a, func(ref assettype.BackupCredentialRef) int64 {
+				t.Errorf("asset %s still has non-zero CredentialID %d after strip", a.Name, ref.ID)
+				return ref.ID
 			}))
 		}
 	})
@@ -351,6 +351,7 @@ func TestImport_EncryptFailureRollsBackNoPlaintext(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := setupFullBackupTest(t)
 			data := &BackupData{
+				Version:             BackupFormatVersion,
 				IncludesCredentials: true,
 				Assets:              []*asset_entity.Asset{tc.asset},
 			}
@@ -387,6 +388,7 @@ func TestImport_RespectsImportCredentialsFalseAndZeroesUnmappedIDs(t *testing.T)
 	}
 
 	data := &BackupData{
+		Version:             BackupFormatVersion,
 		IncludesCredentials: true,
 		Groups:              []*group_entity.Group{orphanGroup},
 		Assets:              []*asset_entity.Asset{sshA},
@@ -477,7 +479,7 @@ func TestImport_ReplaceModeClearsSelectedEmptyModulesAndClosesAssetConnsAndDoesN
 
 	// Subtest 1: Replace with empty Forwards / Credentials / PolicyGroups / soft-deleted custom type protection.
 	t.Run("clears selected modules even when backup slice is empty and ignores soft-deleted assets in custom_types protection", func(t *testing.T) {
-		_, err := Import(ctx, &BackupData{}, &ImportOptions{
+		_, err := Import(ctx, &BackupData{Version: BackupFormatVersion}, &ImportOptions{
 			ImportAssets:       true,
 			ImportCredentials:  true,
 			ImportPolicyGroups: true,
@@ -514,6 +516,7 @@ func TestImport_ReplaceModeClearsSelectedEmptyModulesAndClosesAssetConnsAndDoesN
 		t.Cleanup(func() { assetconn.UnregisterForTest(hookName) })
 
 		input := &BackupData{
+			Version:      BackupFormatVersion,
 			Groups:       []*group_entity.Group{{ID: 77, Name: "g-new"}},
 			PolicyGroups: []*policy_group_entity.PolicyGroup{{ID: 88, Name: "pg-new", PolicyType: policy_group_entity.PolicyTypeCommand, Policy: `{}`}},
 			Assets: []*asset_entity.Asset{{

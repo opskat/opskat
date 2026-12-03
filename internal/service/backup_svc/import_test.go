@@ -15,7 +15,7 @@ import (
 // 备份恢复是从设置页发起的，拒绝无效自定义类型的报错会直接展示给用户，要跟随界面语言。
 func TestImport_InvalidCustomTypeErrorFollowsUILanguage(t *testing.T) {
 	broken := func() *BackupData {
-		return &BackupData{CustomTypes: []*custom_type_entity.CustomType{{
+		return &BackupData{Version: BackupFormatVersion, CustomTypes: []*custom_type_entity.CustomType{{
 			Slug: "broken", Name: "Broken", ExecMode: custom_type_entity.ExecModeCommand,
 			Fields: []custom_type_entity.Field{{Name: "note"}},
 		}}}
@@ -45,6 +45,6 @@ func TestImport_ReplaceCredentialsSurfacesInvalidationQueryFailure(t *testing.T)
 	ctx := setupFullBackupTest(t)
 	require.NoError(t, db.Ctx(ctx).Migrator().DropTable(&asset_entity.Asset{}))
 
-	_, err := Import(ctx, &BackupData{}, &ImportOptions{ImportCredentials: true, Mode: "replace"}, taggedCredentialCrypto{tag: "dst:"})
+	_, err := Import(ctx, &BackupData{Version: BackupFormatVersion}, &ImportOptions{ImportCredentials: true, Mode: "replace"}, taggedCredentialCrypto{tag: "dst:"})
 	require.Error(t, err)
 }

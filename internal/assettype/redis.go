@@ -261,7 +261,7 @@ func (h *redisHandler) VisitBackupCredentialRefs(a *asset_entity.Asset, fn Backu
 		return nil //nolint:nilerr // malformed config preserves lenient backup traversal
 	}
 	changed := false
-	visitCredentialRef(&cfg.CredentialID, fn, &changed)
+	visitCredentialRef(&cfg.CredentialID, false, fn, &changed)
 	if !changed {
 		return nil
 	}
@@ -277,16 +277,16 @@ func (h *redisHandler) VisitBackupSecrets(_ context.Context, a *asset_entity.Ass
 		return nil //nolint:nilerr // malformed config preserves lenient backup traversal
 	}
 	changed := false
-	if err := visitSecretField("password", &cfg.Password, fn, &changed); err != nil {
+	if err := visitSecretField(BackupSecret{Field: "password", V1Plaintext: true}, &cfg.Password, fn, &changed); err != nil {
 		return err
 	}
-	if err := visitSecretField("sentinel_password", &cfg.SentinelPassword, fn, &changed); err != nil {
+	if err := visitSecretField(BackupSecret{Field: "sentinel_password", V1Plaintext: true}, &cfg.SentinelPassword, fn, &changed); err != nil {
 		return err
 	}
-	if err := visitSecretField("tls_key_pem", &cfg.TLSKeyPEM, fn, &changed); err != nil {
+	if err := visitSecretField(BackupSecret{Field: "tls_key_pem"}, &cfg.TLSKeyPEM, fn, &changed); err != nil {
 		return err
 	}
-	if err := visitProxySecrets(cfg.Proxy, fn, &changed); err != nil {
+	if err := visitProxySecrets(cfg.Proxy, false, fn, &changed); err != nil {
 		return err
 	}
 	if err := visitProxyChainSecrets(cfg.ProxyChain, fn, &changed); err != nil {

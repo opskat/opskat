@@ -404,26 +404,11 @@ func (h *extensionHandler) VisitBackupSecrets(_ context.Context, a *asset_entity
 	changed := false
 	secretFields := sortedUnique(h.spec.SecretFields)
 	for _, field := range secretFields {
-		raw, ok := cfg[field]
-		if !ok {
-			continue
-		}
-		val, isStr := raw.(string)
-		if !isStr || val == "" {
-			continue
-		}
-		next, err := fn(field, val)
+		fieldChanged, err := visitConfigMapString(cfg, field, BackupSecret{Field: field}, fn)
 		if err != nil {
-			return fmt.Errorf("field %s: %w", field, err)
+			return err
 		}
-		if next != val {
-			if next == "" {
-				delete(cfg, field)
-			} else {
-				cfg[field] = next
-			}
-			changed = true
-		}
+		changed = changed || fieldChanged
 	}
 	connKey := h.spec.Connection.ConfigKey
 	if connKey == "" {

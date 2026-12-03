@@ -129,7 +129,7 @@ func (h *mongodbHandler) VisitBackupCredentialRefs(a *asset_entity.Asset, fn Bac
 		return nil //nolint:nilerr // malformed config preserves lenient backup traversal
 	}
 	changed := false
-	visitCredentialRef(&cfg.CredentialID, fn, &changed)
+	visitCredentialRef(&cfg.CredentialID, false, fn, &changed)
 	if !changed {
 		return nil
 	}
@@ -145,10 +145,10 @@ func (h *mongodbHandler) VisitBackupSecrets(_ context.Context, a *asset_entity.A
 		return nil //nolint:nilerr // malformed config preserves lenient backup traversal
 	}
 	changed := false
-	if err := visitSecretField("password", &cfg.Password, fn, &changed); err != nil {
+	if err := visitSecretField(BackupSecret{Field: "password"}, &cfg.Password, fn, &changed); err != nil {
 		return err
 	}
-	if err := visitProxySecrets(cfg.Proxy, fn, &changed); err != nil {
+	if err := visitProxySecrets(cfg.Proxy, false, fn, &changed); err != nil {
 		return err
 	}
 	if err := visitProxyChainSecrets(cfg.ProxyChain, fn, &changed); err != nil {

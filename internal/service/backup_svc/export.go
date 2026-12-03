@@ -91,7 +91,7 @@ func Export(ctx context.Context, opts *ExportOptions, crypto CredentialCrypto) (
 	}
 
 	data := &BackupData{
-		Version:    "1.0",
+		Version:    BackupFormatVersion,
 		ExportedAt: time.Now().Format(time.RFC3339),
 		Assets:     selectedAssets,
 		Groups:     selectedGroups,
@@ -126,13 +126,17 @@ func Export(ctx context.Context, opts *ExportOptions, crypto CredentialCrypto) (
 			return nil, fmt.Errorf("导出凭据失败: %w", err)
 		}
 		data.Credentials = creds
-		if err := decryptAssetSecrets(ctx, data.Assets, crypto); err != nil {
+		layouts, err := decryptAssetSecrets(ctx, data.Assets, crypto)
+		if err != nil {
 			return nil, fmt.Errorf("解密资产密码失败: %w", err)
 		}
+		data.SecretLayouts = layouts
 	} else {
-		if err := stripAssetSecrets(ctx, data.Assets); err != nil {
+		layouts, err := stripAssetSecrets(ctx, data.Assets)
+		if err != nil {
 			return nil, fmt.Errorf("清除资产密钥字段失败: %w", err)
 		}
+		data.SecretLayouts = layouts
 	}
 
 	// 端口转发
@@ -320,8 +324,9 @@ func visitAssetCredentialRefs(a *asset_entity.Asset, fn assettype.BackupCredenti
 	return codec.VisitBackupCredentialRefs(a, fn)
 }
 
-// visitAssetSecrets delegates secret traversal to the registered BackupCodec, falling back
-// to host-owned extension connection secrets when an extension asset's type is not loaded.
+// visitAssetSecrets delegates secret traversal to the registered BackupCodec. An asset whose
+// type is not registered belongs to an extension that is not loaded: its host-owned connection
+// secrets keep their schema and every other value is visited as Unclassified.
 func visitAssetSecrets(ctx context.Context, a *asset_entity.Asset, opts assettype.BackupCodecOptions, fn assettype.BackupSecretVisitor) error {
 	if a == nil || a.Config == "" {
 		return nil
@@ -331,7 +336,21 @@ func visitAssetSecrets(ctx context.Context, a *asset_entity.Asset, opts assettyp
 			return codec.VisitBackupSecrets(ctx, a, opts, fn)
 		}
 	}
-	return assettype.VisitExtensionConnectionSecrets(a, extension.HostConnectionConfigKey, fn)
+	return assettype.VisitUnregisteredExtensionSecrets(a, extension.HostConnectionConfigKey, fn)
+}
+
+// reconcileAssetSchema lets codecs whose schema is resolved at runtime (generic assets bound
+// to a custom type) drop values the schema the asset will be stored under no longer accepts.
+func reconcileAssetSchema(ctx context.Context, a *asset_entity.Asset, opts assettype.BackupCodecOptions) error {
+	h, ok := assettype.Get(a.Type)
+	if !ok {
+		return nil
+	}
+	r, ok := h.(assettype.BackupImportReconciler)
+	if !ok {
+		return nil
+	}
+	return r.ReconcileBackupImport(ctx, a, opts)
 }
 
 // exportCredentials 导出凭据（解密为明文，按 ID 升序稳定排序）。
@@ -348,11 +367,9 @@ func exportCredentials(ctx context.Context, assets []*asset_entity.Asset, partia
 	} else {
 		credIDs := make(map[int64]bool)
 		for _, a := range assets {
-			if err := visitAssetCredentialRefs(a, func(id int64) int64 {
-				if id > 0 {
-					credIDs[id] = true
-				}
-				return id
+			if err := visitAssetCredentialRefs(a, func(ref assettype.BackupCredentialRef) int64 {
+				credIDs[ref.ID] = true
+				return ref.ID
 			}); err != nil {
 				return nil, fmt.Errorf("收集资产 %s 凭据引用失败: %w", a.Name, err)
 			}
@@ -414,23 +431,34 @@ func exportCredentials(ctx context.Context, assets []*asset_entity.Asset, partia
 	return result, nil
 }
 
-// decryptAssetSecrets 通过 BackupCodec 解密全部资产 Config 中的内联密文为明文。
-func decryptAssetSecrets(ctx context.Context, assets []*asset_entity.Asset, crypto CredentialCrypto) error {
+// decryptAssetSecrets 通过 BackupCodec 解密全部资产 Config 中的内联密文为明文，返回逐资产的
+// 密钥形态记录：无法识别的值（驱动 / 扩展资产类型未加载）原样携带并记为 Opaque。
+func decryptAssetSecrets(ctx context.Context, assets []*asset_entity.Asset, crypto CredentialCrypto) (map[int64]*BackupSecretLayout, error) {
 	types := make(map[string]*custom_type_entity.CustomType)
 	opts := assettype.BackupCodecOptions{
 		CustomType: func(slug string) (*custom_type_entity.CustomType, error) {
 			return lookupCustomType(ctx, types, slug)
 		},
 	}
+	rec := layoutRecorder{}
 	for _, a := range assets {
-		err := visitAssetSecrets(ctx, a, opts, func(_ string, cipherText string) (string, error) {
-			return crypto.Decrypt(cipherText)
+		err := visitAssetSecrets(ctx, a, opts, func(s assettype.BackupSecret, cipherText string) (string, error) {
+			if s.Unclassified {
+				rec.layout(a.ID).Opaque = append(rec.layout(a.ID).Opaque, s.Field)
+				return cipherText, nil
+			}
+			plain, err := crypto.Decrypt(cipherText)
+			if err != nil {
+				return "", err
+			}
+			rec.layout(a.ID).Plaintext = append(rec.layout(a.ID).Plaintext, s.Field)
+			return plain, nil
 		})
 		if err != nil {
-			return fmt.Errorf("解密资产 %s 密文失败: %w", a.Name, err)
+			return nil, fmt.Errorf("解密资产 %s 密文失败: %w", a.Name, err)
 		}
 	}
-	return nil
+	return rec.layouts(), nil
 }
 
 // lookupCustomType 按标识查找自定义类型，在一次导出内缓存结果（同类型的多个资产
@@ -456,7 +484,9 @@ func lookupCustomType(ctx context.Context, cache map[string]*custom_type_entity.
 }
 
 // stripAssetSecrets 通过 BackupCodec 彻底清除全部资产配置中的密文字段和托管凭据引用。
-func stripAssetSecrets(ctx context.Context, assets []*asset_entity.Asset) error {
+// 无法识别的值（驱动 / 扩展资产类型未加载）分不清是否是密钥，原样保留并记为 Opaque，
+// 不为此丢掉同一区域里的非密钥配置。
+func stripAssetSecrets(ctx context.Context, assets []*asset_entity.Asset) (map[int64]*BackupSecretLayout, error) {
 	types := make(map[string]*custom_type_entity.CustomType)
 	opts := assettype.BackupCodecOptions{
 		Strip: true,
@@ -464,17 +494,22 @@ func stripAssetSecrets(ctx context.Context, assets []*asset_entity.Asset) error 
 			return lookupCustomType(ctx, types, slug)
 		},
 	}
+	rec := layoutRecorder{}
 	for _, a := range assets {
-		if err := visitAssetSecrets(ctx, a, opts, func(string, string) (string, error) {
+		if err := visitAssetSecrets(ctx, a, opts, func(s assettype.BackupSecret, value string) (string, error) {
+			if s.Unclassified {
+				rec.layout(a.ID).Opaque = append(rec.layout(a.ID).Opaque, s.Field)
+				return value, nil
+			}
 			return "", nil
 		}); err != nil {
-			return fmt.Errorf("清除资产 %s 密文失败: %w", a.Name, err)
+			return nil, fmt.Errorf("清除资产 %s 密文失败: %w", a.Name, err)
 		}
-		if err := visitAssetCredentialRefs(a, func(int64) int64 { return 0 }); err != nil {
-			return fmt.Errorf("清除资产 %s 凭据引用失败: %w", a.Name, err)
+		if err := visitAssetCredentialRefs(a, func(assettype.BackupCredentialRef) int64 { return 0 }); err != nil {
+			return nil, fmt.Errorf("清除资产 %s 凭据引用失败: %w", a.Name, err)
 		}
 	}
-	return nil
+	return rec.layouts(), nil
 }
 
 // exportCustomTypes 导出通用资产引用的自定义类型定义。

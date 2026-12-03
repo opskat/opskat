@@ -32,6 +32,28 @@ type BackupForward struct {
 	Rules []*forward_entity.ForwardRule `json:"rules"`
 }
 
+// 备份数据格式版本（BackupData.Version）。
+const (
+	// backupFormatV1 是 BackupCodec 重构之前写出的格式：含凭据时只解密了 SSH 密码与代理密码、
+	// 数据库密码、Redis 密码与哨兵密码、通用资产密钥字段，其余密钥字段原样带着导出机器的本地
+	// 密文；不含凭据时只清空了上述字段。各字段属于哪一类由 assettype.BackupSecret.V1Plaintext
+	// 声明。
+	backupFormatV1 = "1.0"
+	// BackupFormatVersion 是 Export 写出的格式：能识别的密钥字段全部解密（不含凭据时全部清空），
+	// 无法识别的（驱动 / 扩展资产类型未加载）原样携带，并在 SecretLayouts 里逐字段记录。
+	BackupFormatVersion = "2.0"
+)
+
+// BackupSecretLayout 记录单个资产配置中密钥字段在备份里的形态（格式 2.0 起）。字段名即
+// assettype.BackupSecret.Field。
+type BackupSecretLayout struct {
+	// Plaintext 是导出时解密为明文的密钥字段。导入端无法识别该字段所在区域时（驱动 / 扩展
+	// 资产类型未加载），靠它判断哪些值必须加密后才能落库。
+	Plaintext []string `json:"plaintext,omitempty"`
+	// Opaque 是导出端无法识别、原样携带（可能是导出机器本地密文）的值；导入端不得对其再加密。
+	Opaque []string `json:"opaque,omitempty"`
+}
+
 // BackupData 备份数据结构
 type BackupData struct {
 	Version             string                `json:"version"`
@@ -51,6 +73,8 @@ type BackupData struct {
 	// 「导入、导出与备份」）。以标识（slug）而非自增 ID 跨库引用，见
 	// asset_entity.GenericConfig.CustomType；导入时不需要像其他实体那样重映射 ID。
 	CustomTypes []*custom_type_entity.CustomType `json:"custom_types,omitempty"`
+	// SecretLayouts 按备份中的资产 ID 记录密钥字段形态（格式 2.0 起），见 BackupSecretLayout。
+	SecretLayouts map[int64]*BackupSecretLayout `json:"secret_layouts,omitempty"`
 }
 
 // BackupSummary 备份概览信息（用于导入前预览）

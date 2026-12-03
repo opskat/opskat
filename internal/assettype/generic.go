@@ -351,7 +351,7 @@ func (h *genericHandler) VisitBackupCredentialRefs(a *asset_entity.Asset, fn Bac
 		if v.CredentialID <= 0 {
 			continue
 		}
-		next := fn(v.CredentialID)
+		next := fn(BackupCredentialRef{ID: v.CredentialID, V1Exported: true})
 		if next != v.CredentialID {
 			v.CredentialID = next
 			cfg.Values[name] = v
@@ -373,26 +373,15 @@ func (h *genericHandler) VisitBackupSecrets(ctx context.Context, a *asset_entity
 		return nil //nolint:nilerr // malformed config preserves lenient backup traversal
 	}
 	changed := false
-	if err := visitSecretField("tls_key_pem", &cfg.TLSKeyPEM, fn, &changed); err != nil {
+	if err := visitSecretField(BackupSecret{Field: "tls_key_pem"}, &cfg.TLSKeyPEM, fn, &changed); err != nil {
 		return err
 	}
 	if err := visitProxyChainSecrets(cfg.ProxyChain, fn, &changed); err != nil {
 		return err
 	}
-	var ct *custom_type_entity.CustomType
-	if opts.CustomType != nil {
-		ct, err = opts.CustomType(cfg.CustomType)
-		if err != nil {
-			return err
-		}
-	} else if cfg.CustomType != "" {
-		ct, err = custom_type_svc.CustomType().GetBySlug(ctx, cfg.CustomType)
-		if custom_type_svc.IsNotFound(err) {
-			ct, err = nil, nil
-		}
-		if err != nil {
-			return err
-		}
+	ct, err := backupCustomType(ctx, cfg.CustomType, opts)
+	if err != nil {
+		return err
 	}
 	if ct != nil && len(cfg.Values) > 0 {
 		for _, f := range ct.Fields {
@@ -403,9 +392,9 @@ func (h *genericHandler) VisitBackupSecrets(ctx context.Context, a *asset_entity
 			if !ok || v.CredentialID > 0 || v.Value == "" {
 				continue
 			}
-			next, visitErr := fn(f.Name, v.Value)
+			next, visitErr := fn(BackupSecret{Field: "values." + f.Name, V1Plaintext: true}, v.Value)
 			if visitErr != nil {
-				return fmt.Errorf("field %s: %w", f.Name, visitErr)
+				return fmt.Errorf("field values.%s: %w", f.Name, visitErr)
 			}
 			if next != v.Value {
 				v.Value = next
@@ -418,4 +407,50 @@ func (h *genericHandler) VisitBackupSecrets(ctx context.Context, a *asset_entity
 		return nil
 	}
 	return a.SetGenericConfig(cfg)
+}
+
+// ReconcileBackupImport drops values the custom type the asset is stored under no longer
+// accepts: fields it does not define, and managed credential references on fields it defines
+// as plain (a plain field only ever holds a plaintext value).
+func (h *genericHandler) ReconcileBackupImport(ctx context.Context, a *asset_entity.Asset, opts BackupCodecOptions) error {
+	if a.Config == "" {
+		return nil
+	}
+	cfg, err := a.GetGenericConfig()
+	if err != nil {
+		return nil //nolint:nilerr // malformed config preserves lenient backup traversal
+	}
+	ct, err := backupCustomType(ctx, cfg.CustomType, opts)
+	if err != nil || ct == nil {
+		return err
+	}
+	changed := false
+	for name, v := range cfg.Values {
+		f, ok := ct.FieldByName(name)
+		if !ok || (v.CredentialID > 0 && !f.Secret) {
+			delete(cfg.Values, name)
+			changed = true
+		}
+	}
+	if !changed {
+		return nil
+	}
+	return a.SetGenericConfig(cfg)
+}
+
+// backupCustomType resolves the custom type a generic asset's values are read against:
+// opts.CustomType when the caller supplies one, otherwise the stored definition. A missing
+// type yields nil (the values cannot be classified).
+func backupCustomType(ctx context.Context, slug string, opts BackupCodecOptions) (*custom_type_entity.CustomType, error) {
+	if opts.CustomType != nil {
+		return opts.CustomType(slug)
+	}
+	if slug == "" {
+		return nil, nil
+	}
+	ct, err := custom_type_svc.CustomType().GetBySlug(ctx, slug)
+	if custom_type_svc.IsNotFound(err) {
+		return nil, nil
+	}
+	return ct, err
 }

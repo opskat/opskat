@@ -143,7 +143,7 @@ func TestImport_CustomTypes_Replace(t *testing.T) {
 
 	backupType := grafanaCustomType("type-a")
 	backupType.Name = "Grafana From Backup"
-	data := &BackupData{CustomTypes: []*custom_type_entity.CustomType{backupType}}
+	data := &BackupData{Version: BackupFormatVersion, CustomTypes: []*custom_type_entity.CustomType{backupType}}
 
 	result, err := Import(ctx, data, &ImportOptions{ImportAssets: true, Mode: "replace"}, nil)
 	require.NoError(t, err)
@@ -171,7 +171,7 @@ func TestImport_CustomTypes_ReplaceKeepsTypesStillUsedBySurvivingAssets(t *testi
 
 	backupInUse := grafanaCustomType("in-use")
 	backupInUse.Name = "Grafana From Backup"
-	data := &BackupData{CustomTypes: []*custom_type_entity.CustomType{backupInUse, grafanaCustomType("from-backup")}}
+	data := &BackupData{Version: BackupFormatVersion, CustomTypes: []*custom_type_entity.CustomType{backupInUse, grafanaCustomType("from-backup")}}
 
 	_, err := Import(ctx, data, &ImportOptions{ImportAssets: true, Mode: "replace"}, nil)
 	require.NoError(t, err)
@@ -201,6 +201,7 @@ func TestImport_CustomTypes_Merge_KeepsLocalOnSlugConflict(t *testing.T) {
 	newType := grafanaCustomType("newtype")
 	asset := createGenericAsset(t, "g1", "grafana", map[string]asset_entity.GenericValue{"host": {Value: "h1"}})
 	data := &BackupData{
+		Version:     BackupFormatVersion,
 		CustomTypes: []*custom_type_entity.CustomType{backupType, newType},
 		Assets:      []*asset_entity.Asset{asset},
 	}
@@ -259,6 +260,7 @@ func TestImport_CustomTypes_Merge_ValuesStoredPerLocalVersion(t *testing.T) {
 		"legacy": {Value: "old"},
 	})
 	data := &BackupData{
+		Version:             BackupFormatVersion,
 		IncludesCredentials: true,
 		CustomTypes:         []*custom_type_entity.CustomType{backupType},
 		Assets:              []*asset_entity.Asset{asset},
@@ -287,7 +289,7 @@ func TestImport_CustomTypes_RejectsInvalidTypeDefinition(t *testing.T) {
 		Slug: "broken", Name: "Broken", ExecMode: custom_type_entity.ExecModeCommand,
 		Fields: []custom_type_entity.Field{{Name: "note"}},
 	}
-	data := &BackupData{CustomTypes: []*custom_type_entity.CustomType{broken}}
+	data := &BackupData{Version: BackupFormatVersion, CustomTypes: []*custom_type_entity.CustomType{broken}}
 
 	_, err := Import(ctx, data, &ImportOptions{ImportAssets: true, Mode: "merge"}, nil)
 	require.Error(t, err)
@@ -308,7 +310,7 @@ func TestImport_CustomTypes_RejectsReservedSlug(t *testing.T) {
 	})
 	t.Cleanup(func() { custom_type_svc.CustomType().SetReservedNames(noReservedNames) })
 	require.NoError(t, custom_type_repo.CustomType().Create(ctx, grafanaCustomType("local-type")))
-	data := &BackupData{CustomTypes: []*custom_type_entity.CustomType{grafanaCustomType("elasticsearch")}}
+	data := &BackupData{Version: BackupFormatVersion, CustomTypes: []*custom_type_entity.CustomType{grafanaCustomType("elasticsearch")}}
 
 	_, err := Import(ctx, data, &ImportOptions{ImportAssets: true, Mode: "replace"}, nil)
 	require.Error(t, err)
@@ -330,6 +332,7 @@ func TestImport_CustomTypes_ReencryptFailureAbortsImport(t *testing.T) {
 		"token": {Value: "plaintext-from-backup"},
 	})
 	data := &BackupData{
+		Version:             BackupFormatVersion,
 		IncludesCredentials: true,
 		CustomTypes:         []*custom_type_entity.CustomType{grafanaCustomType("grafana")},
 		Assets:              []*asset_entity.Asset{asset},
@@ -358,6 +361,7 @@ func TestImport_CustomTypes_Merge_DropsCredentialRefOnLocalPlainField(t *testing
 		"token": {CredentialID: 7},
 	})
 	data := &BackupData{
+		Version:     BackupFormatVersion,
 		CustomTypes: []*custom_type_entity.CustomType{grafanaCustomType("grafana")},
 		Assets:      []*asset_entity.Asset{asset},
 	}
@@ -375,7 +379,7 @@ func TestImport_CustomTypes_Merge_DropsCredentialRefOnLocalPlainField(t *testing
 
 func TestImport_CustomTypes_NotImportedWhenImportAssetsFalse(t *testing.T) {
 	ctx := setupBackupTest(t)
-	data := &BackupData{CustomTypes: []*custom_type_entity.CustomType{grafanaCustomType("grafana")}}
+	data := &BackupData{Version: BackupFormatVersion, CustomTypes: []*custom_type_entity.CustomType{grafanaCustomType("grafana")}}
 
 	result, err := Import(ctx, data, &ImportOptions{ImportAssets: false, Mode: "merge"}, nil)
 	require.NoError(t, err)

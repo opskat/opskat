@@ -454,7 +454,7 @@ func TestImportClearsUnmappedTunnelRefs(t *testing.T) {
 		Createtime: 1,
 	}
 
-	_, err := Import(ctx, &BackupData{Assets: []*asset_entity.Asset{orphanSSH, orphanDB, orphanVNC}}, &ImportOptions{
+	_, err := Import(ctx, &BackupData{Version: BackupFormatVersion, Assets: []*asset_entity.Asset{orphanSSH, orphanDB, orphanVNC}}, &ImportOptions{
 		ImportAssets: true,
 		Mode:         "merge",
 	}, nil)

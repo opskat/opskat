@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 
 	"github.com/cago-frame/cago/database/db"
@@ -32,6 +33,10 @@ func Import(ctx context.Context, input *BackupData, opts *ImportOptions, crypto 
 		return nil, errors.New("备份数据为空")
 	}
 	data := cloneBackupData(input)
+	secrets, err := newSecretImportPolicy(data)
+	if err != nil {
+		return nil, err
+	}
 	result := &ImportResult{}
 	isReplace := opts.Mode != "merge"
 	importInlineSecrets := data.IncludesCredentials && opts.ImportCredentials
@@ -47,7 +52,7 @@ func Import(ctx context.Context, input *BackupData, opts *ImportOptions, crypto 
 	var replacedAssetIDs []int64
 	var invalidatedAssetIDs []int64
 
-	err := db.Ctx(ctx).Transaction(func(tx *gorm.DB) error {
+	err = db.Ctx(ctx).Transaction(func(tx *gorm.DB) error {
 		// 1. 策略组
 		pgIDMap := make(map[int64]int64)
 		if opts.ImportPolicyGroups {
@@ -260,7 +265,7 @@ func Import(ctx context.Context, input *BackupData, opts *ImportOptions, crypto 
 					return fmt.Errorf("重映射资产 %s 的 SSH Agent 来源失败: %w", a.Name, err)
 				}
 				if err := prepareAssetSecretsAndCredsForImport(
-					ctx, a, importInlineSecrets, opts.ImportCredentials,
+					ctx, a, oldID, secrets, importInlineSecrets,
 					credIDMap, customTypesBySlug, localTypesBySlug, crypto,
 				); err != nil {
 					return err
@@ -395,109 +400,73 @@ func remapSSHAgentSourceRefs(a *asset_entity.Asset, agentSourceIDMap map[int64]i
 	return a.SetSSHConfig(cfg)
 }
 
-// prepareAssetSecretsAndCredsForImport handles credential ID remapping/zeroing and secret
-// stripping or re-encryption via BackupCodec. Any encryption failure returns an error so
-// plaintext is never written into SQLite.
+// prepareAssetSecretsAndCredsForImport remaps the asset's managed credential references and
+// strips or re-encrypts its secrets through the asset type's BackupCodec. Only values the
+// secret policy identifies as plaintext are transformed; source ciphertext carried verbatim
+// stays as is. Any encryption failure returns an error so plaintext is never written into
+// SQLite.
+//
+// Values in the backup are read against the backup's own custom types; the asset is stored
+// against the type it ends up bound to (the surviving local version in merge mode, otherwise
+// the one imported from the backup).
 func prepareAssetSecretsAndCredsForImport(
 	ctx context.Context,
 	a *asset_entity.Asset,
+	oldID int64,
+	secrets secretImportPolicy,
 	importInlineSecrets bool,
-	importCredentials bool,
 	credIDMap map[int64]int64,
 	customTypesBySlug map[string]*custom_type_entity.CustomType,
 	localTypesBySlug map[string]*custom_type_entity.CustomType,
 	crypto CredentialCrypto,
 ) error {
-	if a == nil || a.Config == "" {
-		return nil
+	backupOpts := assettype.BackupCodecOptions{
+		CustomType: func(slug string) (*custom_type_entity.CustomType, error) {
+			return customTypesBySlug[slug], nil
+		},
+	}
+	storeOpts := assettype.BackupCodecOptions{
+		CustomType: func(slug string) (*custom_type_entity.CustomType, error) {
+			if local, ok := localTypesBySlug[slug]; ok {
+				return local, nil
+			}
+			return customTypesBySlug[slug], nil
+		},
 	}
 
-	lookupBackupCT := func(slug string) (*custom_type_entity.CustomType, error) {
-		return customTypesBySlug[slug], nil
+	if !importInlineSecrets {
+		stripOpts := backupOpts
+		stripOpts.Strip = true
+		strip := func(assettype.BackupSecret, string) (string, error) { return "", nil }
+		if err := visitAssetSecrets(ctx, a, stripOpts, secrets.visitor(oldID, strip)); err != nil {
+			return err
+		}
 	}
-	encryptFn := func(field, plain string) (string, error) {
+	if err := reconcileAssetSchema(ctx, a, storeOpts); err != nil {
+		return fmt.Errorf("对齐资产 %s 的配置失败: %w", a.Name, err)
+	}
+	if err := visitAssetCredentialRefs(a, func(ref assettype.BackupCredentialRef) int64 {
+		if newID, ok := credIDMap[ref.ID]; ok {
+			return newID
+		}
+		if secrets.keepsCredentialRef(ref) {
+			return ref.ID
+		}
+		return 0
+	}); err != nil {
+		return fmt.Errorf("重映射资产 %s 的凭据引用失败: %w", a.Name, err)
+	}
+	encrypt := func(s assettype.BackupSecret, plain string) (string, error) {
 		if crypto == nil {
-			return "", fmt.Errorf("重新加密资产 %s 的密钥字段 %s 失败: 缺少加密服务", a.Name, field)
+			return "", fmt.Errorf("重新加密资产 %s 的密钥字段 %s 失败: 缺少加密服务", a.Name, s.Field)
 		}
 		encrypted, err := crypto.Encrypt(plain)
 		if err != nil {
-			return "", fmt.Errorf("重新加密资产 %s 的密钥字段 %s 失败: %w", a.Name, field, err)
+			return "", fmt.Errorf("重新加密资产 %s 的密钥字段 %s 失败: %w", a.Name, s.Field, err)
 		}
 		return encrypted, nil
 	}
-	stripFn := func(string, string) (string, error) { return "", nil }
-	remapCredFn := func(oldID int64) int64 {
-		if !importCredentials || oldID <= 0 {
-			return 0
-		}
-		if newID, ok := credIDMap[oldID]; ok {
-			return newID
-		}
-		return 0
-	}
-
-	// Generic asset bound to a surviving local custom type whose field schema may differ
-	// from the backup's custom type definition.
-	if a.IsGeneric() {
-		if cfg, err := a.GetGenericConfig(); err == nil {
-			if localCT, hasLocal := localTypesBySlug[cfg.CustomType]; hasLocal {
-				if !importInlineSecrets {
-					if err := visitAssetSecrets(ctx, a, assettype.BackupCodecOptions{
-						Strip: true, CustomType: lookupBackupCT,
-					}, stripFn); err != nil {
-						return err
-					}
-				}
-				if err := reconcileGenericValuesToLocalType(a, localCT); err != nil {
-					return err
-				}
-				if err := visitAssetCredentialRefs(a, remapCredFn); err != nil {
-					return err
-				}
-				lookupLocalCT := func(slug string) (*custom_type_entity.CustomType, error) {
-					if slug == cfg.CustomType {
-						return localCT, nil
-					}
-					return nil, nil
-				}
-				return visitAssetSecrets(ctx, a, assettype.BackupCodecOptions{CustomType: lookupLocalCT}, encryptFn)
-			}
-		}
-	}
-
-	if err := visitAssetCredentialRefs(a, remapCredFn); err != nil {
-		return err
-	}
-	if importInlineSecrets {
-		return visitAssetSecrets(ctx, a, assettype.BackupCodecOptions{CustomType: lookupBackupCT}, encryptFn)
-	}
-	return visitAssetSecrets(ctx, a, assettype.BackupCodecOptions{Strip: true, CustomType: lookupBackupCT}, stripFn)
-}
-
-// reconcileGenericValuesToLocalType aligns a generic asset's values to the surviving
-// local custom type: drops removed fields and drops credential refs on non-secret fields.
-func reconcileGenericValuesToLocalType(a *asset_entity.Asset, localCT *custom_type_entity.CustomType) error {
-	cfg, err := a.GetGenericConfig()
-	if err != nil {
-		return nil //nolint:nilerr // malformed config preserves lenient import
-	}
-	changed := false
-	for name, v := range cfg.Values {
-		f, ok := localCT.FieldByName(name)
-		if !ok {
-			delete(cfg.Values, name)
-			changed = true
-			continue
-		}
-		if v.CredentialID > 0 && !f.Secret {
-			delete(cfg.Values, name)
-			changed = true
-		}
-	}
-	if !changed {
-		return nil
-	}
-	return a.SetGenericConfig(cfg)
+	return visitAssetSecrets(ctx, a, storeOpts, secrets.visitor(oldID, encrypt))
 }
 
 func cloneBackupData(src *BackupData) *BackupData {
@@ -575,6 +544,17 @@ func cloneBackupData(src *BackupData) *BackupData {
 					}
 				}
 				out.Forwards[i] = &cp
+			}
+		}
+	}
+	if src.SecretLayouts != nil {
+		out.SecretLayouts = make(map[int64]*BackupSecretLayout, len(src.SecretLayouts))
+		for id, l := range src.SecretLayouts {
+			if l != nil {
+				out.SecretLayouts[id] = &BackupSecretLayout{
+					Plaintext: slices.Clone(l.Plaintext),
+					Opaque:    slices.Clone(l.Opaque),
+				}
 			}
 		}
 	}
