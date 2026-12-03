@@ -286,7 +286,7 @@ export function ImportDialog({ open, onOpenChange, envelope, sourceDescriptor, t
       const sessionId = envelope?.sessionId;
       if (sessionId && !importResult && settledSessionRef.current !== sessionId) {
         settledSessionRef.current = sessionId;
-        CancelImportSession(sessionId).catch(() => {});
+        CancelImportSession(sessionId).catch((e) => toast.error(errorMessage(e)));
       }
       setImportResult(null);
     }
