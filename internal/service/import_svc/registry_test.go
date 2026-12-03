@@ -1,7 +1,6 @@
 package import_svc
 
 import (
-	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -15,12 +14,18 @@ type stubCustomImporter struct {
 }
 
 func (s stubCustomImporter) Descriptor() ImporterDescriptor { return s.desc }
-func (s stubCustomImporter) DetectDefaultPaths() []string   { return nil }
-func (s stubCustomImporter) Template() ([]byte, string, error) {
-	return nil, "", errors.New("not supported")
-}
 func (s stubCustomImporter) Parse([]SourceFile, ParseOptions) (*ParsedBatch, error) {
 	return &ParsedBatch{target: defaultSSHTarget}, nil
+}
+
+// stubCapableImporter 实现了本机探测与模板导出，但描述符里不声明能力标志
+type stubCapableImporter struct {
+	stubCustomImporter
+}
+
+func (stubCapableImporter) DetectDefaultPaths() []string { return []string{"/tmp/stub.conf"} }
+func (stubCapableImporter) Template() ([]byte, string, error) {
+	return []byte("tpl"), "stub.tpl", nil
 }
 
 func TestImporterRegistry(t *testing.T) {
@@ -94,6 +99,37 @@ func TestImporterRegistry(t *testing.T) {
 			So(func() { RegisterImporter(custom) }, ShouldPanic)
 			So(func() { RegisterImporter(nil) }, ShouldPanic)
 			So(func() { RegisterImporter(stubCustomImporter{}) }, ShouldPanic)
+		})
+
+		Convey("能力标志由导入源是否实现探测 / 模板派生，不依赖描述符自报", func() {
+			RegisterImporter(stubCapableImporter{stubCustomImporter{desc: ImporterDescriptor{ID: "capable_test_source", Order: 998}}})
+			RegisterImporter(stubCustomImporter{desc: ImporterDescriptor{ID: "plain_test_source", Order: 999, CanDetect: true, HasTemplate: true}})
+			t.Cleanup(func() {
+				unregisterImporter("capable_test_source")
+				unregisterImporter("plain_test_source")
+			})
+
+			byID := make(map[string]ImporterDescriptor)
+			for _, d := range ListImporters() {
+				byID[d.ID] = d
+			}
+			So(byID["capable_test_source"].CanDetect, ShouldBeTrue)
+			So(byID["capable_test_source"].HasTemplate, ShouldBeTrue)
+			So(byID["plain_test_source"].CanDetect, ShouldBeFalse)
+			So(byID["plain_test_source"].HasTemplate, ShouldBeFalse)
+
+			paths, err := DetectSourcePaths("capable_test_source")
+			So(err, ShouldBeNil)
+			So(paths, ShouldResemble, []string{"/tmp/stub.conf"})
+			_, filename, err := Template("capable_test_source")
+			So(err, ShouldBeNil)
+			So(filename, ShouldEqual, "stub.tpl")
+
+			paths, err = DetectSourcePaths("plain_test_source")
+			So(err, ShouldBeNil)
+			So(paths, ShouldBeEmpty)
+			_, _, err = Template("plain_test_source")
+			So(err, ShouldNotBeNil)
 		})
 
 		Convey("查询未知导入源返回 false / error", func() {

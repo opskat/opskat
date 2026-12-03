@@ -31,7 +31,9 @@ type FileFilter struct {
 	Pattern     string `json:"pattern"`
 }
 
-// ImporterDescriptor 导入源元数据描述符（直接序列化给前端渲染统一源选择器）
+// ImporterDescriptor 导入源元数据描述符（直接序列化给前端渲染统一源选择器）。
+// CanDetect / HasTemplate 由 ListImporters 按导入源是否实现 defaultPathDetector / templateProvider 派生，
+// 导入源自己的 Descriptor() 不必（也不应）填写。
 type ImporterDescriptor struct {
 	ID          string       `json:"id"`
 	AssetType   string       `json:"assetType"`
@@ -103,11 +105,20 @@ type ParsedBatch struct {
 	target importTarget
 }
 
-// Importer 第三方导入源统一契约（遵循 OCP：新来源仅需实现并 RegisterImporter）
+// Importer 第三方导入源统一契约（遵循 OCP：新来源仅需实现并 RegisterImporter）。
+// 本机探测、导入模板等可选能力通过下方的可选接口声明。
 type Importer interface {
 	Descriptor() ImporterDescriptor
-	DetectDefaultPaths() []string
 	Parse(files []SourceFile, opts ParseOptions) (*ParsedBatch, error)
+}
+
+// defaultPathDetector 可选接口：导入源能在本机探测默认配置文件路径时实现（如 ~/.ssh/config）
+type defaultPathDetector interface {
+	DetectDefaultPaths() []string
+}
+
+// templateProvider 可选接口：导入源提供可下载的导入模板时实现，返回模板内容与建议文件名
+type templateProvider interface {
 	Template() ([]byte, string, error)
 }
 
@@ -158,18 +169,25 @@ func ListImporters() []ImporterDescriptor {
 	importers := orderedImporters()
 	out := make([]ImporterDescriptor, 0, len(importers))
 	for _, imp := range importers {
-		out = append(out, cloneDescriptor(imp.Descriptor()))
+		desc := cloneDescriptor(imp.Descriptor())
+		_, desc.CanDetect = imp.(defaultPathDetector)
+		_, desc.HasTemplate = imp.(templateProvider)
+		out = append(out, desc)
 	}
 	return out
 }
 
-// DetectSourcePaths 探测指定导入源在本机存在的默认配置文件路径。
+// DetectSourcePaths 探测指定导入源在本机存在的默认配置文件路径；不支持探测的导入源返回空列表。
 func DetectSourcePaths(sourceID string) ([]string, error) {
 	imp, ok := GetImporter(sourceID)
 	if !ok {
 		return nil, fmt.Errorf("未知的导入源: %s", sourceID)
 	}
-	paths := imp.DetectDefaultPaths()
+	detector, ok := imp.(defaultPathDetector)
+	if !ok {
+		return []string{}, nil
+	}
+	paths := detector.DetectDefaultPaths()
 	if len(paths) == 0 {
 		return []string{}, nil
 	}
@@ -211,7 +229,11 @@ func Template(sourceID string) ([]byte, string, error) {
 	if !ok {
 		return nil, "", fmt.Errorf("未知的导入源: %s", sourceID)
 	}
-	return imp.Template()
+	provider, ok := imp.(templateProvider)
+	if !ok {
+		return nil, "", fmt.Errorf("导入源 %s 不提供导入模板", sourceID)
+	}
+	return provider.Template()
 }
 
 func orderedImporters() []Importer {

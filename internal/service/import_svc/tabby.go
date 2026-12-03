@@ -29,9 +29,7 @@ func (tabbyImporter) Descriptor() ImporterDescriptor {
 		},
 		Extensions:  []string{".yaml", ".yml"},
 		MultiFile:   false,
-		CanDetect:   true,
 		NeedsSecret: true,
-		HasTemplate: false,
 		Order:       20,
 	}
 }
@@ -82,10 +80,6 @@ func detectTabbyConfigPaths(goos, homeDir, appData, xdgConfigHome string, statFn
 		}
 	}
 	return found
-}
-
-func (tabbyImporter) Template() ([]byte, string, error) {
-	return nil, "", fmt.Errorf("不支持导出 Tabby 模板")
 }
 
 func (tabbyImporter) Parse(files []SourceFile, opts ParseOptions) (*ParsedBatch, error) {

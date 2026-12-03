@@ -27,19 +27,9 @@ func (windTermImporter) Descriptor() ImporterDescriptor {
 		},
 		Extensions:  []string{".sessions"},
 		MultiFile:   false,
-		CanDetect:   false,
 		NeedsSecret: false,
-		HasTemplate: false,
 		Order:       30,
 	}
-}
-
-func (windTermImporter) DetectDefaultPaths() []string {
-	return nil
-}
-
-func (windTermImporter) Template() ([]byte, string, error) {
-	return nil, "", fmt.Errorf("不支持导出 WindTerm 模板")
 }
 
 func (windTermImporter) Parse(files []SourceFile, _ ParseOptions) (*ParsedBatch, error) {

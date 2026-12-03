@@ -27,9 +27,7 @@ func (sshConfigImporter) Descriptor() ImporterDescriptor {
 		},
 		Extensions:  []string{},
 		MultiFile:   false,
-		CanDetect:   true,
 		NeedsSecret: false,
-		HasTemplate: false,
 		Order:       10,
 	}
 }
@@ -57,10 +55,6 @@ func detectSSHConfigPaths(homeDir string, statFn func(string) (os.FileInfo, erro
 		return []string{path}
 	}
 	return nil
-}
-
-func (sshConfigImporter) Template() ([]byte, string, error) {
-	return nil, "", fmt.Errorf("不支持导出 SSH Config 模板")
 }
 
 func (sshConfigImporter) Parse(files []SourceFile, _ ParseOptions) (*ParsedBatch, error) {

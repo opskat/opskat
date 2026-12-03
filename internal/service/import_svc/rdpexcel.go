@@ -39,15 +39,9 @@ func (rdpExcelImporter) Descriptor() ImporterDescriptor {
 		},
 		Extensions:  []string{".xlsx"},
 		MultiFile:   false,
-		CanDetect:   false,
 		NeedsSecret: false,
-		HasTemplate: true,
 		Order:       50,
 	}
-}
-
-func (rdpExcelImporter) DetectDefaultPaths() []string {
-	return nil
 }
 
 func (rdpExcelImporter) Template() ([]byte, string, error) {

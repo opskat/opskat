@@ -27,19 +27,9 @@ func (rdpFileImporter) Descriptor() ImporterDescriptor {
 		},
 		Extensions:  []string{".rdp"},
 		MultiFile:   true,
-		CanDetect:   false,
 		NeedsSecret: false,
-		HasTemplate: false,
 		Order:       40,
 	}
-}
-
-func (rdpFileImporter) DetectDefaultPaths() []string {
-	return nil
-}
-
-func (rdpFileImporter) Template() ([]byte, string, error) {
-	return nil, "", fmt.Errorf("不支持导出 RDP 文件模板")
 }
 
 func (rdpFileImporter) Parse(files []SourceFile, _ ParseOptions) (*ParsedBatch, error) {
