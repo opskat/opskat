@@ -399,7 +399,7 @@ func (h *extensionHandler) VisitBackupSecrets(_ context.Context, a *asset_entity
 	}
 	var cfg map[string]any
 	if err := json.Unmarshal([]byte(a.Config), &cfg); err != nil {
-		return nil //nolint:nilerr // malformed config preserves lenient backup traversal
+		return fmt.Errorf("decode extension config: %w", err)
 	}
 	changed := false
 	secretFields := sortedUnique(h.spec.SecretFields)

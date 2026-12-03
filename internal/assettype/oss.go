@@ -158,7 +158,7 @@ func (h *ossHandler) VisitBackupCredentialRefs(a *asset_entity.Asset, fn BackupC
 	}
 	cfg, err := a.GetOSSConfig()
 	if err != nil {
-		return nil //nolint:nilerr // malformed config preserves lenient backup traversal
+		return err
 	}
 	changed := false
 	visitCredentialRef(&cfg.CredentialID, false, fn, &changed)
@@ -174,7 +174,7 @@ func (h *ossHandler) VisitBackupSecrets(_ context.Context, a *asset_entity.Asset
 	}
 	cfg, err := a.GetOSSConfig()
 	if err != nil {
-		return nil //nolint:nilerr // malformed config preserves lenient backup traversal
+		return err
 	}
 	changed := false
 	if err := visitSecretField(BackupSecret{Field: "secret_access_key"}, &cfg.SecretAccessKey, fn, &changed); err != nil {

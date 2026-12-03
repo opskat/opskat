@@ -333,7 +333,7 @@ func (h *sshHandler) VisitBackupCredentialRefs(a *asset_entity.Asset, fn BackupC
 	}
 	cfg, err := a.GetSSHConfig()
 	if err != nil {
-		return nil //nolint:nilerr // malformed config preserves lenient backup traversal
+		return err
 	}
 	changed := false
 	visitCredentialRef(&cfg.CredentialID, true, fn, &changed)
@@ -349,7 +349,7 @@ func (h *sshHandler) VisitBackupSecrets(_ context.Context, a *asset_entity.Asset
 	}
 	cfg, err := a.GetSSHConfig()
 	if err != nil {
-		return nil //nolint:nilerr // malformed config preserves lenient backup traversal
+		return err
 	}
 	changed := false
 	if err := visitSecretField(BackupSecret{Field: "password", V1Plaintext: true}, &cfg.Password, fn, &changed); err != nil {

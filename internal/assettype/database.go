@@ -471,7 +471,7 @@ func (h *databaseHandler) VisitBackupCredentialRefs(a *asset_entity.Asset, fn Ba
 	}
 	cfg, err := a.GetDatabaseConfig()
 	if err != nil {
-		return nil //nolint:nilerr // malformed config preserves lenient backup traversal
+		return err
 	}
 	changed := false
 	visitCredentialRef(&cfg.CredentialID, false, fn, &changed)
@@ -487,7 +487,7 @@ func (h *databaseHandler) VisitBackupSecrets(_ context.Context, a *asset_entity.
 	}
 	cfg, err := a.GetDatabaseConfig()
 	if err != nil {
-		return nil //nolint:nilerr // malformed config preserves lenient backup traversal
+		return err
 	}
 	changed := false
 	if err := visitSecretField(BackupSecret{Field: "password", V1Plaintext: true}, &cfg.Password, fn, &changed); err != nil {

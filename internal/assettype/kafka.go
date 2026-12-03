@@ -189,7 +189,7 @@ func (h *kafkaHandler) VisitBackupCredentialRefs(a *asset_entity.Asset, fn Backu
 	}
 	cfg, err := a.GetKafkaConfig()
 	if err != nil {
-		return nil //nolint:nilerr // malformed config preserves lenient backup traversal
+		return err
 	}
 	changed := false
 	visitCredentialRef(&cfg.CredentialID, false, fn, &changed)
@@ -209,7 +209,7 @@ func (h *kafkaHandler) VisitBackupSecrets(_ context.Context, a *asset_entity.Ass
 	}
 	cfg, err := a.GetKafkaConfig()
 	if err != nil {
-		return nil //nolint:nilerr // malformed config preserves lenient backup traversal
+		return err
 	}
 	changed := false
 	if err := visitSecretField(BackupSecret{Field: "password"}, &cfg.Password, fn, &changed); err != nil {

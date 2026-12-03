@@ -377,7 +377,7 @@ func remapSSHAgentSourceRefs(a *asset_entity.Asset, agentSourceIDMap map[int64]i
 	}
 	cfg, err := a.GetSSHConfig()
 	if err != nil {
-		return nil //nolint:nilerr // malformed config preserves lenient import
+		return err
 	}
 	changed := false
 	if cfg.AuthType == asset_entity.AuthTypeAgent && cfg.AgentSourceID > 0 {
@@ -439,7 +439,7 @@ func prepareAssetSecretsAndCredsForImport(
 		stripOpts.Strip = true
 		strip := func(assettype.BackupSecret, string) (string, error) { return "", nil }
 		if err := visitAssetSecrets(ctx, a, stripOpts, secrets.visitor(oldID, strip)); err != nil {
-			return err
+			return fmt.Errorf("清除资产 %s 的密钥字段失败: %w", a.Name, err)
 		}
 	}
 	if err := reconcileAssetSchema(ctx, a, storeOpts); err != nil {
@@ -456,17 +456,16 @@ func prepareAssetSecretsAndCredsForImport(
 	}); err != nil {
 		return fmt.Errorf("重映射资产 %s 的凭据引用失败: %w", a.Name, err)
 	}
-	encrypt := func(s assettype.BackupSecret, plain string) (string, error) {
+	encrypt := func(_ assettype.BackupSecret, plain string) (string, error) {
 		if crypto == nil {
-			return "", fmt.Errorf("重新加密资产 %s 的密钥字段 %s 失败: 缺少加密服务", a.Name, s.Field)
+			return "", errors.New("缺少加密服务")
 		}
-		encrypted, err := crypto.Encrypt(plain)
-		if err != nil {
-			return "", fmt.Errorf("重新加密资产 %s 的密钥字段 %s 失败: %w", a.Name, s.Field, err)
-		}
-		return encrypted, nil
+		return crypto.Encrypt(plain)
 	}
-	return visitAssetSecrets(ctx, a, storeOpts, secrets.visitor(oldID, encrypt))
+	if err := visitAssetSecrets(ctx, a, storeOpts, secrets.visitor(oldID, encrypt)); err != nil {
+		return fmt.Errorf("重新加密资产 %s 的密钥字段失败: %w", a.Name, err)
+	}
+	return nil
 }
 
 func cloneBackupData(src *BackupData) *BackupData {
@@ -595,8 +594,7 @@ func precheckAgentSources(data *BackupData) error {
 		}
 		cfg, err := a.GetSSHConfig()
 		if err != nil {
-			// 无法解析的配置保持既有宽松导入行为，不做 Agent 预检
-			continue
+			return fmt.Errorf("资产 %s 的配置无法解析: %w", a.Name, err)
 		}
 		if cfg.AuthType != asset_entity.AuthTypeAgent && cfg.AgentSourceID == 0 && cfg.AgentKeyFingerprint == "" &&
 			!cfg.AgentForwarding && cfg.AgentForwardSourceID == 0 {

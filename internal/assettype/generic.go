@@ -335,7 +335,7 @@ func (h *genericHandler) VisitBackupCredentialRefs(a *asset_entity.Asset, fn Bac
 	}
 	cfg, err := a.GetGenericConfig()
 	if err != nil {
-		return nil //nolint:nilerr // malformed config preserves lenient backup traversal
+		return err
 	}
 	if len(cfg.Values) == 0 {
 		return nil
@@ -370,7 +370,7 @@ func (h *genericHandler) VisitBackupSecrets(ctx context.Context, a *asset_entity
 	}
 	cfg, err := a.GetGenericConfig()
 	if err != nil {
-		return nil //nolint:nilerr // malformed config preserves lenient backup traversal
+		return err
 	}
 	changed := false
 	if err := visitSecretField(BackupSecret{Field: "tls_key_pem"}, &cfg.TLSKeyPEM, fn, &changed); err != nil {
@@ -418,7 +418,7 @@ func (h *genericHandler) ReconcileBackupImport(ctx context.Context, a *asset_ent
 	}
 	cfg, err := a.GetGenericConfig()
 	if err != nil {
-		return nil //nolint:nilerr // malformed config preserves lenient backup traversal
+		return err
 	}
 	ct, err := backupCustomType(ctx, cfg.CustomType, opts)
 	if err != nil || ct == nil {

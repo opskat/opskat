@@ -140,7 +140,7 @@ func (h *k8sHandler) VisitBackupSecrets(_ context.Context, a *asset_entity.Asset
 	}
 	cfg, err := a.GetK8sConfig()
 	if err != nil {
-		return nil //nolint:nilerr // malformed config preserves lenient backup traversal
+		return err
 	}
 	changed := false
 	if err := visitSecretField(BackupSecret{Field: "kubeconfig"}, &cfg.Kubeconfig, fn, &changed); err != nil {

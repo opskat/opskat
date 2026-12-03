@@ -152,7 +152,7 @@ func (h *rdpHandler) VisitBackupCredentialRefs(a *asset_entity.Asset, fn BackupC
 	}
 	cfg, err := a.GetRDPConfig()
 	if err != nil {
-		return nil //nolint:nilerr // malformed config preserves lenient backup traversal
+		return err
 	}
 	changed := false
 	visitCredentialRef(&cfg.CredentialID, false, fn, &changed)
@@ -168,7 +168,7 @@ func (h *rdpHandler) VisitBackupSecrets(_ context.Context, a *asset_entity.Asset
 	}
 	cfg, err := a.GetRDPConfig()
 	if err != nil {
-		return nil //nolint:nilerr // malformed config preserves lenient backup traversal
+		return err
 	}
 	changed := false
 	if err := visitSecretField(BackupSecret{Field: "password"}, &cfg.Password, fn, &changed); err != nil {

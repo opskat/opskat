@@ -142,7 +142,7 @@ func VisitUnregisteredExtensionSecrets(a *asset_entity.Asset, connKey string, fn
 	}
 	var cfg map[string]any
 	if err := json.Unmarshal([]byte(a.Config), &cfg); err != nil {
-		return nil //nolint:nilerr // malformed config preserves lenient backup traversal
+		return fmt.Errorf("decode extension config: %w", err)
 	}
 	changed := false
 	keys := make([]string, 0, len(cfg))
@@ -207,7 +207,7 @@ func visitExtensionConnectionMap(cfg map[string]any, connKey string, fn BackupSe
 	}
 	var conn asset_entity.ExtensionConnectionConfig
 	if err := json.Unmarshal(rawBytes, &conn); err != nil {
-		return false, nil //nolint:nilerr // malformed config preserves lenient backup traversal
+		return false, fmt.Errorf("decode %s: %w", connKey, err)
 	}
 	changed := false
 	if conn.TLS != nil {

@@ -164,7 +164,7 @@ func (h *etcdHandler) VisitBackupCredentialRefs(a *asset_entity.Asset, fn Backup
 	}
 	cfg, err := a.GetEtcdConfig()
 	if err != nil {
-		return nil //nolint:nilerr // malformed config preserves lenient backup traversal
+		return err
 	}
 	changed := false
 	visitCredentialRef(&cfg.CredentialID, false, fn, &changed)
@@ -180,7 +180,7 @@ func (h *etcdHandler) VisitBackupSecrets(_ context.Context, a *asset_entity.Asse
 	}
 	cfg, err := a.GetEtcdConfig()
 	if err != nil {
-		return nil //nolint:nilerr // malformed config preserves lenient backup traversal
+		return err
 	}
 	changed := false
 	if err := visitSecretField(BackupSecret{Field: "password"}, &cfg.Password, fn, &changed); err != nil {
