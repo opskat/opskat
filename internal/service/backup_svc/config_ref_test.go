@@ -218,3 +218,18 @@ func TestImportRemapsGenericAndExtensionHostChains(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(loaded.Config), &loadedCfg))
 	assert.Equal(t, "https://e", loadedCfg["endpoint"])
 }
+
+// Agent 转发引用的来源不在备份里时，与 Agent 认证一样在写入前整体拒绝。
+func TestImport_AgentForwardSourceMissingIsRejected(t *testing.T) {
+	ctx := setupBackupTest(t)
+	asset := &asset_entity.Asset{Name: "fwd-orphan", Type: asset_entity.AssetTypeSSH, Status: asset_entity.StatusActive,
+		Config: `{"host":"h","port":22,"username":"u","auth_type":"password","agent_forwarding":true,"agent_forward_source_id":99}`}
+	_, err := Import(ctx, &BackupData{Version: BackupFormatVersion, Assets: []*asset_entity.Asset{asset}},
+		&ImportOptions{ImportAssets: true, Mode: "merge"}, nil)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "fwd-orphan")
+	assert.Contains(t, err.Error(), "99")
+	assets, err := asset_repo.Asset().List(ctx, asset_repo.ListOptions{})
+	require.NoError(t, err)
+	assert.Empty(t, assets)
+}
