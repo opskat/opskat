@@ -22,10 +22,16 @@ type sshImportPayload struct {
 	EncryptedPassphrase string
 }
 
+func (p *sshImportPayload) summary() entrySummary {
+	return entrySummary{Host: p.Host, Port: p.Port, Username: p.Username, AuthType: p.AuthType}
+}
+
 // sshImportTarget 实现 SSH 资产的共享导入目标逻辑（去重、加密、新建、非破坏性合并、跳板机回填）
 type sshImportTarget struct{}
 
 var defaultSSHTarget importTarget = sshImportTarget{}
+
+func (sshImportTarget) AssetType() string { return asset_entity.AssetTypeSSH }
 
 func (sshImportTarget) LoadExisting(ctx context.Context) (*existingAssetIndex, error) {
 	assets, err := listSSHAssets(ctx)

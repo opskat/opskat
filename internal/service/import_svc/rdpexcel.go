@@ -83,12 +83,7 @@ func (rdpExcelImporter) Parse(files []SourceFile, _ ParseOptions) (*ParsedBatch,
 		}
 		entries = append(entries, ParsedEntry{
 			Index:       i,
-			AssetType:   asset_entity.AssetTypeRDP,
 			Name:        rdpRowName(row),
-			Host:        row.Host,
-			Port:        port,
-			Username:    row.Username,
-			AuthType:    asset_entity.AuthTypePassword,
 			HasPassword: row.HasPassword,
 			GroupID:     row.Group,
 			GroupName:   row.Group,

@@ -21,10 +21,17 @@ type rdpImportPayload struct {
 	EncryptedPassword string
 }
 
+// summary RDP 只支持密码认证
+func (p *rdpImportPayload) summary() entrySummary {
+	return entrySummary{Host: p.Host, Port: p.Port, Username: p.Username, AuthType: asset_entity.AuthTypePassword}
+}
+
 // rdpImportTarget 实现 RDP 资产的共享导入目标逻辑
 type rdpImportTarget struct{}
 
 var defaultRDPTarget importTarget = rdpImportTarget{}
+
+func (rdpImportTarget) AssetType() string { return asset_entity.AssetTypeRDP }
 
 func (rdpImportTarget) LoadExisting(ctx context.Context) (*existingAssetIndex, error) {
 	assets, err := listRDPAssets(ctx)

@@ -55,15 +55,11 @@ type ParseOptions struct {
 	Passphrase string `json:"passphrase,omitempty"`
 }
 
-// ParsedEntry 经由导入源解析并归一化后的单条资产记录
+// ParsedEntry 经由导入源解析并归一化后的单条资产记录。
+// 连接字段只存在于类型专属载荷里，预览摘要与去重键都从载荷派生；资产类型由批次的导入目标决定。
 type ParsedEntry struct {
 	Index       int
-	AssetType   string
 	Name        string
-	Host        string
-	Port        int
-	Username    string
-	AuthType    string
 	HasPassword bool
 	GroupID     string
 	GroupName   string
@@ -73,7 +69,29 @@ type ParsedEntry struct {
 	RefName     string // 二阶段引用回填名（如 SSH alias / Tabby profile 名）
 	JumpHostRef string // 跳板机引用名
 
-	payload any
+	payload importPayload // 解析失败的条目没有载荷
+}
+
+// importPayload 导入源解析出的类型专属数据载荷，由对应的导入目标消费。
+type importPayload interface {
+	// summary 返回预览展示用的连接摘要
+	summary() entrySummary
+}
+
+// entrySummary 预览展示用的连接摘要
+type entrySummary struct {
+	Host     string
+	Port     int
+	Username string
+	AuthType string
+}
+
+// summary 返回条目的连接摘要；解析失败、没有载荷的条目返回空摘要。
+func (e *ParsedEntry) summary() entrySummary {
+	if e.payload == nil {
+		return entrySummary{}
+	}
+	return e.payload.summary()
 }
 
 // ParsedBatch 一次文件解析产出的批次结果

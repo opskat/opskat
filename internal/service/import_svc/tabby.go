@@ -194,12 +194,7 @@ func (tabbyImporter) Parse(files []SourceFile, opts ParseOptions) (*ParsedBatch,
 
 		entries = append(entries, ParsedEntry{
 			Index:       idx,
-			AssetType:   asset_entity.AssetTypeSSH,
 			Name:        name,
-			Host:        host,
-			Port:        port,
-			Username:    username,
-			AuthType:    authType,
 			HasPassword: hasPassword,
 			GroupID:     p.Group,
 			GroupName:   groupName,

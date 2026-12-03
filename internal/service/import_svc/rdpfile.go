@@ -52,10 +52,9 @@ func (rdpFileImporter) Parse(files []SourceFile, _ ParseOptions) (*ParsedBatch, 
 		entry, err := parseRDPFile(file.Content)
 		if err != nil {
 			entries = append(entries, ParsedEntry{
-				Index:     i,
-				AssetType: asset_entity.AssetTypeRDP,
-				Name:      name,
-				Reason:    err.Error(),
+				Index:  i,
+				Name:   name,
+				Reason: err.Error(),
 			})
 			continue
 		}
@@ -69,15 +68,10 @@ func (rdpFileImporter) Parse(files []SourceFile, _ ParseOptions) (*ParsedBatch, 
 			reason = "缺少用户名"
 		}
 		entries = append(entries, ParsedEntry{
-			Index:     i,
-			AssetType: asset_entity.AssetTypeRDP,
-			Name:      name,
-			Host:      entry.Host,
-			Port:      port,
-			Username:  entry.Username,
-			AuthType:  asset_entity.AuthTypePassword,
-			Reason:    reason,
-			Warning:   entry.Warning,
+			Index:   i,
+			Name:    name,
+			Reason:  reason,
+			Warning: entry.Warning,
 			payload: &rdpImportPayload{
 				Host:      entry.Host,
 				Port:      port,

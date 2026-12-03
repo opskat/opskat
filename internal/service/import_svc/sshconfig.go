@@ -106,12 +106,7 @@ func (sshConfigImporter) Parse(files []SourceFile, _ ParseOptions) (*ParsedBatch
 
 		entries = append(entries, ParsedEntry{
 			Index:       idx,
-			AssetType:   asset_entity.AssetTypeSSH,
 			Name:        name,
-			Host:        h.hostName,
-			Port:        port,
-			Username:    user,
-			AuthType:    authType,
 			Warning:     warning,
 			RefName:     h.alias,
 			JumpHostRef: h.proxyJump,

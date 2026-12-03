@@ -73,12 +73,7 @@ func (windTermImporter) Parse(files []SourceFile, _ ParseOptions) (*ParsedBatch,
 		segments := windTermGroupSegments(entry.GroupID)
 		entries = append(entries, ParsedEntry{
 			Index:     idx,
-			AssetType: asset_entity.AssetTypeSSH,
 			Name:      entry.Name,
-			Host:      entry.Host,
-			Port:      entry.Port,
-			Username:  entry.Username,
-			AuthType:  entry.AuthType,
 			GroupID:   entry.GroupID,
 			GroupName: strings.Join(segments, " > "),
 			GroupPath: segments,

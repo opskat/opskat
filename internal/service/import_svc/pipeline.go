@@ -140,6 +140,8 @@ type pendingReference struct {
 // importTarget 抽象不同资产类型的去重、构资、覆盖合并与二阶段引用回填，
 // 让共享落库管道完全不依赖资产类型字符串分支（遵循 OCP）。
 type importTarget interface {
+	// AssetType 导入目标写入的资产类型
+	AssetType() string
 	LoadExisting(ctx context.Context) (*existingAssetIndex, error)
 	DedupKey(entry *ParsedEntry) string
 	PrepareEntry(entry *ParsedEntry) error
@@ -169,29 +171,23 @@ func previewImporter(ctx context.Context, imp Importer, files []SourceFile) (*Pr
 		return nil, err
 	}
 
+	assetType := batch.target.AssetType()
 	items := make([]PreviewItem, 0, len(batch.Entries))
 	for i := range batch.Entries {
 		entry := &batch.Entries[i]
-		assetType := entry.AssetType
-		if assetType == "" {
-			assetType = desc.AssetType
-		}
-		exists := false
-		if entry.Host != "" {
-			key := batch.target.DedupKey(entry)
-			exists = key != "" && existingIdx.byKey[key] != nil
-		}
+		key := batch.target.DedupKey(entry)
+		summary := entry.summary()
 		items = append(items, PreviewItem{
 			Index:       entry.Index,
 			AssetType:   assetType,
 			Name:        entry.Name,
-			Host:        entry.Host,
-			Port:        entry.Port,
-			Username:    entry.Username,
-			AuthType:    entry.AuthType,
+			Host:        summary.Host,
+			Port:        summary.Port,
+			Username:    summary.Username,
+			AuthType:    summary.AuthType,
 			GroupID:     entry.GroupID,
 			GroupName:   entry.GroupName,
-			Exists:      exists,
+			Exists:      key != "" && existingIdx.byKey[key] != nil,
 			HasPassword: entry.HasPassword,
 			Reason:      entry.Reason,
 			Warning:     entry.Warning,
