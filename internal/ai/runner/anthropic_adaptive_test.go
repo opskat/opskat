@@ -93,7 +93,7 @@ func TestAnthropicAdaptive_NewModelsSendAdaptiveThinkingAndOutputConfig(t *testi
 				{Name: "X-Gateway-Session", Value: "{{session}}"},
 			}))
 
-			prov, err := BuildProvider(ProviderOptions{Entity: entity, APIKey: "test-anthropic-key", SessionID: "s-42"})
+			prov, err := BuildProvider(ProviderOptions{Entity: entity, APIKey: t.Name(), SessionID: "s-42"})
 			require.NoError(t, err)
 			assert.Equal(t, ProtocolAnthropic, prov.Name())
 
