@@ -135,7 +135,7 @@ func newProvenanceEnv(t *testing.T, name string) *provenanceEnv {
 	writeTestExtension(stub, srcRoot, name)
 	extDir := t.TempDir()
 	repo := newMemStateRepo()
-	svc := New(newTestManager(extDir), repo, nil, nil, nil, zap.NewNop(), nil, nil)
+	svc := New(newTestManager(t, extDir), repo, nil, nil, nil, zap.NewNop(), nil, nil)
 	t.Cleanup(func() { closeService(context.Background(), svc) })
 	return &provenanceEnv{svc: svc, repo: repo, src: filepath.Join(srcRoot, name), extDir: extDir}
 }

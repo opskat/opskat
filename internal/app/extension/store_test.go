@@ -19,6 +19,7 @@ import (
 	"github.com/opskat/opskat/internal/service/extension_svc"
 	"github.com/opskat/opskat/internal/service/extstore_svc"
 	"github.com/opskat/opskat/pkg/extension"
+	"github.com/opskat/opskat/pkg/extension/extensiontest"
 )
 
 func TestStoreBindings(t *testing.T) {
@@ -76,7 +77,7 @@ func TestInstalledVersionsLeaveOutRefusedCopies(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	stateRepo := mock_extension_state_repo.NewMockExtensionStateRepo(ctrl)
 	stateRepo.EXPECT().FindAll(gomock.Any()).Return(nil, nil)
-	manager := extension.NewManager(extDir, func(string) extension.HostProvider {
+	manager := extensiontest.NewManager(t, extDir, func(string) extension.HostProvider {
 		return extension.NewDefaultHostProvider(extension.DefaultHostConfig{Logger: zap.NewNop()})
 	}, extension.NewContributionRegistry(extreg.Points()...), zap.NewNop())
 	svc := extension_svc.New(manager, stateRepo, nil, nil, nil, zap.NewNop(), nil, nil)

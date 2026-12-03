@@ -20,6 +20,7 @@ import (
 	"github.com/opskat/opskat/internal/repository/extension_state_repo/mock_extension_state_repo"
 	"github.com/opskat/opskat/internal/service/extension_svc"
 	"github.com/opskat/opskat/pkg/extension"
+	"github.com/opskat/opskat/pkg/extension/extensiontest"
 	"github.com/opskat/opskat/pkg/extmanifest"
 )
 
@@ -227,7 +228,7 @@ func TestInstallFromPath_AsksFirst(t *testing.T) {
 	stateRepo := mock_extension_state_repo.NewMockExtensionStateRepo(ctrl)
 	stateRepo.EXPECT().Find(gomock.Any(), "ext-ask").Return(nil, fmt.Errorf("not found")).AnyTimes()
 	stateRepo.EXPECT().Create(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
-	manager := extension.NewManager(extDir, func(string) extension.HostProvider {
+	manager := extensiontest.NewManager(t, extDir, func(string) extension.HostProvider {
 		return extension.NewDefaultHostProvider(extension.DefaultHostConfig{Logger: zap.NewNop()})
 	}, extension.NewContributionRegistry(extreg.Points()...), zap.NewNop())
 	svc := extension_svc.New(manager, stateRepo, nil, nil, nil, zap.NewNop(), nil, nil)
