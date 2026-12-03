@@ -344,3 +344,35 @@ func TestListLocalAutoBackups(t *testing.T) {
 		t.Fatalf("unexpected legacy snapshot metadata: %+v", list[2])
 	}
 }
+
+// 存储位置卡片只设置文件夹：自动备份已启用、只勾了当前不可用的 WebDAV 时也能保存，
+// 且不改动开关、位置、间隔、份数与密码。
+func TestSetAutoBackupLocalDirOnlyChangesFolder(t *testing.T) {
+	s := newAutoBackupTestSystem(t)
+	dir := t.TempDir()
+	if err := s.SaveAutoBackupSettings(validAutoBackupInput(dir)); err != nil {
+		t.Fatalf("SaveAutoBackupSettings: %v", err)
+	}
+	if err := bootstrap.UpdateConfig(func(c *bootstrap.AppConfig) { c.AutoBackupTargets = []string{"webdav"} }); err != nil {
+		t.Fatalf("UpdateConfig: %v", err)
+	}
+	before := *bootstrap.GetConfig()
+
+	picked := t.TempDir()
+	if err := s.SetAutoBackupLocalDir(picked); err != nil {
+		t.Fatalf("SetAutoBackupLocalDir: %v", err)
+	}
+	after := bootstrap.GetConfig()
+	if after.AutoBackupLocalDir != picked {
+		t.Fatalf("local dir = %q, want %q", after.AutoBackupLocalDir, picked)
+	}
+	if after.AutoBackupEnabled != before.AutoBackupEnabled || after.AutoBackupPassword != before.AutoBackupPassword ||
+		after.AutoBackupIntervalMinutes != before.AutoBackupIntervalMinutes || after.AutoBackupKeep != before.AutoBackupKeep ||
+		strings.Join(after.AutoBackupTargets, ",") != strings.Join(before.AutoBackupTargets, ",") {
+		t.Fatalf("other settings changed: before %+v after %+v", before, after)
+	}
+
+	if err := s.SetAutoBackupLocalDir("  "); err == nil || !strings.Contains(err.Error(), "文件夹") {
+		t.Fatalf("empty folder: want folder-required error, got %v", err)
+	}
+}

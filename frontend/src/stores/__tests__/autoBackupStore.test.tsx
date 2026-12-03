@@ -10,6 +10,7 @@ import {
   GetAutoBackupStatus,
   SaveAutoBackupSettings,
   SelectAutoBackupDirectory,
+  SetAutoBackupLocalDir,
 } from "../../../wailsjs/go/system/System";
 import { EventsOn } from "../../../wailsjs/runtime/runtime";
 
@@ -111,14 +112,13 @@ describe("autoBackupStore", () => {
       let backend = settings({ targets: ["local"], localDir: "/old" });
       vi.mocked(GetAutoBackupSettings).mockImplementation(async () => backend);
       const firstSave = deferred();
-      vi.mocked(SaveAutoBackupSettings)
-        .mockImplementationOnce(async (input) => {
-          await firstSave.promise;
-          backend = settings({ ...input, passwordSet: true });
-        })
-        .mockImplementationOnce(async (input) => {
-          backend = settings({ ...input, passwordSet: true });
-        });
+      vi.mocked(SaveAutoBackupSettings).mockImplementationOnce(async (input) => {
+        await firstSave.promise;
+        backend = settings({ ...input, passwordSet: true });
+      });
+      vi.mocked(SetAutoBackupLocalDir).mockImplementationOnce(async (dir) => {
+        backend = settings({ ...backend, localDir: dir });
+      });
       vi.mocked(SelectAutoBackupDirectory).mockResolvedValue("/picked");
       await useAutoBackupStore.getState().load();
 
@@ -137,19 +137,16 @@ describe("autoBackupStore", () => {
       await act(async () => {
         await Promise.resolve();
       });
-      // The pick waits for the in-flight save instead of writing over it with the values it read before.
+      // The pick waits for the in-flight save instead of racing it.
       expect(SaveAutoBackupSettings).toHaveBeenCalledTimes(1);
+      expect(SetAutoBackupLocalDir).not.toHaveBeenCalled();
 
       firstSave.resolve();
       await act(async () => {
         await Promise.all([saving, picking]);
       });
 
-      expect(vi.mocked(SaveAutoBackupSettings).mock.calls[1][0]).toMatchObject({
-        intervalMinutes: 60,
-        keep: 30,
-        localDir: "/picked",
-      });
+      expect(SetAutoBackupLocalDir).toHaveBeenCalledWith("/picked");
       expect(backend).toMatchObject({ intervalMinutes: 60, keep: 30, localDir: "/picked" });
       expect(useAutoBackupStore.getState().settings).toMatchObject({ intervalMinutes: 60, localDir: "/picked" });
     });

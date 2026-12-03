@@ -17,6 +17,7 @@ import {
   ListWebDAVBackups,
   SaveAutoBackupSettings,
   SelectAutoBackupDirectory,
+  SetAutoBackupLocalDir,
 } from "../../../../wailsjs/go/system/System";
 
 vi.mock("sonner", () => ({ toast: { error: vi.fn(), success: vi.fn(), warning: vi.fn(), info: vi.fn() } }));
@@ -56,6 +57,9 @@ describe("BackupSection local folder pick vs. the auto-backup card's unsaved edi
         localDir: input.localDir,
       };
     });
+    vi.mocked(SetAutoBackupLocalDir).mockImplementation(async (dir) => {
+      backend = { ...backend, localDir: dir };
+    });
     vi.mocked(GetAutoBackupStatus).mockResolvedValue(
       system.AutoBackupStatus.createFrom({
         running: false,
@@ -91,15 +95,8 @@ describe("BackupSection local folder pick vs. the auto-backup card's unsaved edi
     await user.click(screen.getByTestId("dest-local-pick"));
 
     // The destinations card writes only the folder; the card's unsaved password is not persisted by another button.
-    await waitFor(() => expect(SaveAutoBackupSettings).toHaveBeenCalledOnce());
-    expect(vi.mocked(SaveAutoBackupSettings).mock.calls[0][0]).toMatchObject({
-      enabled: true,
-      password: "",
-      intervalMinutes: 30,
-      keep: 10,
-      targets: ["local"],
-      localDir: "/picked",
-    });
+    await waitFor(() => expect(SetAutoBackupLocalDir).toHaveBeenCalledWith("/picked"));
+    expect(SaveAutoBackupSettings).not.toHaveBeenCalled();
 
     // The latest explicit folder choice wins in the card too; the other unsaved edits stay.
     await waitFor(() => expect(within(localRow).getByRole("textbox")).toHaveValue("/picked"));
@@ -108,8 +105,8 @@ describe("BackupSection local folder pick vs. the auto-backup card's unsaved edi
 
     // Saving the card afterwards does not revert the folder picked above.
     await user.click(within(card).getByRole("button", { name: /autoBackup.save/ }));
-    await waitFor(() => expect(SaveAutoBackupSettings).toHaveBeenCalledTimes(2));
-    expect(vi.mocked(SaveAutoBackupSettings).mock.calls[1][0]).toMatchObject({
+    await waitFor(() => expect(SaveAutoBackupSettings).toHaveBeenCalledOnce());
+    expect(vi.mocked(SaveAutoBackupSettings).mock.calls[0][0]).toMatchObject({
       password: "pw-1",
       localDir: "/picked",
     });
@@ -117,9 +114,9 @@ describe("BackupSection local folder pick vs. the auto-backup card's unsaved edi
     expect(toast.error).not.toHaveBeenCalled();
   });
 
-  // 已知边界：自动备份已启用、只勾了 WebDAV、WebDAV 配置又被清除时，后端要求启用状态下至少有一个可用位置，
-  // 只改文件夹的保存会被拒绝。这里只保证失败如实提示、不误报已保存；要放行得改后端校验。
-  it("surfaces the backend rejection when only an unavailable WebDAV target is enabled", async () => {
+  // 自动备份已启用、只勾了 WebDAV、WebDAV 配置又被清除时，选文件夹只是在配置一个位置，
+  // 不受「至少选择一个备份位置」的整体校验约束，应当照常保存，且不改动勾选的位置。
+  it("saves the folder even when only an unavailable WebDAV target is enabled", async () => {
     const user = userEvent.setup();
     backend = { ...backend, targets: ["webdav"], localDir: "" };
     vi.mocked(GetAutoBackupStatus).mockResolvedValue(
@@ -128,7 +125,6 @@ describe("BackupSection local folder pick vs. the auto-backup card's unsaved edi
         targets: [target("webdav", false), target("gist", false), target("local", false)],
       })
     );
-    vi.mocked(SaveAutoBackupSettings).mockRejectedValueOnce(new Error("至少选择一个备份位置"));
     vi.mocked(SelectAutoBackupDirectory).mockResolvedValueOnce("/picked");
     render(<BackupSection />);
 
@@ -136,9 +132,10 @@ describe("BackupSection local folder pick vs. the auto-backup card's unsaved edi
     await within(localRow).findByText("backup.dest.notConfigured");
     await user.click(screen.getByTestId("dest-local-pick"));
 
-    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("至少选择一个备份位置"));
-    expect(notifySuccessMock).not.toHaveBeenCalled();
-    expect(within(localRow).getByText("backup.dest.notConfigured")).toBeInTheDocument();
-    expect(useAutoBackupStore.getState().settings).toMatchObject({ targets: ["webdav"], localDir: "" });
+    await waitFor(() =>
+      expect(useAutoBackupStore.getState().settings).toMatchObject({ targets: ["webdav"], localDir: "/picked" })
+    );
+    expect(SaveAutoBackupSettings).not.toHaveBeenCalled();
+    expect(toast.error).not.toHaveBeenCalled();
   });
 });

@@ -197,6 +197,24 @@ func (s *System) SaveAutoBackupSettings(in AutoBackupSaveInput) error {
 	return nil
 }
 
+// SetAutoBackupLocalDir 只设置本地自动备份文件夹（设置页「存储位置」卡片选择文件夹时调用）。
+// 开关、勾选的位置、间隔、份数与密码保持不变，因此不受「至少选择一个备份位置」等整体校验约束：
+// 选文件夹是在配置一个位置，不是在修改自动备份方案。
+func (s *System) SetAutoBackupLocalDir(dir string) error {
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		return s.localizeAutoBackupErr(&auto_backup_svc.Error{Code: auto_backup_svc.ErrCodeFolderRequired})
+	}
+	if err := bootstrap.UpdateConfig(func(c *bootstrap.AppConfig) {
+		c.AutoBackupLocalDir = dir
+	}); err != nil {
+		return err
+	}
+	logger.Ctx(s.appCtx).Info("auto backup local dir saved")
+	s.autoBackupService().Reschedule()
+	return nil
+}
+
 // GetAutoBackupStatus 返回各位置的状态与可用性。
 func (s *System) GetAutoBackupStatus() (*AutoBackupStatus, error) {
 	cfg := bootstrap.GetConfig()

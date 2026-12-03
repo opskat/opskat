@@ -11,6 +11,7 @@ import {
   RunAutoBackupNow,
   SaveAutoBackupSettings,
   SelectAutoBackupDirectory,
+  SetAutoBackupLocalDir,
 } from "../../wailsjs/go/system/System";
 import { system } from "../../wailsjs/go/models";
 import { EventsOn } from "../../wailsjs/runtime/runtime";
@@ -43,7 +44,7 @@ interface AutoBackupState {
   refresh: () => Promise<void>;
   /** 保存整份设置（自动备份卡片的表单），成功后返回重新读到的设置。 */
   save: (input: system.AutoBackupSaveInput) => Promise<system.AutoBackupSettings>;
-  /** 选择本地自动备份文件夹并只改文件夹保存；用户取消返回 null。 */
+  /** 选择本地自动备份文件夹并只保存文件夹（不改开关与勾选的位置）；用户取消返回 null。 */
   pickLocalDir: () => Promise<string | null>;
   runNow: () => Promise<void>;
   refreshLocalBackups: (opts?: { silent?: boolean }) => Promise<void>;
@@ -140,20 +141,9 @@ export const useAutoBackupStore = create<AutoBackupState>((set, get) => {
       try {
         const dir = await SelectAutoBackupDirectory();
         if (!dir) return null;
+        // 只设置文件夹：开关、勾选的位置等不变，自动备份卡片里没保存的编辑也不会被顺带写进去。
         await enqueueWrite(async () => {
-          const current = get().settings;
-          if (!current) throw new Error("auto backup settings are not loaded");
-          // 只改文件夹：其余字段取已保存的值，自动备份卡片里没保存的编辑不会被这里顺带写进去。
-          await SaveAutoBackupSettings(
-            new system.AutoBackupSaveInput({
-              enabled: current.enabled,
-              password: "",
-              intervalMinutes: current.intervalMinutes,
-              keep: current.keep,
-              targets: current.targets,
-              localDir: dir,
-            })
-          );
+          await SetAutoBackupLocalDir(dir);
           return readBack();
         });
         return dir;
