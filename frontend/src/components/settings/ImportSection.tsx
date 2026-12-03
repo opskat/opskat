@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type CSSProperties, type Drag
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import {
+  AlertCircle,
   CheckCircle2,
   CircleHelp,
   Download,
@@ -103,6 +104,7 @@ export function ImportSection() {
     error: null,
   });
   const [detectedPaths, setDetectedPaths] = useState<Record<string, string[]>>({});
+  const [detectErrors, setDetectErrors] = useState<Record<string, string>>({});
   const [busyAction, setBusyAction] = useState<BusyAction>(null);
 
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -132,22 +134,26 @@ export function ImportSection() {
       setSources(list);
       setSourcesLoad({ status: "ready", error: null });
 
-      const detectable = list.filter((d) => d.canDetect);
-      if (detectable.length === 0) {
-        setDetectedPaths({});
-        return;
-      }
-      const entries = await Promise.all(
-        detectable.map(async (desc) => {
-          try {
-            const paths = await DetectImportSource(desc.id);
-            return [desc.id, paths || []] as const;
-          } catch {
-            return [desc.id, [] as string[]] as const;
-          }
-        })
+      // 单个来源检测失败不影响其它来源，也不当作「未检测到」：在该来源卡片上标出失败原因。
+      const results = await Promise.all(
+        list
+          .filter((d) => d.canDetect)
+          .map(async (desc): Promise<{ id: string; paths: string[] } | { id: string; error: string }> => {
+            try {
+              return { id: desc.id, paths: (await DetectImportSource(desc.id)) || [] };
+            } catch (e: unknown) {
+              return { id: desc.id, error: errorMessage(e) };
+            }
+          })
       );
-      setDetectedPaths(Object.fromEntries(entries));
+      const nextPaths: Record<string, string[]> = {};
+      const nextErrors: Record<string, string> = {};
+      for (const r of results) {
+        if ("error" in r) nextErrors[r.id] = r.error;
+        else nextPaths[r.id] = r.paths;
+      }
+      setDetectedPaths(nextPaths);
+      setDetectErrors(nextErrors);
     } catch (e: unknown) {
       setSourcesLoad({ status: "error", error: errorMessage(e) });
     }
@@ -319,6 +325,7 @@ export function ImportSection() {
                 const description = meta ? t(meta.descKey) : desc.extensions.join(", ");
                 const detected = desc.canDetect ? (detectedPaths[desc.id] ?? []) : [];
                 const hasDetected = detected.length > 0;
+                const detectError = detectErrors[desc.id];
                 const assetBadge = (desc.assetType || "").toUpperCase();
 
                 const isDetectedLoading =
@@ -383,6 +390,16 @@ export function ImportSection() {
                         >
                           <CheckCircle2 className="h-3 w-3 shrink-0" aria-hidden />
                           <span className="truncate">{t("import.detectedLocal")}</span>
+                        </div>
+                      )}
+                      {detectError !== undefined && (
+                        <div
+                          className="inline-flex max-w-full items-center gap-1 rounded-sm bg-destructive/15 px-2 py-0.5 text-[11px] font-medium text-destructive"
+                          title={detectError}
+                          data-testid={`import-detect-error-${desc.id}`}
+                        >
+                          <AlertCircle className="h-3 w-3 shrink-0" aria-hidden />
+                          <span className="truncate">{t("import.detectFailed")}</span>
                         </div>
                       )}
                     </div>

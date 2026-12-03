@@ -159,8 +159,8 @@ export function AutoBackupCard({
         setStatus(st);
         setNow(Date.now());
       })
-      .catch((e) => console.error("sync auto backup state failed:", e));
-  }, [externalSyncVersion]);
+      .catch((e: unknown) => toast.error(`${t("autoBackup.healthSyncFailed")}: ${errorMessage(e)}`));
+  }, [externalSyncVersion, t]);
 
   useEffect(() => EventsOn("autobackup:status", refreshStatus), [refreshStatus]);
 

@@ -258,4 +258,17 @@ describe("AutoBackupCard", () => {
     expect(RunAutoBackupNow).toHaveBeenCalledTimes(1);
     expect(vi.mocked(GetAutoBackupStatus).mock.calls.length).toBeGreaterThan(before);
   });
+
+  it("reports a failed refresh after the destinations above change instead of keeping stale state silently", async () => {
+    vi.mocked(GetAutoBackupSettings).mockResolvedValue(settings());
+    const { rerender } = render(<AutoBackupCard externalSyncVersion={0} />);
+    await act(async () => {});
+
+    vi.mocked(GetAutoBackupSettings).mockRejectedValueOnce(new Error("cfg boom"));
+    await act(async () => {
+      rerender(<AutoBackupCard externalSyncVersion={1} />);
+    });
+
+    expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("cfg boom"));
+  });
 });

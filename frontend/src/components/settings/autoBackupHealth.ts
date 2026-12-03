@@ -6,6 +6,7 @@ import { openSettingsTab } from "@/stores/tabStore";
 import { GetAutoBackupSettings, GetAutoBackupStatus } from "../../../wailsjs/go/system/System";
 import { EventsOn } from "../../../wailsjs/runtime/runtime";
 import type { system } from "../../../wailsjs/go/models";
+import { errorMessage } from "@/lib/errorMessage";
 
 const AUTO_BACKUP_STATUS_EVENT = "autobackup:status";
 
@@ -62,7 +63,6 @@ export const useAutoBackupHealth = create<AutoBackupHealthState>((set, get) => (
 /** 读取当前自动备份配置与状态，同步全局健康态并在首次转异常时提示。 */
 export async function syncAutoBackupHealth(): Promise<void> {
   const [settings, status] = await Promise.all([GetAutoBackupSettings(), GetAutoBackupStatus()]);
-  if (!settings || !status) return;
   const becameUnhealthy = useAutoBackupHealth.getState().apply(settings, status);
   if (becameUnhealthy) {
     toast.warning(i18n.t("autoBackup.healthWarning"), {
@@ -80,8 +80,8 @@ export async function syncAutoBackupHealth(): Promise<void> {
  */
 export function useAutoBackupHealthSync(): void {
   const sync = useCallback(() => {
-    syncAutoBackupHealth().catch(() => {
-      // 启动阶段或配置未就绪时静默忽略，不打扰用户
+    syncAutoBackupHealth().catch((e: unknown) => {
+      toast.error(`${i18n.t("autoBackup.healthSyncFailed")}: ${errorMessage(e)}`);
     });
   }, []);
 

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import {
   AlertCircle,
@@ -17,13 +17,17 @@ import { Button, Card, CardContent, CardDescription, CardHeader, CardTitle, Conf
 import type { AsyncStatus } from "@/components/common/AsyncState";
 import type { WebDAVAuthType } from "@/components/settings/WebDAVConfigDialog";
 
+type LoadState = { status: AsyncStatus; error: string | null };
+
 interface BackupDestinationsCardProps {
+  localDirLoad: LoadState;
   localDir: string;
   localDirUpdating: boolean;
+  onRetryLocalDir: () => void;
   onPickLocalDir: () => void;
   onOpenLocalDir: () => void;
 
-  webdavLoad: { status: AsyncStatus; error: string | null };
+  webdavLoad: LoadState;
   webdavConfigured: boolean;
   webdavURL: string;
   webdavAuthType: WebDAVAuthType;
@@ -40,9 +44,45 @@ interface BackupDestinationsCardProps {
   onGitHubLogout: () => Promise<void> | void;
 }
 
+/** 行内的读取状态：读取中转圈，读取失败显示原因；读取成功才渲染 children（避免失败被当成「未配置」）。 */
+function RowLoadState({ load, children }: { load: LoadState; children: ReactNode }) {
+  const { t } = useTranslation();
+  if (load.status === "loading") {
+    return (
+      <span className="inline-flex items-center gap-1">
+        <Loader2 className="h-3 w-3 animate-spin" aria-hidden />
+        {t("asyncState.loading")}
+      </span>
+    );
+  }
+  if (load.status === "error") {
+    return (
+      <span className="inline-flex items-center gap-1 text-destructive" role="alert">
+        <AlertCircle className="h-3.5 w-3.5 shrink-0" aria-hidden />
+        <span className="truncate font-mono" title={load.error ?? ""}>
+          {load.error}
+        </span>
+      </span>
+    );
+  }
+  return <>{children}</>;
+}
+
+function RowRetryButton({ onClick, testId }: { onClick: () => void; testId: string }) {
+  const { t } = useTranslation();
+  return (
+    <Button type="button" variant="outline" size="sm" onClick={onClick} className="gap-1.5" data-testid={testId}>
+      <RotateCw className="h-3.5 w-3.5" aria-hidden />
+      {t("action.retry")}
+    </Button>
+  );
+}
+
 export function BackupDestinationsCard({
+  localDirLoad,
   localDir,
   localDirUpdating,
+  onRetryLocalDir,
   onPickLocalDir,
   onOpenLocalDir,
   webdavLoad,
@@ -89,44 +129,52 @@ export function BackupDestinationsCard({
               <div className="min-w-0 flex-1">
                 <div className="text-sm font-medium text-foreground">{t("backup.dest.localTitle")}</div>
                 <div className="mt-0.5 truncate text-xs text-muted-foreground">
-                  {localDir ? (
-                    <span className="font-mono" title={localDir}>
-                      {localDir}
-                    </span>
-                  ) : (
-                    t("backup.dest.notConfigured")
-                  )}
+                  <RowLoadState load={localDirLoad}>
+                    {localDir ? (
+                      <span className="font-mono" title={localDir}>
+                        {localDir}
+                      </span>
+                    ) : (
+                      t("backup.dest.notConfigured")
+                    )}
+                  </RowLoadState>
                 </div>
               </div>
               <div className="flex shrink-0 items-center gap-1.5">
-                {localDir && (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon-sm"
-                    onClick={onOpenLocalDir}
-                    aria-label={t("backup.dest.openFolder")}
-                    title={t("backup.dest.openFolder")}
-                  >
-                    <ExternalLink className="h-3.5 w-3.5" aria-hidden />
-                  </Button>
+                {localDirLoad.status === "error" ? (
+                  <RowRetryButton onClick={onRetryLocalDir} testId="dest-local-retry" />
+                ) : (
+                  <>
+                    {localDir && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-sm"
+                        onClick={onOpenLocalDir}
+                        aria-label={t("backup.dest.openFolder")}
+                        title={t("backup.dest.openFolder")}
+                      >
+                        <ExternalLink className="h-3.5 w-3.5" aria-hidden />
+                      </Button>
+                    )}
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={localDirUpdating || localDirLoad.status === "loading"}
+                      onClick={onPickLocalDir}
+                      className="gap-1.5"
+                      data-testid="dest-local-pick"
+                    >
+                      {localDirUpdating ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden />
+                      ) : (
+                        <FolderOpen className="h-3.5 w-3.5" aria-hidden />
+                      )}
+                      {localDir ? t("backup.dest.changeFolder") : t("backup.dest.chooseFolder")}
+                    </Button>
+                  </>
                 )}
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={localDirUpdating}
-                  onClick={onPickLocalDir}
-                  className="gap-1.5"
-                  data-testid="dest-local-pick"
-                >
-                  {localDirUpdating ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden />
-                  ) : (
-                    <FolderOpen className="h-3.5 w-3.5" aria-hidden />
-                  )}
-                  {localDir ? t("backup.dest.changeFolder") : t("backup.dest.chooseFolder")}
-                </Button>
               </div>
             </div>
 
@@ -143,40 +191,20 @@ export function BackupDestinationsCard({
                   )}
                 </div>
                 <div className="mt-0.5 truncate text-xs text-muted-foreground">
-                  {webdavLoad.status === "loading" ? (
-                    <span className="inline-flex items-center gap-1">
-                      <Loader2 className="h-3 w-3 animate-spin" aria-hidden />
-                      {t("asyncState.loading")}
-                    </span>
-                  ) : webdavLoad.status === "error" ? (
-                    <span className="inline-flex items-center gap-1 text-destructive" role="alert">
-                      <AlertCircle className="h-3.5 w-3.5 shrink-0" aria-hidden />
-                      <span className="truncate font-mono" title={webdavLoad.error ?? ""}>
-                        {webdavLoad.error}
+                  <RowLoadState load={webdavLoad}>
+                    {webdavConfigured ? (
+                      <span className="font-mono" title={webdavURL}>
+                        {webdavURL}
                       </span>
-                    </span>
-                  ) : webdavConfigured ? (
-                    <span className="font-mono" title={webdavURL}>
-                      {webdavURL}
-                    </span>
-                  ) : (
-                    t("backup.dest.notConfigured")
-                  )}
+                    ) : (
+                      t("backup.dest.notConfigured")
+                    )}
+                  </RowLoadState>
                 </div>
               </div>
               <div className="flex shrink-0 items-center gap-1.5">
                 {webdavLoad.status === "error" ? (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={onRetryWebDAVConfig}
-                    className="gap-1.5"
-                    data-testid="dest-webdav-retry"
-                  >
-                    <RotateCw className="h-3.5 w-3.5" aria-hidden />
-                    {t("action.retry")}
-                  </Button>
+                  <RowRetryButton onClick={onRetryWebDAVConfig} testId="dest-webdav-retry" />
                 ) : (
                   <>
                     <Button

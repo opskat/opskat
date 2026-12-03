@@ -1366,6 +1366,7 @@
     "parsing": "正在解析文件…",
     "savingTemplate": "正在保存模板…",
     "detectedLocal": "已检测到本机配置",
+    "detectFailed": "检测本地配置失败",
     "importDetected": "导入本机配置",
     "chooseOtherFile": "选择其他文件…",
     "chooseFile": "选择文件…",
@@ -1656,6 +1657,7 @@
     "healthWarning": "后台自动备份执行异常，请前往设置检查备份目标状态。",
     "healthViewAction": "查看详情",
     "healthErrorLabel": "自动备份存在异常",
+    "healthSyncFailed": "读取自动备份状态失败",
     "error": {
       "failed": "写入失败",
       "folder_missing": "文件夹不存在",

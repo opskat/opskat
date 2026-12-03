@@ -247,4 +247,30 @@ describe("BackupSection unified destinations & snapshot restore", () => {
     await user.click(await screen.findByTestId("dest-webdav-clear-confirm"));
     await waitFor(() => expect(ClearWebDAVConfig).toHaveBeenCalledOnce());
   });
+
+  it("shows a failed auto-backup settings load as an error, not as an unconfigured local folder", async () => {
+    const user = userEvent.setup();
+    vi.mocked(GetAutoBackupSettings).mockRejectedValue(new Error("cfg boom"));
+
+    render(<BackupSection />);
+
+    const localRow = await screen.findByTestId("dest-row-local");
+    expect(await within(localRow).findByText("cfg boom")).toBeInTheDocument();
+    expect(within(localRow).queryByText("backup.dest.notConfigured")).toBeNull();
+
+    await user.click(screen.getByTestId("snapshot-tab-local"));
+    const snapshots = screen.getByTestId("backup-snapshots-card");
+    expect(within(snapshots).getByTestId("async-state-error")).toHaveTextContent("cfg boom");
+    expect(within(snapshots).queryByText("backup.unconfiguredLocal")).toBeNull();
+  });
+
+  it("shows a failed WebDAV config load as an error in the snapshot list, not as unconfigured", async () => {
+    vi.mocked(GetWebDAVConfig).mockRejectedValue(new Error("dav cfg boom"));
+
+    render(<BackupSection />);
+
+    const snapshots = await screen.findByTestId("backup-snapshots-card");
+    expect(await within(snapshots).findByTestId("async-state-error")).toHaveTextContent("dav cfg boom");
+    expect(within(snapshots).queryByText("backup.unconfiguredWebDAV")).toBeNull();
+  });
 });

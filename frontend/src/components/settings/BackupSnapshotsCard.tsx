@@ -11,10 +11,15 @@ import { formatBytes } from "@/lib/formatBytes";
 
 export type SnapshotSourceTab = "webdav" | "gist" | "local";
 
+type LoadState = { status: AsyncStatus; error: string | null };
+
 interface BackupSnapshotsCardProps {
   activeTab: SnapshotSourceTab;
   onActiveTabChange: (tab: SnapshotSourceTab) => void;
 
+  /** Loading the stored WebDAV config — until it succeeds, "not configured" is unknown. */
+  webdavConfigLoad: LoadState;
+  onRetryWebDAVConfig: () => void;
   webdavConfigured: boolean;
   webdavBackups: backup_svc.WebDAVBackupInfo[];
   webdavLoad: { status: AsyncStatus; error: string | null };
@@ -31,6 +36,9 @@ interface BackupSnapshotsCardProps {
   onRestoreGist: (gist: backup_svc.GistInfo) => void;
   onSignInGitHub: () => void;
 
+  /** Loading the auto-backup settings that hold the local folder — until it succeeds, "not configured" is unknown. */
+  localDirLoad: LoadState;
+  onRetryLocalDir: () => void;
   localDir: string;
   localBackups: system.LocalAutoBackupInfo[];
   localLoad: { status: AsyncStatus; error: string | null };
@@ -52,6 +60,8 @@ function safeFormatDateTime(iso?: string): string {
 export function BackupSnapshotsCard({
   activeTab,
   onActiveTabChange,
+  webdavConfigLoad,
+  onRetryWebDAVConfig,
   webdavConfigured,
   webdavBackups,
   webdavLoad,
@@ -66,6 +76,8 @@ export function BackupSnapshotsCard({
   onBackupToGist,
   onRestoreGist,
   onSignInGitHub,
+  localDirLoad,
+  onRetryLocalDir,
   localDir,
   localBackups,
   localLoad,
@@ -192,7 +204,14 @@ export function BackupSnapshotsCard({
           </div>
 
           {activeTab === "webdav" &&
-            (!webdavConfigured ? (
+            (webdavConfigLoad.status !== "ready" ? (
+              <AsyncState
+                status={webdavConfigLoad.status}
+                error={webdavConfigLoad.error}
+                onRetry={onRetryWebDAVConfig}
+                className="rounded-lg border border-border py-8"
+              />
+            ) : !webdavConfigured ? (
               <div className="flex flex-col items-center gap-2 rounded-lg border border-dashed border-border py-8 text-center">
                 <Cloud className="h-5 w-5 text-muted-foreground" aria-hidden />
                 <p className="text-xs text-muted-foreground">{t("backup.unconfiguredWebDAV")}</p>
@@ -346,7 +365,14 @@ export function BackupSnapshotsCard({
             ))}
 
           {activeTab === "local" &&
-            (!localDir ? (
+            (localDirLoad.status !== "ready" ? (
+              <AsyncState
+                status={localDirLoad.status}
+                error={localDirLoad.error}
+                onRetry={onRetryLocalDir}
+                className="rounded-lg border border-border py-8"
+              />
+            ) : !localDir ? (
               <div className="flex flex-col items-center gap-2 rounded-lg border border-dashed border-border py-8 text-center">
                 <FolderOpen className="h-5 w-5 text-muted-foreground" aria-hidden />
                 <p className="text-xs text-muted-foreground">{t("backup.unconfiguredLocal")}</p>

@@ -221,4 +221,24 @@ describe("ImportSection", () => {
 
     unregisterTerminal();
   });
+
+  it("shows a failed local-config detection instead of treating it as not detected", async () => {
+    vi.mocked(DetectImportSource).mockImplementation(async (id: string) => {
+      if (id === "tabby") throw new Error("permission denied");
+      return id === "ssh_config" ? ["/home/user/.ssh/config"] : [];
+    });
+
+    renderSection();
+
+    const tabbyCard = await screen.findByTestId("import-source-tabby");
+    const failure = await within(tabbyCard).findByTestId("import-detect-error-tabby");
+    expect(failure).toHaveTextContent("import.detectFailed");
+    expect(failure).toHaveAttribute("title", "permission denied");
+    // Manual import stays available
+    expect(within(tabbyCard).getByTestId("import-manual-btn-tabby")).toBeEnabled();
+    // Other sources are unaffected
+    expect(
+      within(screen.getByTestId("import-source-ssh_config")).getByTestId("import-detected-ssh_config")
+    ).toBeInTheDocument();
+  });
 });

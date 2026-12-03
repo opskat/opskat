@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { SystemStatusSection } from "../SystemStatusSection";
 import { ExtensionSection } from "../ExtensionSection";
 import { NetworkSection } from "../NetworkSection";
@@ -169,7 +169,8 @@ describe("settings load states", () => {
         .mockRejectedValueOnce(new Error("解密 WebDAV 密码失败: bad key"))
         .mockResolvedValueOnce(system.WebDAVStoredConfig.createFrom({ url: "https://dav", configured: true }));
       await renderAwait(<BackupSection />);
-      expect(screen.getByRole("alert")).toHaveTextContent("解密 WebDAV 密码失败: bad key");
+      const webdavRow = screen.getByTestId("dest-row-webdav");
+      expect(within(webdavRow).getByRole("alert")).toHaveTextContent("解密 WebDAV 密码失败: bad key");
       expect(screen.queryByText("https://dav")).toBeNull();
 
       await act(async () => {

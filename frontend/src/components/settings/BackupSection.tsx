@@ -83,6 +83,10 @@ export function BackupSection() {
 
   // Auto-backup coordination (shared localDir & enabled targets for impact warnings)
   const [autoBackupSettings, setAutoBackupSettings] = useState<system.AutoBackupSettings | null>(null);
+  const [autoBackupMetaLoad, setAutoBackupMetaLoad] = useState<{ status: AsyncStatus; error: string | null }>({
+    status: "loading",
+    error: null,
+  });
   const [autoBackupSyncVersion, setAutoBackupSyncVersion] = useState(0);
   const [localDirUpdating, setLocalDirUpdating] = useState(false);
 
@@ -125,10 +129,10 @@ export function BackupSection() {
   // Load auto-backup settings (for Destinations localDir & Clear/Logout impact checks)
   const loadAutoBackupMeta = useCallback(async () => {
     try {
-      const s = await GetAutoBackupSettings();
-      if (s) setAutoBackupSettings(s);
-    } catch {
-      // AutoBackupCard surfaces its own load error
+      setAutoBackupSettings(await GetAutoBackupSettings());
+      setAutoBackupMetaLoad({ status: "ready", error: null });
+    } catch (e: unknown) {
+      setAutoBackupMetaLoad({ status: "error", error: errorMessage(e) });
     }
   }, []);
 
@@ -137,6 +141,11 @@ export function BackupSection() {
       await loadAutoBackupMeta();
     })();
   }, [loadAutoBackupMeta]);
+
+  const retryAutoBackupMeta = () => {
+    setAutoBackupMetaLoad({ status: "loading", error: null });
+    void loadAutoBackupMeta();
+  };
 
   // Load GitHub token on mount
   useEffect(() => {
@@ -536,6 +545,8 @@ export function BackupSection() {
     <>
       {/* 1. Shared Backup Destinations */}
       <BackupDestinationsCard
+        localDirLoad={autoBackupMetaLoad}
+        onRetryLocalDir={retryAutoBackupMeta}
         localDir={localDir}
         localDirUpdating={localDirUpdating}
         onPickLocalDir={() => void handlePickLocalDir()}
@@ -574,6 +585,8 @@ export function BackupSection() {
       <BackupSnapshotsCard
         activeTab={activeSnapshotTab}
         onActiveTabChange={setActiveSnapshotTab}
+        webdavConfigLoad={webdavConfigLoad}
+        onRetryWebDAVConfig={retryWebDAVConfig}
         webdavConfigured={webdavConfigured}
         webdavBackups={webdavBackups}
         webdavLoad={webdavLoad}
@@ -588,6 +601,8 @@ export function BackupSection() {
         onBackupToGist={handleGistPush}
         onRestoreGist={handleRestoreGist}
         onSignInGitHub={() => void handleGitHubLogin()}
+        localDirLoad={autoBackupMetaLoad}
+        onRetryLocalDir={retryAutoBackupMeta}
         localDir={localDir}
         localBackups={localBackups}
         localLoad={localLoad}

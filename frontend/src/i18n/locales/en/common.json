@@ -1366,6 +1366,7 @@
     "parsing": "Parsing files…",
     "savingTemplate": "Saving template…",
     "detectedLocal": "Local config detected",
+    "detectFailed": "Couldn't check for a local config",
     "importDetected": "Import local config",
     "chooseOtherFile": "Choose another file…",
     "chooseFile": "Choose file…",
@@ -1656,6 +1657,7 @@
     "healthWarning": "Background automatic backup encountered an error. Check your backup destinations in Settings.",
     "healthViewAction": "View details",
     "healthErrorLabel": "Automatic backup has errors",
+    "healthSyncFailed": "Couldn't read the automatic backup status",
     "error": {
       "failed": "Write failed",
       "folder_missing": "Folder not found",
