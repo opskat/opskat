@@ -213,9 +213,11 @@ func (rdpImportTarget) MergeOverwrite(existing *asset_entity.Asset, entry *Parse
 		Height:    p.Height,
 		Clipboard: p.Clipboard,
 	}
-	if oldCfg, err := existing.GetRDPConfig(); err == nil && oldCfg != nil {
-		mergeRDPConfigOnOverwrite(oldCfg, rdpCfg)
+	oldCfg, err := existing.GetRDPConfig()
+	if err != nil {
+		return fmt.Errorf("读取已有配置失败: %w", err)
 	}
+	mergeRDPConfigOnOverwrite(oldCfg, rdpCfg)
 	if rdpCfg.Width == 0 {
 		rdpCfg.Width = 1280
 	}
@@ -232,15 +234,12 @@ func (rdpImportTarget) MergeOverwrite(existing *asset_entity.Asset, entry *Parse
 	return nil
 }
 
-func (rdpImportTarget) ResolveReferences(context.Context, []*asset_entity.Asset, map[string]int64, map[int64]*asset_entity.Asset, []pendingReference) []int64 {
-	return nil
+func (rdpImportTarget) ResolveReferences(context.Context, []*asset_entity.Asset, map[string]int64, map[int64]*asset_entity.Asset, []pendingReference) ([]int64, error) {
+	return nil, nil
 }
 
 // mergeRDPConfigOnOverwrite 覆盖导入 RDP 时非破坏性地保留既有认证与扩展字段（Proxy/ProxyChain/SSHAssetID/未指定分辨率）。
 func mergeRDPConfigOnOverwrite(oldCfg, newCfg *asset_entity.RDPConfig) {
-	if oldCfg == nil || newCfg == nil {
-		return
-	}
 	newHasAuthMaterial := newCfg.Password != "" || newCfg.CredentialID != 0
 	if !newHasAuthMaterial {
 		newCfg.Password = oldCfg.Password

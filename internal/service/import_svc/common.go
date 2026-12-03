@@ -4,9 +4,6 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/cago-frame/cago/pkg/logger"
-	"go.uber.org/zap"
-
 	"github.com/opskat/opskat/internal/model/entity/asset_entity"
 	"github.com/opskat/opskat/internal/service/asset_svc"
 	"github.com/opskat/opskat/internal/service/credential_svc"
@@ -126,7 +123,7 @@ func (sshImportTarget) ResolveReferences(
 	refNameToID map[string]int64,
 	writtenAssets map[int64]*asset_entity.Asset,
 	refs []pendingReference,
-) []int64 {
+) ([]int64, error) {
 	var updatedIDs []int64
 	for _, ref := range refs {
 		jumpAssetID, ok := refNameToID[ref.jumpHostRef]
@@ -136,34 +133,24 @@ func (sshImportTarget) ResolveReferences(
 		if jumpAssetID == 0 || jumpAssetID == ref.assetID {
 			continue
 		}
+		// pendingRefs 只登记本批已写入的资产，writtenAssets 必然命中
 		asset := writtenAssets[ref.assetID]
-		if asset == nil {
-			var err error
-			asset, err = asset_svc.Asset().Get(ctx, ref.assetID)
-			if err != nil || asset == nil {
-				continue
-			}
-		}
 		sshCfg, err := asset.GetSSHConfig()
 		if err != nil {
-			continue
+			return nil, fmt.Errorf("回填跳板机失败（%s）: %w", asset.Name, err)
 		}
 		sshCfg.JumpHostID = jumpAssetID
 		if err := asset.SetSSHConfig(sshCfg); err != nil {
-			continue
+			return nil, fmt.Errorf("回填跳板机失败（%s）: %w", asset.Name, err)
 		}
 		if err := asset_svc.Asset().UpdateWithinTransaction(ctx, asset); err != nil {
-			logger.Ctx(ctx).Warn("update asset jump host after import",
-				zap.Int64("assetID", asset.ID),
-				zap.Int64("jumpHostID", jumpAssetID),
-				zap.Error(err))
-			continue
+			return nil, fmt.Errorf("回填跳板机失败（%s）: %w", asset.Name, err)
 		}
 		if ref.wasExisting {
 			updatedIDs = append(updatedIDs, asset.ID)
 		}
 	}
-	return updatedIDs
+	return updatedIDs, nil
 }
 
 func buildSSHConfigFromPayload(p *sshImportPayload) *asset_entity.SSHConfig {

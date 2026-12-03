@@ -9,6 +9,7 @@ import (
 	"github.com/opskat/opskat/internal/model/entity/asset_entity"
 	"github.com/opskat/opskat/internal/model/entity/group_entity"
 	"github.com/opskat/opskat/internal/pkg/dbutil"
+	"github.com/opskat/opskat/internal/repository/asset_repo"
 	. "github.com/smartystreets/goconvey/convey"
 )
 
@@ -432,5 +433,46 @@ Host web
 		webCfg, err := assetRepo.assets[2].GetSSHConfig()
 		So(err, ShouldBeNil)
 		So(webCfg.JumpHostID, ShouldEqual, 1)
+	})
+}
+
+// failingUpdateAssetRepo 让 Update 失败，模拟跳板机回填写库出错
+type failingUpdateAssetRepo struct {
+	*windTermAssetRepo
+}
+
+func (failingUpdateAssetRepo) Update(context.Context, *asset_entity.Asset) error {
+	return errors.New("disk I/O error")
+}
+
+func TestJumpHostBackfillFailureIsSurfaced(t *testing.T) {
+	Convey("跳板机回填写库失败时整批导入报错，不再记为导入成功", t, func() {
+		memRepo, _ := setupMemoryRepos(t)
+		asset_repo.RegisterAsset(failingUpdateAssetRepo{windTermAssetRepo: memRepo})
+
+		res, err := runImport(testTxCtx(), SourceIDSSHConfig, sshConfigFile(`
+Host bastion
+  HostName 10.0.0.1
+  User ops
+
+Host web
+  HostName 10.0.0.2
+  User ops
+  ProxyJump bastion
+`), []int{0, 1}, ImportOptions{})
+		So(err, ShouldNotBeNil)
+		So(err.Error(), ShouldContainSubstring, "disk I/O error")
+		So(res, ShouldBeNil)
+	})
+}
+
+func TestRDPOverwriteUnreadableExistingConfig(t *testing.T) {
+	Convey("覆盖 RDP 时已有配置无法解析则报错，不静默丢弃旧配置", t, func() {
+		existing := &asset_entity.Asset{ID: 1, Name: "old", Type: asset_entity.AssetTypeRDP, Config: "{broken"}
+		entry := &ParsedEntry{Name: "new", payload: &rdpImportPayload{Host: "10.0.0.1", Port: 3389, Username: "admin"}}
+
+		err := rdpImportTarget{}.MergeOverwrite(existing, entry, "new", 0)
+		So(err, ShouldNotBeNil)
+		So(existing.Config, ShouldEqual, "{broken")
 	})
 }

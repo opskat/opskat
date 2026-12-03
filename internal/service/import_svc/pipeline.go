@@ -160,7 +160,9 @@ type importTarget interface {
 	PrepareEntry(entry *ParsedEntry) error
 	BuildNewAsset(entry *ParsedEntry, name string, groupID int64) (*asset_entity.Asset, error)
 	MergeOverwrite(existing *asset_entity.Asset, entry *ParsedEntry, name string, groupID int64) error
-	ResolveReferences(ctx context.Context, existingAll []*asset_entity.Asset, refNameToID map[string]int64, writtenAssets map[int64]*asset_entity.Asset, refs []pendingReference) []int64
+	// ResolveReferences 回填跨资产引用，返回需在提交后失效连接的已有资产 ID；
+	// 任何写库错误都会使整批事务回滚。
+	ResolveReferences(ctx context.Context, existingAll []*asset_entity.Asset, refNameToID map[string]int64, writtenAssets map[int64]*asset_entity.Asset, refs []pendingReference) ([]int64, error)
 }
 
 // previewImporter 使用统一管道生成导入预览（不写库）。
@@ -404,7 +406,11 @@ func executeImporter(ctx context.Context, imp Importer, files []SourceFile, sele
 
 		// 第二轮：回填跨资产引用（如 SSH JumpHost）
 		if len(pendingRefs) > 0 {
-			for _, id := range batch.target.ResolveReferences(txCtx, existingIdx.all, refNameToID, writtenAssets, pendingRefs) {
+			updatedIDs, err := batch.target.ResolveReferences(txCtx, existingIdx.all, refNameToID, writtenAssets, pendingRefs)
+			if err != nil {
+				return err
+			}
+			for _, id := range updatedIDs {
 				markUpdated(id)
 			}
 		}
