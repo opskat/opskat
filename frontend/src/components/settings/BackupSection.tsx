@@ -76,9 +76,9 @@ export function BackupSection() {
   const [exportDialogMode, setExportDialogMode] = useState<"file" | "gist" | "webdav">("file");
   const [webdavDialogOpen, setWebdavDialogOpen] = useState(false);
 
-  // Restore dialog (local file, WebDAV, Gist, local auto-backup share one dialog)
+  // Restore dialog (local file, WebDAV, Gist, local auto-backup share one dialog).
+  // Mounted only while open: closing drops the source and the dialog's password / decrypted summary.
   const [importSource, setImportSource] = useState<BackupImportSource | null>(null);
-  const [importOpen, setImportOpen] = useState(false);
   const [importSeq, setImportSeq] = useState(0);
 
   // Auto-backup coordination (shared localDir & enabled targets for impact warnings)
@@ -317,7 +317,6 @@ export function BackupSection() {
   const openImport = (source: BackupImportSource) => {
     setImportSource(source);
     setImportSeq((n) => n + 1);
-    setImportOpen(true);
   };
 
   // --- Destinations handlers ---
@@ -634,7 +633,14 @@ export function BackupSection() {
 
       {/* Unified Restore Dialog */}
       {importSource && (
-        <BackupImportDialog key={importSeq} open={importOpen} onOpenChange={setImportOpen} source={importSource} />
+        <BackupImportDialog
+          key={importSeq}
+          open
+          onOpenChange={(next) => {
+            if (!next) setImportSource(null);
+          }}
+          source={importSource}
+        />
       )}
 
       {/* GitHub Device Flow Dialog */}

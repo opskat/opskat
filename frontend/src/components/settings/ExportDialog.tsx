@@ -135,6 +135,10 @@ export function ExportDialog({
         setPassword("");
       }
       setShowPassword(false);
+    } else {
+      // 关闭即清掉密码，不让它留在已关闭的弹窗状态里。
+      setPassword("");
+      setShowPassword(false);
     }
   }
 
