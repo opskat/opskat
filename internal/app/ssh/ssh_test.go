@@ -7,25 +7,20 @@ import (
 	"github.com/opskat/opskat/internal/service/ssh_svc"
 )
 
-func TestChangeSSHDirectoryReturnsSessionNotFoundForUnknownID(t *testing.T) {
+func TestSyncCallsReturnSessionNotFoundForUnknownID(t *testing.T) {
 	s := &SSH{manager: ssh_svc.NewManager()}
-	err := s.ChangeSSHDirectory("nonexistent", "/tmp")
-	if err == nil {
-		t.Fatal("expected error, got nil")
-	}
-	if err.Error() != dirsync.CodeSessionNotFound {
-		t.Fatalf("expected SessionNotFound code, got %q", err.Error())
-	}
-}
 
-func TestEnableSSHSyncReturnsSessionNotFoundForUnknownID(t *testing.T) {
-	s := &SSH{manager: ssh_svc.NewManager()}
-	err := s.EnableSSHSync("nonexistent")
-	if err == nil {
-		t.Fatal("expected error, got nil")
-	}
-	if err.Error() != dirsync.CodeSessionNotFound {
-		t.Fatalf("expected SessionNotFound code, got %q", err.Error())
+	for name, call := range map[string]func() error{
+		"ChangeSSHDirectory": func() error { return s.ChangeSSHDirectory("nonexistent", "/tmp") },
+		"EnableSSHSync":      func() error { return s.EnableSSHSync("nonexistent") },
+	} {
+		err := call()
+		if err == nil {
+			t.Fatalf("%s: expected error, got nil", name)
+		}
+		if err.Error() != dirsync.CodeSessionNotFound {
+			t.Fatalf("%s: expected SessionNotFound code, got %q", name, err.Error())
+		}
 	}
 }
 

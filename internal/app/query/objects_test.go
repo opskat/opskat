@@ -230,22 +230,6 @@ func TestGridEditStatementsAreProducedByTheDriver(t *testing.T) {
 	assert.Empty(t, sessions[0].Statements())
 }
 
-// 没有声明表格编辑的驱动明确报「不支持」，且不执行任何语句。
-func TestGridEditStatementsRefusedWhenTheDriverDoesNotDeclareGridEdit(t *testing.T) {
-	fake := dbdrivertest.NewFake()
-	dbdrivertest.Register(t, fake)
-	q := newPanelQuery(t, &asset_entity.DatabaseConfig{Driver: "fakedb", Host: "h", Port: 7777})
-
-	_, err := q.GetGridEditStatements(1, "", "events", dbdriver.GridEditRequest{
-		Columns: []string{"id"}, Deletes: []map[string]any{{"id": float64(1)}},
-	})
-	require.ErrorIs(t, err, dbdriver.ErrUnsupported)
-	for _, s := range fake.Sessions() {
-		assert.Empty(t, s.Statements())
-		assert.Empty(t, s.TableCalls())
-	}
-}
-
 // 导入的语句由驱动在自己的会话上生成：前端发来的请求（JSON，键名与前端一致）原样到达驱动，驱动
 // 给的语句原样返回，没有任何语句被执行。
 func TestImportStatementsAreProducedByTheDriver(t *testing.T) {
@@ -274,22 +258,6 @@ func TestImportStatementsAreProducedByTheDriver(t *testing.T) {
 		ExtendedInsert: true, MaxStatementSizeKB: 64,
 	}}}, sessions[0].TableCalls())
 	assert.Empty(t, sessions[0].Statements())
-}
-
-// 没有声明导入的驱动明确报「不支持」，且不执行任何语句。
-func TestImportStatementsRefusedWhenTheDriverDoesNotDeclareImport(t *testing.T) {
-	fake := dbdrivertest.NewFake()
-	dbdrivertest.Register(t, fake)
-	q := newPanelQuery(t, &asset_entity.DatabaseConfig{Driver: "fakedb", Host: "h", Port: 7777})
-
-	_, err := q.GetImportStatements(1, "", "events", dbdriver.ImportRequest{
-		Mode: dbdriver.ImportAppend, Columns: []string{"id"}, Rows: [][]dbdriver.ImportValue{{{Kind: dbdriver.ImportText, Text: "1"}}},
-	})
-	require.ErrorIs(t, err, dbdriver.ErrUnsupported)
-	for _, s := range fake.Sessions() {
-		assert.Empty(t, s.Statements())
-		assert.Empty(t, s.TableCalls())
-	}
 }
 
 // 建表、删表、清空、建库的语句由驱动在自己的会话上生成：前端发来的请求（JSON，键名与前端一致）
@@ -337,26 +305,6 @@ func TestSchemaStatementsAreProducedByTheDriver(t *testing.T) {
 			Name: "reports", Options: map[string]string{"collation": "c"},
 		}},
 	}, calls)
-}
-
-// 没有声明对应功能的驱动明确报「不支持」，且不执行任何语句。
-func TestSchemaStatementsRefusedWhenTheDriverDoesNotDeclareThem(t *testing.T) {
-	fake := dbdrivertest.NewFake()
-	dbdrivertest.Register(t, fake)
-	q := newPanelQuery(t, &asset_entity.DatabaseConfig{Driver: "fakedb", Host: "h", Port: 7777})
-
-	_, err := q.GetCreateTableStatements(1, "", dbdriver.CreateTableRequest{Name: "t"})
-	require.ErrorIs(t, err, dbdriver.ErrUnsupported)
-	_, err = q.GetDropTableStatements(1, "", "t")
-	require.ErrorIs(t, err, dbdriver.ErrUnsupported)
-	_, err = q.GetTruncateTableStatements(1, "", "t")
-	require.ErrorIs(t, err, dbdriver.ErrUnsupported)
-	_, err = q.GetCreateDatabaseStatements(1, "", dbdriver.CreateDatabaseRequest{Name: "d"})
-	require.ErrorIs(t, err, dbdriver.ErrUnsupported)
-	for _, s := range fake.Sessions() {
-		assert.Empty(t, s.Statements())
-		assert.Empty(t, s.TableCalls())
-	}
 }
 
 // 改表：对话框打开时的表与改表语句都由驱动在自己的会话上给出；前端发来的请求（JSON，键名与前端
@@ -451,18 +399,53 @@ func TestExecuteTableImportRefusesForeignKeyToggleTheDriverDoesNotDeclare(t *tes
 	}
 }
 
-// 没有声明复制 / 导出为 SQL 的驱动明确报「不支持」，且不执行任何语句。
-func TestRowStatementsRefusedWhenTheDriverDoesNotDeclareThem(t *testing.T) {
-	fake := dbdrivertest.NewFake()
-	dbdrivertest.Register(t, fake)
-	q := newPanelQuery(t, &asset_entity.DatabaseConfig{Driver: "fakedb", Host: "h", Port: 7777})
+// 驱动没声明某项能力（行语句、表格编辑、导入、建表/删表/清空/建库）时，绑定明确报「不支持」，
+// 且不在驱动会话上执行任何语句。
+func TestStatementsRefusedWhenTheDriverDoesNotDeclareThem(t *testing.T) {
+	cases := map[string]func(q *Query) []error{
+		"row statements": func(q *Query) []error {
+			_, err := q.GetRowStatements(1, "", "events", dbdriver.RowStatementsRequest{
+				Kind: dbdriver.RowInsert, Columns: []string{"id"}, Rows: []map[string]any{{"id": float64(1)}},
+			})
+			return []error{err}
+		},
+		"grid edit": func(q *Query) []error {
+			_, err := q.GetGridEditStatements(1, "", "events", dbdriver.GridEditRequest{
+				Columns: []string{"id"}, Deletes: []map[string]any{{"id": float64(1)}},
+			})
+			return []error{err}
+		},
+		"import": func(q *Query) []error {
+			_, err := q.GetImportStatements(1, "", "events", dbdriver.ImportRequest{
+				Mode: dbdriver.ImportAppend, Columns: []string{"id"}, Rows: [][]dbdriver.ImportValue{{{Kind: dbdriver.ImportText, Text: "1"}}},
+			})
+			return []error{err}
+		},
+		"schema statements": func(q *Query) []error {
+			var errs []error
+			_, err := q.GetCreateTableStatements(1, "", dbdriver.CreateTableRequest{Name: "t"})
+			errs = append(errs, err)
+			_, err = q.GetDropTableStatements(1, "", "t")
+			errs = append(errs, err)
+			_, err = q.GetTruncateTableStatements(1, "", "t")
+			errs = append(errs, err)
+			_, err = q.GetCreateDatabaseStatements(1, "", dbdriver.CreateDatabaseRequest{Name: "d"})
+			return append(errs, err)
+		},
+	}
+	for name, call := range cases {
+		t.Run(name, func(t *testing.T) {
+			fake := dbdrivertest.NewFake()
+			dbdrivertest.Register(t, fake)
+			q := newPanelQuery(t, &asset_entity.DatabaseConfig{Driver: "fakedb", Host: "h", Port: 7777})
 
-	_, err := q.GetRowStatements(1, "", "events", dbdriver.RowStatementsRequest{
-		Kind: dbdriver.RowInsert, Columns: []string{"id"}, Rows: []map[string]any{{"id": float64(1)}},
-	})
-	require.ErrorIs(t, err, dbdriver.ErrUnsupported)
-	for _, s := range fake.Sessions() {
-		assert.Empty(t, s.Statements())
-		assert.Empty(t, s.TableCalls())
+			for _, err := range call(q) {
+				require.ErrorIs(t, err, dbdriver.ErrUnsupported)
+			}
+			for _, s := range fake.Sessions() {
+				assert.Empty(t, s.Statements())
+				assert.Empty(t, s.TableCalls())
+			}
+		})
 	}
 }

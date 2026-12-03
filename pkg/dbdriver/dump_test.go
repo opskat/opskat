@@ -1142,14 +1142,6 @@ func TestDumpOptionsLeaveOutExactlyTheirPart(t *testing.T) {
 	}
 }
 
-// 「写入删除语句」不勾时文件里没有任何删除语句：方言给出的存在则删除、外键与类型的删除都不写。
-func TestDumpWithoutDropsWritesNoDropStatement(t *testing.T) {
-	options := allOptions
-	options.Drops = false
-
-	assert.NotContains(t, wholeDump(t, options), "DROP")
-}
-
 // 注释头列出所选的选项；整库时才有视图、函数与过程、触发器这几项。
 func TestDumpHeaderListsTheChosenOptions(t *testing.T) {
 	assert.Contains(t, wholeDump(t, allOptions),

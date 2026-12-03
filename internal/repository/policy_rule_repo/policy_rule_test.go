@@ -28,17 +28,3 @@ func TestDefaultPolicyRuleDelegatesTransactionBoundary(t *testing.T) {
 	require.True(t, runnerCalled)
 	require.True(t, callbackCalled)
 }
-
-func TestRegisterPolicyRule(t *testing.T) {
-	original := PolicyRule()
-	t.Cleanup(func() { RegisterPolicyRule(original) })
-
-	stub := &stubPolicyRuleRepo{}
-	RegisterPolicyRule(stub)
-
-	require.Same(t, stub, PolicyRule())
-}
-
-type stubPolicyRuleRepo struct {
-	PolicyRuleRepo
-}

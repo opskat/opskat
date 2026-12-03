@@ -238,32 +238,25 @@ func TestGenericDefaultPolicyIsCopiedFromTheCustomType(t *testing.T) {
 	assert.Contains(t, err.Error(), "deleted-type")
 }
 
-func TestGenericApplyCreateArgsUsesCustomTypeIconWhenEmpty(t *testing.T) {
+// 空 icon（经 opsctl 不传 --icon 新建）填自定义类型的 icon；显式给的 icon 保留。
+func TestGenericApplyCreateArgsIcon(t *testing.T) {
 	env := setupGeneric(t)
 
-	a := env.newAsset(t)
-	// Icon is empty when creating via opsctl without --icon
-	a.Icon = ""
+	for name, tc := range map[string]struct{ icon, want string }{
+		"empty icon takes the custom type's": {"", "gauge-circle"},
+		"explicit icon is preserved":         {"globe", "globe"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := env.newAsset(t)
+			a.Icon = tc.icon
 
-	prepared, err := PrepareCreate(env.ctx, a, map[string]any{"host": "g.internal", "token": "s3cret"})
-	require.NoError(t, err)
-	require.NoError(t, prepared.Handler.ApplyCreateArgs(env.ctx, a, prepared.Config))
+			prepared, err := PrepareCreate(env.ctx, a, map[string]any{"host": "g.internal", "token": "s3cret"})
+			require.NoError(t, err)
+			require.NoError(t, prepared.Handler.ApplyCreateArgs(env.ctx, a, prepared.Config))
 
-	assert.Equal(t, "gauge-circle", a.Icon, "empty icon should be set to custom type's icon")
-}
-
-func TestGenericApplyCreateArgsPreservesExplicitIcon(t *testing.T) {
-	env := setupGeneric(t)
-
-	a := env.newAsset(t)
-	// Icon is explicitly set via --icon
-	a.Icon = "globe"
-
-	prepared, err := PrepareCreate(env.ctx, a, map[string]any{"host": "g.internal", "token": "s3cret"})
-	require.NoError(t, err)
-	require.NoError(t, prepared.Handler.ApplyCreateArgs(env.ctx, a, prepared.Config))
-
-	assert.Equal(t, "globe", a.Icon, "explicit icon should be preserved")
+			assert.Equal(t, tc.want, a.Icon)
+		})
+	}
 }
 
 // --- 宿主连接字段（Design decision 20）：HTTP 方式的通用资产与内置类型一样，能经

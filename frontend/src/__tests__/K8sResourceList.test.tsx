@@ -273,9 +273,11 @@ describe("K8s resource list", () => {
   });
 
   // Rendering the page with 5000 rows takes about 1s on an idle machine; the budget allows for heavily loaded CI hosts.
-  it("virtualises a 5000 row list", async () => {
+  it("virtualises a 2000 row list", async () => {
     const user = userEvent.setup();
-    const pods = Array.from({ length: 5000 }, (_, i) => ({ name: `pod-${String(i).padStart(4, "0")}` }));
+    // 2000 rows is already far more than the grid can mount; the count only has to
+    // be large enough that "not all of them rendered" is a real assertion.
+    const pods = Array.from({ length: 2000 }, (_, i) => ({ name: `pod-${String(i).padStart(4, "0")}` }));
     mockPods(() => podTable(pods));
     render(<K8sClusterPage asset={asset(nextId++)} />);
     await openPods(user);
@@ -283,7 +285,7 @@ describe("K8s resource list", () => {
     const rendered = screen.getAllByTestId("k8s-row").length;
     expect(rendered).toBeGreaterThan(0);
     expect(rendered).toBeLessThan(500);
-    expect(screen.getByText("5000")).toBeInTheDocument();
+    expect(screen.getByText("2000")).toBeInTheDocument();
   }, 20_000);
 
   it("opens the detail tab when a row is clicked", async () => {

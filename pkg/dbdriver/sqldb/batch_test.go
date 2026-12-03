@@ -209,25 +209,35 @@ func TestExecuteBatchStopsOnCancellationAndStillRestoresForeignKeyChecks(t *test
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
-// 方言给不出关闭外键检查的语句时以 ErrUnsupported 拒绝，不执行任何语句。
-func TestExecuteBatchRefusesForeignKeyChecksTheDialectCannotDisable(t *testing.T) {
-	session, mock := newMockSession(t)
-
-	_, err := session.ExecuteBatch(context.Background(), dbdriver.BatchRequest{
-		Statements: []string{"INSERT INTO users VALUES (1);"}, DisableForeignKeyChecks: true, Table: "users",
-	})
-	require.ErrorIs(t, err, dbdriver.ErrUnsupported)
-	require.NoError(t, mock.ExpectationsWereMet())
-}
-
-// 关闭外键检查要知道目标表（SQL Server 按表停用约束）：没给表名是调用方的错，不执行任何语句。
-func TestExecuteBatchRequiresTheTargetTableToDisableForeignKeyChecks(t *testing.T) {
-	session, mock := newFKMockSession(t)
-
-	_, err := session.ExecuteBatch(context.Background(), dbdriver.BatchRequest{
-		Statements: []string{"INSERT INTO users VALUES (1);"}, DisableForeignKeyChecks: true,
-	})
-	require.Error(t, err)
-	require.NotErrorIs(t, err, dbdriver.ErrUnsupported)
-	require.NoError(t, mock.ExpectationsWereMet())
+// 关闭外键检查要么是方言给不出语句（以 ErrUnsupported 拒绝），要么是调用方没给目标表（SQL Server 按表
+// 停用约束）：两种都不执行任何语句。
+func TestExecuteBatchRefusesToDisableForeignKeyChecksWithoutWhatItNeeds(t *testing.T) {
+	cases := map[string]struct {
+		session func(*testing.T) (*Session, sqlmock.Sqlmock)
+		request dbdriver.BatchRequest
+		want    error // 非空时还要对得上
+	}{
+		"the dialect cannot disable them": {
+			session: newMockSession,
+			request: dbdriver.BatchRequest{Statements: []string{"INSERT INTO users VALUES (1);"}, DisableForeignKeyChecks: true, Table: "users"},
+			want:    dbdriver.ErrUnsupported,
+		},
+		"the target table is missing": {
+			session: newFKMockSession,
+			request: dbdriver.BatchRequest{Statements: []string{"INSERT INTO users VALUES (1);"}, DisableForeignKeyChecks: true},
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			session, mock := tc.session(t)
+			_, err := session.ExecuteBatch(context.Background(), tc.request)
+			require.Error(t, err)
+			if tc.want != nil {
+				require.ErrorIs(t, err, tc.want)
+			} else {
+				require.NotErrorIs(t, err, dbdriver.ErrUnsupported)
+			}
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
 }

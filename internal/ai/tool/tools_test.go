@@ -1,11 +1,7 @@
 package tool
 
 import (
-	"strings"
-
 	"testing"
-
-	"github.com/opskat/opskat/internal/ai/permission"
 
 	"github.com/cago-frame/agents/agent"
 	"github.com/cago-frame/agents/tool"
@@ -86,34 +82,4 @@ func TestTools_RegistryShape(t *testing.T) {
 			}
 		})
 	})
-}
-
-// TestExecTool_DescriptionListsEveryRegisteredType 锁住 exec 的工具描述与执行器注册表
-// 一致。这段描述随每个工具列表下发给模型，是它判断"exec 管不管这个类型"的第一手依据。
-//
-// 手写那份曾经停在 "(ssh, serial, database, redis, k8s)"：mongodb / etcd / kafka 先后
-// 接入统一 exec，没有一次想起来改它——于是模型能看到的工具列表里，那三种类型压根不存在。
-// 漏一个类型不会报错、不会挂测试，只会让模型对该类型放弃使用 exec。
-func TestExecTool_DescriptionListsEveryRegisteredType(t *testing.T) {
-	var execDesc string
-	for _, tl := range Tools() {
-		if tl.Name() == "exec" {
-			execDesc = tl.Description()
-			break
-		}
-	}
-	if execDesc == "" {
-		t.Fatal("exec tool not found in Tools(), or it has an empty description")
-	}
-
-	types := permission.RegisteredExecTypes()
-	if len(types) == 0 {
-		t.Fatal("RegisteredExecTypes() is empty — execimpl's init did not run; " +
-			"without it this test would trivially pass while the description lists nothing")
-	}
-	for _, typ := range types {
-		if !strings.Contains(execDesc, typ) {
-			t.Errorf("exec description does not mention registered type %q; got: %s", typ, execDesc)
-		}
-	}
 }

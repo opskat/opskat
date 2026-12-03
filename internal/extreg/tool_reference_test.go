@@ -70,37 +70,25 @@ func TestToolReferenceMarksLargeParams(t *testing.T) {
 	assert.NotContains(t, ref, "`--index-file`")
 }
 
-// A page-only tool cannot be called through exec, so the model must not be told
-// it exists.
-func TestToolReferenceLeavesOutPageOnlyTools(t *testing.T) {
-	m := &Manifest{
-		Manifest: &extension.Manifest{},
-		Tools: []extwire.Tool{
-			{Name: "ping", PolicyAction: "read"},
-			{Name: "ui_notes", PageOnly: true},
-		},
-		Policies: PoliciesDef{Type: "x", Actions: []string{"read"}},
-	}
-	ref := toolReference(m)
-	assert.Contains(t, ref, "### ping")
-	assert.NotContains(t, ref, "ui_notes")
+// A page-only tool and a host-only tool cannot be called through exec, so the
+// model must not be told they exist.
+func TestToolReferenceLeavesOutToolsExecCannotCall(t *testing.T) {
+	for name, tool := range map[string]extwire.Tool{
+		"page-only": {Name: "ui_notes", PageOnly: true},
+		"host-only": {Name: "review_cmds", HostOnly: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := &Manifest{
+				Manifest: &extension.Manifest{},
+				Tools:    []extwire.Tool{{Name: "ping", PolicyAction: "read"}, tool},
+				Policies: PoliciesDef{Type: "x", Actions: []string{"read"}},
+			}
+			ref := toolReference(m)
+			assert.Contains(t, ref, "### ping")
+			assert.NotContains(t, ref, tool.Name)
 
-	onlyPages := &Manifest{Manifest: &extension.Manifest{}, Tools: []extwire.Tool{{Name: "ui_notes", PageOnly: true}}}
-	assert.Empty(t, toolReference(onlyPages))
-}
-
-// A host-only tool cannot be called through exec, so help does not list it.
-func TestToolReferenceLeavesOutHostOnlyTools(t *testing.T) {
-	m := &Manifest{
-		Manifest: &extension.Manifest{},
-		Tools: []extwire.Tool{
-			{Name: "ping", PolicyAction: "read"},
-			{Name: "review_cmds", HostOnly: true},
-		},
-		Policies: PoliciesDef{Type: "x", Actions: []string{"read"}},
+			onlyIt := &Manifest{Manifest: &extension.Manifest{}, Tools: []extwire.Tool{tool}}
+			assert.Empty(t, toolReference(onlyIt))
+		})
 	}
-	ref := toolReference(m)
-	assert.Contains(t, ref, "### ping")
-	assert.NotContains(t, ref, "review_cmds")
-	assert.Empty(t, toolReference(&Manifest{Manifest: &extension.Manifest{}, Tools: []extwire.Tool{{Name: "review_cmds", HostOnly: true}}}))
 }

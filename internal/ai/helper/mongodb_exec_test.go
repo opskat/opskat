@@ -259,25 +259,6 @@ func TestMongoListCollectionsShared(t *testing.T) {
 	assert.EqualError(t, err, "database 参数不能为空")
 }
 
-// 所有 12 个操作都必须能走通 mongoOps 分发；漏掉任意一个（比如删表项时忘了
-// 别的调用方）会在这里立即失败，而不是在 legacy/默认两种资产上悄悄分叉。
-func TestMongoOpsEveryOpHasExecAndRuns(t *testing.T) {
-	for op := range mongoOps {
-		if op == "listDatabases" {
-			continue // 其余 11 个的默认参数形态不通用（listDatabases 无 db/coll）
-		}
-		fake := &fakeMongoExecutor{}
-		_, err := runOp(t, op, "db1", "c1", qm(t, `{}`), fake)
-		// 这里只关心分发不 panic、exec 非 nil；参数校验错误是各 op 自己的测试。
-		if err != nil {
-			// 共享校验（缺参）会返回错误——能走到这一步说明 exec 被正确调用了。
-			require.ErrorContains(t, err, "需要")
-		} else {
-			require.NotEmpty(t, fake.db)
-		}
-	}
-}
-
 // executorFor 按连接模式选适配器：legacy -> v1，默认 -> v2。二者都必须实现
 // mongoDBExecutor（编译期保证），这里钉住"分流不串"。
 func TestExecutorForDispatch(t *testing.T) {

@@ -42,23 +42,28 @@ func TestGetReturnsNilWhenMissing(t *testing.T) {
 	assert.Empty(t, errLog.String(), "a miss is an ordinary result and must not be logged as an error")
 }
 
-func TestPutThenGetBeforeExpiry(t *testing.T) {
-	ctx, r := setupRepo(t)
-	require.NoError(t, r.Put(ctx, &command_review_entity.CommandReview{CacheKey: "k", Result: `{"outcome":"pass"}`, Createtime: 100, Expiretime: 200}))
+func TestGetHonoursExpiry(t *testing.T) {
+	for name, tc := range map[string]struct {
+		now     int64
+		wantHit bool
+	}{
+		"before expiry": {now: 150, wantHit: true},
+		"at expiry":     {now: 200, wantHit: false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, r := setupRepo(t)
+			require.NoError(t, r.Put(ctx, &command_review_entity.CommandReview{CacheKey: "k", Result: `{"outcome":"pass"}`, Createtime: 100, Expiretime: 200}))
 
-	got, err := r.Get(ctx, "k", 150)
-	require.NoError(t, err)
-	require.NotNil(t, got)
-	assert.Equal(t, `{"outcome":"pass"}`, got.Result)
-}
-
-func TestGetIgnoresExpiredEntries(t *testing.T) {
-	ctx, r := setupRepo(t)
-	require.NoError(t, r.Put(ctx, &command_review_entity.CommandReview{CacheKey: "k", Result: "{}", Createtime: 100, Expiretime: 200}))
-
-	got, err := r.Get(ctx, "k", 200)
-	require.NoError(t, err)
-	assert.Nil(t, got)
+			got, err := r.Get(ctx, "k", tc.now)
+			require.NoError(t, err)
+			if !tc.wantHit {
+				assert.Nil(t, got)
+				return
+			}
+			require.NotNil(t, got)
+			assert.Equal(t, `{"outcome":"pass"}`, got.Result)
+		})
+	}
 }
 
 func TestPutReplacesExistingKey(t *testing.T) {

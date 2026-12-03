@@ -79,5 +79,11 @@ export default defineConfig({
   test: {
     environment: "happy-dom",
     setupFiles: ["./src/__tests__/setup.ts"],
+    // Vitest's 5s default makes a loaded machine fail tests that are fast on an
+    // idle one: rendering a 1000-asset tree or a 5000-row virtualised list costs
+    // more than 5s when the CPU is oversubscribed by other suites, and the
+    // component is not wrong — it is just waiting for a core. 20s keeps an
+    // actually hung test failing, without turning machine load into a red suite.
+    testTimeout: 20_000,
   },
 });

@@ -5,73 +5,48 @@ import (
 	"testing"
 )
 
-func TestActivateWindowOnlyUnminimisesMinimisedWindow(t *testing.T) {
-	orig := windowOps
-	t.Cleanup(func() { windowOps = orig })
-
-	var calls []string
-	windowOps = windowRuntimeOps{
-		IsMinimised: func(context.Context) bool {
-			calls = append(calls, "isMinimised")
-			return false
-		},
-		Unminimise: func(context.Context) {
-			calls = append(calls, "unminimise")
-		},
-		Show: func(context.Context) {
-			calls = append(calls, "show")
-		},
-		SetAlwaysOnTop: func(_ context.Context, onTop bool) {
-			if onTop {
-				calls = append(calls, "top")
-				return
-			}
-			calls = append(calls, "notTop")
-		},
-	}
-
-	s := New(context.Background(), SkillContent{})
-	s.ctx = context.Background()
-	s.ActivateWindow()
-
-	want := []string{"isMinimised", "show", "top", "notTop"}
-	if !equalStringSlices(calls, want) {
-		t.Fatalf("calls = %v, want %v", calls, want)
-	}
-}
-
 func TestActivateWindowRestoresMinimisedWindowBeforeShowing(t *testing.T) {
-	orig := windowOps
-	t.Cleanup(func() { windowOps = orig })
+	for _, tc := range []struct {
+		name      string
+		minimised bool
+		want      []string
+	}{
+		{name: "already visible", minimised: false, want: []string{"isMinimised", "show", "top", "notTop"}},
+		{name: "minimised", minimised: true, want: []string{"isMinimised", "unminimise", "show", "top", "notTop"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			orig := windowOps
+			t.Cleanup(func() { windowOps = orig })
 
-	var calls []string
-	windowOps = windowRuntimeOps{
-		IsMinimised: func(context.Context) bool {
-			calls = append(calls, "isMinimised")
-			return true
-		},
-		Unminimise: func(context.Context) {
-			calls = append(calls, "unminimise")
-		},
-		Show: func(context.Context) {
-			calls = append(calls, "show")
-		},
-		SetAlwaysOnTop: func(_ context.Context, onTop bool) {
-			if onTop {
-				calls = append(calls, "top")
-				return
+			var calls []string
+			windowOps = windowRuntimeOps{
+				IsMinimised: func(context.Context) bool {
+					calls = append(calls, "isMinimised")
+					return tc.minimised
+				},
+				Unminimise: func(context.Context) {
+					calls = append(calls, "unminimise")
+				},
+				Show: func(context.Context) {
+					calls = append(calls, "show")
+				},
+				SetAlwaysOnTop: func(_ context.Context, onTop bool) {
+					if onTop {
+						calls = append(calls, "top")
+						return
+					}
+					calls = append(calls, "notTop")
+				},
 			}
-			calls = append(calls, "notTop")
-		},
-	}
 
-	s := New(context.Background(), SkillContent{})
-	s.ctx = context.Background()
-	s.ActivateWindow()
+			s := New(context.Background(), SkillContent{})
+			s.ctx = context.Background()
+			s.ActivateWindow()
 
-	want := []string{"isMinimised", "unminimise", "show", "top", "notTop"}
-	if !equalStringSlices(calls, want) {
-		t.Fatalf("calls = %v, want %v", calls, want)
+			if !equalStringSlices(calls, tc.want) {
+				t.Fatalf("calls = %v, want %v", calls, tc.want)
+			}
+		})
 	}
 }
 

@@ -51,15 +51,16 @@ func TestAggregateRemoveErrorsReportsEachFailure(t *testing.T) {
 }
 
 func TestNormalizeFolderPrefixAppendsSlash(t *testing.T) {
-	got, err := normalizeFolderPrefix("docs/2026")
-	require.NoError(t, err)
-	assert.Equal(t, "docs/2026/", got)
-}
-
-func TestNormalizeFolderPrefixKeepsTrailingSlash(t *testing.T) {
-	got, err := normalizeFolderPrefix("docs/2026/")
-	require.NoError(t, err)
-	assert.Equal(t, "docs/2026/", got)
+	for input, want := range map[string]string{
+		"docs/2026":  "docs/2026/", // 没有尾斜杠时补上
+		"docs/2026/": "docs/2026/", // 已有尾斜杠时不重复补
+	} {
+		t.Run(input, func(t *testing.T) {
+			got, err := normalizeFolderPrefix(input)
+			require.NoError(t, err)
+			assert.Equal(t, want, got)
+		})
+	}
 }
 
 func TestNormalizeFolderPrefixTrimsAndRejectsEmpty(t *testing.T) {
