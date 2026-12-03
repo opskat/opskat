@@ -13,6 +13,12 @@ import (
 	. "github.com/smartystreets/goconvey/convey"
 )
 
+func testTxCtx() context.Context {
+	return dbutil.WithTransactionRunner(context.Background(), func(ctx context.Context, fn func(context.Context) error) error {
+		return fn(ctx)
+	})
+}
+
 func TestConflictPolicies(t *testing.T) {
 	Convey("导入冲突策略（skip / overwrite / duplicate）", t, func() {
 		Convey("duplicate 策略保留既有资产并自动追加去重后缀插入新副本", func() {

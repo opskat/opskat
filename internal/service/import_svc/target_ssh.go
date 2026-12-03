@@ -6,7 +6,6 @@ import (
 
 	"github.com/opskat/opskat/internal/model/entity/asset_entity"
 	"github.com/opskat/opskat/internal/service/asset_svc"
-	"github.com/opskat/opskat/internal/service/credential_svc"
 )
 
 // sshImportPayload SSH 导入源解析出的类型专属数据载荷
@@ -272,11 +271,6 @@ func mergeSSHConfigOnOverwrite(oldCfg, newCfg *asset_entity.SSHConfig, importedR
 	if newCfg.Shell == "" {
 		newCfg.Shell = oldCfg.Shell
 	}
-}
-
-// encryptPassword 使用 credential_svc 加密密码
-func encryptPassword(password string) (string, error) {
-	return credential_svc.Default().Encrypt(password)
 }
 
 func findAssetIDByName(assets []*asset_entity.Asset, name string) int64 {

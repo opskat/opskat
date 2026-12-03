@@ -1,19 +1,11 @@
 package import_svc
 
 import (
-	"context"
 	"testing"
 
 	"github.com/opskat/opskat/internal/model/entity/asset_entity"
-	"github.com/opskat/opskat/internal/pkg/dbutil"
 	. "github.com/smartystreets/goconvey/convey"
 )
-
-func testTxCtx() context.Context {
-	return dbutil.WithTransactionRunner(context.Background(), func(ctx context.Context, fn func(context.Context) error) error {
-		return fn(ctx)
-	})
-}
 
 func TestMergeSSHConfigOnOverwrite(t *testing.T) {
 	Convey("覆盖导入时补齐缺失的敏感字段", t, func() {

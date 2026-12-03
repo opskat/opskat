@@ -9,6 +9,7 @@ import (
 	"github.com/opskat/opskat/internal/model/entity/group_entity"
 	"github.com/opskat/opskat/internal/pkg/dbutil"
 	"github.com/opskat/opskat/internal/service/asset_svc"
+	"github.com/opskat/opskat/internal/service/credential_svc"
 	"github.com/opskat/opskat/internal/service/group_svc"
 )
 
@@ -492,6 +493,11 @@ func ensureGroupByParent(ctx context.Context, parentID int64, name string, cache
 	}
 	cache[key] = group.ID
 	return group.ID, nil
+}
+
+// encryptPassword 使用 credential_svc 加密密码
+func encryptPassword(password string) (string, error) {
+	return credential_svc.Default().Encrypt(password)
 }
 
 func appendWarning(existing, extra string) string {
