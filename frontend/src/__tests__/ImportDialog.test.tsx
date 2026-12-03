@@ -104,6 +104,17 @@ describe("ImportDialog", () => {
     expect(screen.getByPlaceholderText("import.vaultPassphrase")).toBeInTheDocument();
   });
 
+  it("shows the import result even when refreshing the asset list fails afterwards", async () => {
+    const user = userEvent.setup();
+    refreshMock.mockRejectedValueOnce(new Error("list assets failed"));
+
+    renderDialog();
+    await user.click(screen.getByRole("button", { name: /import\.confirmImport/ }));
+
+    expect(await screen.findByTestId("import-result-step")).toBeInTheDocument();
+    expect(screen.getByTestId("import-result-success")).toHaveTextContent("1");
+  });
+
   it("transitions to an in-dialog result view with collapsible details and resets cleanly on next envelope", async () => {
     const user = userEvent.setup();
     vi.mocked(ExecuteImport).mockResolvedValueOnce(

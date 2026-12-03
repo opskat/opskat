@@ -36,7 +36,6 @@ import { GroupSelect } from "@/components/asset/GroupSelect";
 import { Segmented, type SegmentedOption } from "@/components/asset/fields";
 import { CancelImportSession, ExecuteImport } from "../../../wailsjs/go/system/System";
 import { import_svc, system } from "../../../wailsjs/go/models";
-import { useAssetStore } from "@/stores/assetStore";
 import { getImportAssetIcon } from "@/components/settings/importAssetIcon";
 import { errorMessage } from "@/lib/errorMessage";
 import { pinyinMatch } from "@/lib/pinyin";
@@ -88,7 +87,6 @@ function buildDefaultExpandedGroups(preview: import_svc.PreviewResult): Set<stri
 
 export function ImportDialog({ open, onOpenChange, envelope, sourceDescriptor, title }: ImportDialogProps) {
   const { t } = useTranslation();
-  const refreshAssets = useAssetStore((s) => s.refresh);
 
   const preview = envelope?.preview ?? null;
 
@@ -306,9 +304,9 @@ export function ImportDialog({ open, onOpenChange, envelope, sourceDescriptor, t
         conflictPolicy,
         targetGroupId,
       });
+      // 写入了资产时后端会发 data:changed，由 App 的全局监听刷新资产树，这里不再重复刷新。
       const result = await ExecuteImport(req);
       settledSessionRef.current = envelope.sessionId;
-      await refreshAssets();
       setImportResult(result);
       setDetailsOpen(result.skipped > 0 || result.failed > 0);
     } catch (e: unknown) {
