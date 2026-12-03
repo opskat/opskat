@@ -69,6 +69,11 @@ func (sshConfigImporter) Parse(files []SourceFile, _ ParseOptions) (*ParsedBatch
 		return nil, fmt.Errorf("未提供 SSH Config 文件")
 	}
 	hosts := parseSSHConfig(string(files[0].Content))
+	// 拖拽识别只能按文件名匹配 config（~/.kube/config、.git/config 也叫这个名字），
+	// 解析不出任何主机时明确报错，而不是给出一个空预览让用户误以为导入源识别正确。
+	if len(hosts) == 0 {
+		return nil, fmt.Errorf("未在文件中找到可导入的 SSH 主机（需要包含 HostName 的 Host 配置块），请确认这是 OpenSSH 客户端配置文件")
+	}
 
 	entries := make([]ParsedEntry, 0, len(hosts))
 	for idx, h := range hosts {

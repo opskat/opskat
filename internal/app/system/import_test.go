@@ -296,3 +296,36 @@ func TestPreviewImportDialogAndDownloadTemplate(t *testing.T) {
 		t.Fatalf("expected error for source without template")
 	}
 }
+
+func TestPreviewDroppedNonSSHConfigNamedConfig(t *testing.T) {
+	s, _ := newImportTestSystem(t)
+	setupImportMockAssetRepo(t).EXPECT().
+		List(gomock.Any(), gomock.Any()).
+		Return(nil, nil).AnyTimes()
+
+	kubeDir := filepath.Join(t.TempDir(), ".kube")
+	if err := os.MkdirAll(kubeDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	kubeConfig := filepath.Join(kubeDir, "config")
+	if err := os.WriteFile(kubeConfig, []byte(`apiVersion: v1
+kind: Config
+clusters:
+  - name: prod
+    cluster:
+      server: https://10.0.0.1:6443
+contexts:
+  - name: prod
+    context:
+      cluster: prod
+      user: admin
+current-context: prod
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	env, err := s.PreviewImportPaths("", []string{kubeConfig})
+	if err == nil {
+		t.Fatalf("expected dropped kubeconfig to be rejected, got empty preview %+v", env.Preview)
+	}
+}
