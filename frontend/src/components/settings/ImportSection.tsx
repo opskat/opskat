@@ -11,7 +11,6 @@ import {
   FolderOpen,
   Import,
   Loader2,
-  Monitor,
   Terminal,
   type LucideIcon,
 } from "lucide-react";
@@ -42,40 +41,13 @@ import { import_svc } from "../../../wailsjs/go/models";
 import { notifySuccess } from "@/lib/notify";
 import { errorMessage } from "@/lib/errorMessage";
 
-interface SourceMeta {
-  icon: LucideIcon;
-  nameKey: string;
-  descKey: string;
-  hintKey?: string;
-}
-
-const KNOWN_SOURCE_META: Record<string, SourceMeta> = {
-  ssh_config: {
-    icon: Terminal,
-    nameKey: "import.sources.ssh_config.name",
-    descKey: "import.sources.ssh_config.desc",
-  },
-  tabby: {
-    icon: Terminal,
-    nameKey: "import.sources.tabby.name",
-    descKey: "import.sources.tabby.desc",
-  },
-  windterm: {
-    icon: Terminal,
-    nameKey: "import.sources.windterm.name",
-    descKey: "import.sources.windterm.desc",
-    hintKey: "import.sources.windterm.hint",
-  },
-  rdp_file: {
-    icon: Monitor,
-    nameKey: "import.sources.rdp_file.name",
-    descKey: "import.sources.rdp_file.desc",
-  },
-  rdp_excel: {
-    icon: FileSpreadsheet,
-    nameKey: "import.sources.rdp_excel.name",
-    descKey: "import.sources.rdp_excel.desc",
-  },
+// 导入来源的名称 / 描述 / 提示按来源 id 取 i18n（import.sources.<id>.name|desc|hint），不另维护一份来源表；
+// 后端新增、前端还没翻译的来源回退到 id 与扩展名。图标默认取资产类型的，只有需要区分的来源才覆盖。
+const SOURCE_ICON_OVERRIDES: Record<string, LucideIcon> = {
+  ssh_config: Terminal,
+  tabby: Terminal,
+  windterm: Terminal,
+  rdp_excel: FileSpreadsheet,
 };
 
 type BusyAction =
@@ -85,7 +57,7 @@ type BusyAction =
   | null;
 
 function resolveSourceIcon(desc: import_svc.ImporterDescriptor): LucideIcon {
-  return KNOWN_SOURCE_META[desc.id]?.icon ?? getImportAssetIcon(desc.assetType);
+  return SOURCE_ICON_OVERRIDES[desc.id] ?? getImportAssetIcon(desc.assetType);
 }
 
 export function ImportSection() {
@@ -115,8 +87,7 @@ export function ImportSection() {
 
   const resolveSourceTitle = useCallback(
     (sourceId: string) => {
-      const meta = KNOWN_SOURCE_META[sourceId];
-      return meta ? t(meta.nameKey) : sourceId;
+      return t(`import.sources.${sourceId}.name`, { defaultValue: sourceId });
     },
     [t]
   );
@@ -313,9 +284,9 @@ export function ImportSection() {
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               {sources.map((desc) => {
                 const Icon = resolveSourceIcon(desc);
-                const meta = KNOWN_SOURCE_META[desc.id];
-                const name = meta ? t(meta.nameKey) : desc.id;
-                const description = meta ? t(meta.descKey) : desc.extensions.join(", ");
+                const name = resolveSourceTitle(desc.id);
+                const description = t(`import.sources.${desc.id}.desc`, { defaultValue: desc.extensions.join(", ") });
+                const hint = t(`import.sources.${desc.id}.hint`, { defaultValue: "" });
                 const detected = desc.canDetect ? (detectedPaths[desc.id] ?? []) : [];
                 const hasDetected = detected.length > 0;
                 const detectError = detectErrors[desc.id];
@@ -341,7 +312,7 @@ export function ImportSection() {
                         <div className="min-w-0 flex-1">
                           <div className="flex flex-wrap items-center gap-1.5">
                             <span className="text-sm font-medium text-foreground">{name}</span>
-                            {meta?.hintKey && (
+                            {hint && (
                               <Tooltip>
                                 <TooltipTrigger asChild>
                                   <button
@@ -352,7 +323,7 @@ export function ImportSection() {
                                     <CircleHelp className="h-3.5 w-3.5" aria-hidden />
                                   </button>
                                 </TooltipTrigger>
-                                <TooltipContent className="max-w-72 text-xs">{t(meta.hintKey)}</TooltipContent>
+                                <TooltipContent className="max-w-72 text-xs">{hint}</TooltipContent>
                               </Tooltip>
                             )}
                             {assetBadge && (
