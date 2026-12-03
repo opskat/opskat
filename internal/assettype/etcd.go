@@ -167,7 +167,7 @@ func (h *etcdHandler) VisitBackupCredentialRefs(a *asset_entity.Asset, fn Backup
 		return err
 	}
 	changed := false
-	visitCredentialRef(&cfg.CredentialID, false, fn, &changed)
+	visitCredentialRef(&cfg.CredentialID, fn, &changed)
 	if !changed {
 		return nil
 	}
@@ -189,7 +189,7 @@ func (h *etcdHandler) VisitBackupSecrets(_ context.Context, a *asset_entity.Asse
 	if err := visitSecretField(BackupSecret{Field: "tls_key_pem"}, &cfg.TLSKeyPEM, fn, &changed); err != nil {
 		return err
 	}
-	if err := visitProxySecrets(cfg.Proxy, false, fn, &changed); err != nil {
+	if err := visitProxySecrets(cfg.Proxy, fn, &changed); err != nil {
 		return err
 	}
 	if err := visitProxyChainSecrets(cfg.ProxyChain, fn, &changed); err != nil {

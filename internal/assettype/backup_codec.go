@@ -16,14 +16,10 @@ type BackupSecret struct {
 	// "proxy_chain.layers[0].token", "driver_options.wallet"). backup_svc records it in the
 	// backup's secret layout, so it must be stable for a given config.
 	Field string
-	// V1Plaintext marks secrets that backup format 1.0 carried decrypted (and cleared when
-	// exported without credentials). Format 1.0 carried every other secret as the exporting
-	// machine's local ciphertext, so an importer must leave those values verbatim.
-	V1Plaintext bool
-	// Unclassified marks a value inside a config region whose secret schema is not loaded
-	// (database driver or extension asset type unavailable): it may or may not be a secret.
-	// Exporters carry it verbatim; importers transform it only when the backup records it
-	// as a plaintext secret.
+	// Unclassified marks a value inside a config region whose secret schema is not available
+	// (database driver, extension asset type or generic custom type missing): it may or may
+	// not be a secret, so backup_svc decides from the value itself (export) or from what the
+	// backup records about it (import).
 	Unclassified bool
 }
 
@@ -35,10 +31,6 @@ type BackupSecretVisitor func(s BackupSecret, value string) (string, error)
 // BackupCredentialRef is one managed credential_id (> 0) stored inside an asset config.
 type BackupCredentialRef struct {
 	ID int64
-	// V1Exported marks references whose credentials backup format 1.0 exported (SSH and
-	// generic assets only). Format 1.0 kept every other reference pointing at the exporting
-	// machine's credential table.
-	V1Exported bool
 }
 
 // BackupCredentialRefVisitor inspects or rewrites a managed credential reference stored
@@ -95,24 +87,23 @@ func visitSecretField(s BackupSecret, slot *string, fn BackupSecretVisitor, chan
 }
 
 // visitCredentialRef invokes fn on *slot when > 0 and marks *changed if mutated.
-func visitCredentialRef(slot *int64, v1Exported bool, fn BackupCredentialRefVisitor, changed *bool) {
+func visitCredentialRef(slot *int64, fn BackupCredentialRefVisitor, changed *bool) {
 	if slot == nil || *slot <= 0 {
 		return
 	}
-	next := fn(BackupCredentialRef{ID: *slot, V1Exported: v1Exported})
+	next := fn(BackupCredentialRef{ID: *slot})
 	if next != *slot {
 		*slot = next
 		*changed = true
 	}
 }
 
-// visitProxySecrets visits the password field on a legacy SOCKS5 ProxyConfig; v1Plaintext
-// tells whether backup format 1.0 decrypted it for this asset type.
-func visitProxySecrets(proxy *asset_entity.ProxyConfig, v1Plaintext bool, fn BackupSecretVisitor, changed *bool) error {
+// visitProxySecrets visits the password field on a legacy SOCKS5 ProxyConfig.
+func visitProxySecrets(proxy *asset_entity.ProxyConfig, fn BackupSecretVisitor, changed *bool) error {
 	if proxy == nil {
 		return nil
 	}
-	return visitSecretField(BackupSecret{Field: "proxy.password", V1Plaintext: v1Plaintext}, &proxy.Password, fn, changed)
+	return visitSecretField(BackupSecret{Field: "proxy.password"}, &proxy.Password, fn, changed)
 }
 
 // visitProxyChainSecrets visits Password and Token across all ProxyChain layers.

@@ -336,7 +336,7 @@ func (h *sshHandler) VisitBackupCredentialRefs(a *asset_entity.Asset, fn BackupC
 		return err
 	}
 	changed := false
-	visitCredentialRef(&cfg.CredentialID, true, fn, &changed)
+	visitCredentialRef(&cfg.CredentialID, fn, &changed)
 	if !changed {
 		return nil
 	}
@@ -352,7 +352,7 @@ func (h *sshHandler) VisitBackupSecrets(_ context.Context, a *asset_entity.Asset
 		return err
 	}
 	changed := false
-	if err := visitSecretField(BackupSecret{Field: "password", V1Plaintext: true}, &cfg.Password, fn, &changed); err != nil {
+	if err := visitSecretField(BackupSecret{Field: "password"}, &cfg.Password, fn, &changed); err != nil {
 		return err
 	}
 	if err := visitSecretField(BackupSecret{Field: "private_key_passphrase"}, &cfg.PrivateKeyPassphrase, fn, &changed); err != nil {
@@ -362,7 +362,7 @@ func (h *sshHandler) VisitBackupSecrets(_ context.Context, a *asset_entity.Asset
 		cfg.PrivateKeys = nil
 		changed = true
 	}
-	if err := visitProxySecrets(cfg.Proxy, true, fn, &changed); err != nil {
+	if err := visitProxySecrets(cfg.Proxy, fn, &changed); err != nil {
 		return err
 	}
 	if err := visitProxyChainSecrets(cfg.ProxyChain, fn, &changed); err != nil {

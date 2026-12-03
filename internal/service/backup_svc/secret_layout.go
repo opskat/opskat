@@ -98,25 +98,25 @@ func newSecretImportPolicy(data *BackupData) (secretImportPolicy, error) {
 	}
 }
 
-// isPlaintext: 格式 2.0 不带本机密文，导入端能识别的密钥字段一定是明文；无法识别的值只有
-// 列在 SecretLayouts 里才是明文密钥。
-func (p secretImportPolicy) isPlaintext(assetID int64, s assettype.BackupSecret) bool {
+// isPlaintext: 格式 1.0 按 legacy_v1.go 冻结的规则判断；格式 2.0 不带本机密文，导入端能识别
+// 的密钥字段一定是明文，无法识别的值只有列在 SecretLayouts 里才是明文密钥。
+func (p secretImportPolicy) isPlaintext(assetType string, assetID int64, s assettype.BackupSecret) bool {
 	if p.legacy {
-		return s.V1Plaintext && !s.Unclassified
+		return legacyV1Plaintext(assetType, s)
 	}
 	return !s.Unclassified || slices.Contains(p.layouts[assetID], s.Field)
 }
 
-// keepsCredentialRef 报告导入时映射不到新凭据的引用是否原样保留：格式 1.0 只导出了 SSH 与
-// 通用资产引用的凭据，其余引用一直指向本机凭据表，保留它与旧版行为一致。
-func (p secretImportPolicy) keepsCredentialRef(ref assettype.BackupCredentialRef) bool {
-	return p.legacy && !ref.V1Exported
+// keepsCredentialRef 报告导入时映射不到新凭据的引用是否原样保留：格式 1.0 没有导出的凭据
+// 引用一直指向本机凭据表，保留它与旧版行为一致；格式 2.0 导出了全部引用的凭据。
+func (p secretImportPolicy) keepsCredentialRef(assetType string) bool {
+	return p.legacy && !legacyV1ExportedCredentialRefs[assetType]
 }
 
 // visitor 包装 fn：只把属于明文的值交给 fn，其余原样返回。
-func (p secretImportPolicy) visitor(assetID int64, fn assettype.BackupSecretVisitor) assettype.BackupSecretVisitor {
+func (p secretImportPolicy) visitor(assetType string, assetID int64, fn assettype.BackupSecretVisitor) assettype.BackupSecretVisitor {
 	return func(s assettype.BackupSecret, value string) (string, error) {
-		if !p.isPlaintext(assetID, s) {
+		if !p.isPlaintext(assetType, assetID, s) {
 			return value, nil
 		}
 		return fn(s, value)

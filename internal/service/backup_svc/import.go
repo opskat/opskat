@@ -438,7 +438,7 @@ func prepareAssetSecretsAndCredsForImport(
 		stripOpts := backupOpts
 		stripOpts.Strip = true
 		strip := func(assettype.BackupSecret, string) (string, error) { return "", nil }
-		if err := visitAssetSecrets(ctx, a, stripOpts, secrets.visitor(oldID, strip)); err != nil {
+		if err := visitAssetSecrets(ctx, a, stripOpts, secrets.visitor(a.Type, oldID, strip)); err != nil {
 			return fmt.Errorf("清除资产 %s 的密钥字段失败: %w", a.Name, err)
 		}
 	}
@@ -449,7 +449,7 @@ func prepareAssetSecretsAndCredsForImport(
 		if newID, ok := credIDMap[ref.ID]; ok {
 			return newID
 		}
-		if secrets.keepsCredentialRef(ref) {
+		if secrets.keepsCredentialRef(a.Type) {
 			return ref.ID
 		}
 		return 0
@@ -462,7 +462,7 @@ func prepareAssetSecretsAndCredsForImport(
 		}
 		return crypto.Encrypt(plain)
 	}
-	if err := visitAssetSecrets(ctx, a, storeOpts, secrets.visitor(oldID, encrypt)); err != nil {
+	if err := visitAssetSecrets(ctx, a, storeOpts, secrets.visitor(a.Type, oldID, encrypt)); err != nil {
 		return fmt.Errorf("重新加密资产 %s 的密钥字段失败: %w", a.Name, err)
 	}
 	return nil

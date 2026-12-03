@@ -474,7 +474,7 @@ func (h *databaseHandler) VisitBackupCredentialRefs(a *asset_entity.Asset, fn Ba
 		return err
 	}
 	changed := false
-	visitCredentialRef(&cfg.CredentialID, false, fn, &changed)
+	visitCredentialRef(&cfg.CredentialID, fn, &changed)
 	if !changed {
 		return nil
 	}
@@ -490,7 +490,7 @@ func (h *databaseHandler) VisitBackupSecrets(_ context.Context, a *asset_entity.
 		return err
 	}
 	changed := false
-	if err := visitSecretField(BackupSecret{Field: "password", V1Plaintext: true}, &cfg.Password, fn, &changed); err != nil {
+	if err := visitSecretField(BackupSecret{Field: "password"}, &cfg.Password, fn, &changed); err != nil {
 		return err
 	}
 	if err := visitSecretField(BackupSecret{Field: "tls_key_pem"}, &cfg.TLSKeyPEM, fn, &changed); err != nil {
@@ -502,7 +502,7 @@ func (h *databaseHandler) VisitBackupSecrets(_ context.Context, a *asset_entity.
 	if err := visitDriverOptionSecrets(cfg, fn, &changed); err != nil {
 		return err
 	}
-	if err := visitProxySecrets(cfg.Proxy, false, fn, &changed); err != nil {
+	if err := visitProxySecrets(cfg.Proxy, fn, &changed); err != nil {
 		return err
 	}
 	if err := visitProxyChainSecrets(cfg.ProxyChain, fn, &changed); err != nil {
@@ -516,8 +516,8 @@ func (h *databaseHandler) VisitBackupSecrets(_ context.Context, a *asset_entity.
 
 // visitDriverOptionSecrets visits the password-typed driver_options the driver's descriptor
 // declares. When the driver is not registered (e.g. its extension is disabled or not yet
-// installed) the secret keys are unknown, so every string option is visited as Unclassified:
-// backup_svc carries such values verbatim instead of failing the backup or dropping the
+// installed) the secret keys are unknown, so every string option is visited as Unclassified
+// and backup_svc classifies each value itself, instead of failing the backup or dropping the
 // non-secret options.
 func visitDriverOptionSecrets(cfg *asset_entity.DatabaseConfig, fn BackupSecretVisitor, changed *bool) error {
 	if len(cfg.DriverOptions) == 0 {

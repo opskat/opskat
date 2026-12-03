@@ -351,7 +351,7 @@ func (h *genericHandler) VisitBackupCredentialRefs(a *asset_entity.Asset, fn Bac
 		if v.CredentialID <= 0 {
 			continue
 		}
-		next := fn(BackupCredentialRef{ID: v.CredentialID, V1Exported: true})
+		next := fn(BackupCredentialRef{ID: v.CredentialID})
 		if next != v.CredentialID {
 			v.CredentialID = next
 			cfg.Values[name] = v
@@ -399,7 +399,7 @@ func (h *genericHandler) VisitBackupSecrets(ctx context.Context, a *asset_entity
 		if v.CredentialID > 0 || v.Value == "" {
 			continue
 		}
-		next, visitErr := fn(BackupSecret{Field: "values." + name, V1Plaintext: true, Unclassified: ct == nil}, v.Value)
+		next, visitErr := fn(BackupSecret{Field: "values." + name, Unclassified: ct == nil}, v.Value)
 		if visitErr != nil {
 			return fmt.Errorf("field values.%s: %w", name, visitErr)
 		}

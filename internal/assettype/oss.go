@@ -161,7 +161,7 @@ func (h *ossHandler) VisitBackupCredentialRefs(a *asset_entity.Asset, fn BackupC
 		return err
 	}
 	changed := false
-	visitCredentialRef(&cfg.CredentialID, false, fn, &changed)
+	visitCredentialRef(&cfg.CredentialID, fn, &changed)
 	if !changed {
 		return nil
 	}

@@ -146,7 +146,7 @@ func (h *k8sHandler) VisitBackupSecrets(_ context.Context, a *asset_entity.Asset
 	if err := visitSecretField(BackupSecret{Field: "kubeconfig"}, &cfg.Kubeconfig, fn, &changed); err != nil {
 		return err
 	}
-	if err := visitProxySecrets(cfg.Proxy, false, fn, &changed); err != nil {
+	if err := visitProxySecrets(cfg.Proxy, fn, &changed); err != nil {
 		return err
 	}
 	if err := visitProxyChainSecrets(cfg.ProxyChain, fn, &changed); err != nil {

@@ -155,7 +155,7 @@ func (h *rdpHandler) VisitBackupCredentialRefs(a *asset_entity.Asset, fn BackupC
 		return err
 	}
 	changed := false
-	visitCredentialRef(&cfg.CredentialID, false, fn, &changed)
+	visitCredentialRef(&cfg.CredentialID, fn, &changed)
 	if !changed {
 		return nil
 	}
@@ -174,7 +174,7 @@ func (h *rdpHandler) VisitBackupSecrets(_ context.Context, a *asset_entity.Asset
 	if err := visitSecretField(BackupSecret{Field: "password"}, &cfg.Password, fn, &changed); err != nil {
 		return err
 	}
-	if err := visitProxySecrets(cfg.Proxy, false, fn, &changed); err != nil {
+	if err := visitProxySecrets(cfg.Proxy, fn, &changed); err != nil {
 		return err
 	}
 	if err := visitProxyChainSecrets(cfg.ProxyChain, fn, &changed); err != nil {
