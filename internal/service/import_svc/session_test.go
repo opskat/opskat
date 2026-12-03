@@ -178,7 +178,7 @@ vault:
 }
 
 func TestImportInputSecurityLimits(t *testing.T) {
-	Convey("输入大小与文件数量安全上限", t, func() {
+	Convey("输入文件数量与 Excel 数据行安全上限", t, func() {
 		setupMemoryRepos(t)
 
 		Convey("拒绝空文件列表", func() {
@@ -193,26 +193,6 @@ func TestImportInputSecurityLimits(t *testing.T) {
 			})
 			So(err, ShouldNotBeNil)
 			So(err.Error(), ShouldContainSubstring, "单个文件")
-		})
-
-		Convey("超过 20MB 单文件上限立即拒绝", func() {
-			oversized := make([]byte, MaxImportFileSize+1)
-			_, err := PreviewSource(context.Background(), SourceIDSSHConfig, []SourceFile{{
-				Name:    "huge",
-				Content: oversized,
-			}})
-			So(err, ShouldNotBeNil)
-			So(err.Error(), ShouldContainSubstring, "20 MB")
-		})
-
-		Convey("多文件总大小超过 20MB 上限立即拒绝", func() {
-			chunk := make([]byte, (MaxImportTotalSize/2)+1024)
-			_, err := PreviewSource(context.Background(), SourceIDRDPFile, []SourceFile{
-				{Name: "a.rdp", Content: chunk},
-				{Name: "b.rdp", Content: chunk},
-			})
-			So(err, ShouldNotBeNil)
-			So(err.Error(), ShouldContainSubstring, "总大小")
 		})
 
 		Convey("Excel 超过数据行上限时拒绝解析", func() {

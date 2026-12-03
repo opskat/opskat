@@ -119,15 +119,12 @@ func (s *System) PreviewImport(sourceID string, useDetected bool) (*import_svc.P
 		return nil, err
 	}
 
-	itemCount := 0
-	if env.Preview != nil {
-		itemCount = len(env.Preview.Items)
-	}
 	log.Info("import preview end",
 		zap.String("sourceID", sourceID),
 		zap.String("sessionID", env.SessionID),
 		zap.Int("fileCount", len(files)),
-		zap.Int("itemCount", itemCount))
+		zap.Int("itemCount", len(env.Preview.Items)),
+		zap.Int("groupCount", len(env.Preview.Groups)))
 	return env, nil
 }
 
@@ -186,15 +183,12 @@ func (s *System) PreviewImportPaths(sourceID string, paths []string) (*import_sv
 		return nil, err
 	}
 
-	itemCount := 0
-	if env.Preview != nil {
-		itemCount = len(env.Preview.Items)
-	}
 	log.Info("import preview paths end",
 		zap.String("sourceID", resolvedSourceID),
 		zap.String("sessionID", env.SessionID),
 		zap.Int("fileCount", len(files)),
-		zap.Int("itemCount", itemCount))
+		zap.Int("itemCount", len(env.Preview.Items)),
+		zap.Int("groupCount", len(env.Preview.Groups)))
 	return env, nil
 }
 
@@ -326,7 +320,7 @@ func toWailsFileFilters(filters []import_svc.FileFilter) []wailsRuntime.FileFilt
 	return out
 }
 
-// readImportSourceFiles 校验每个路径为普通文件且不超大小上限后再读入内存。
+// readImportSourceFiles 校验每个路径为普通文件，并在有界读入内存时执行导入体积上限。
 func readImportSourceFiles(lang string, desc import_svc.ImporterDescriptor, paths []string) ([]import_svc.SourceFile, error) {
 	if len(paths) == 0 {
 		return nil, fmt.Errorf("%s", i18n.Pick(lang, "未提供导入文件", "no import file provided"))
@@ -354,17 +348,9 @@ func readImportSourceFiles(lang string, desc import_svc.ImporterDescriptor, path
 		if !info.Mode().IsRegular() {
 			return nil, fmt.Errorf("%s: %s", i18n.Pick(lang, "仅支持导入普通文件", "only regular files can be imported"), filepath.Base(p))
 		}
-		if info.Size() > import_svc.MaxImportFileSize {
-			return nil, fmt.Errorf("%s", i18n.Pick(lang,
-				fmt.Sprintf("导入文件过大（超过 %d MB 上限）", maxMB),
-				fmt.Sprintf("import file exceeds the %d MB limit", maxMB)))
-		}
-		if totalBytes+info.Size() > import_svc.MaxImportTotalSize {
-			return nil, fmt.Errorf("%s", i18n.Pick(lang,
-				fmt.Sprintf("导入文件总大小超过 %d MB 上限", maxTotalMB),
-				fmt.Sprintf("total import size exceeds the %d MB limit", maxTotalMB)))
-		}
 
+		// 有界读取后统一按实际读入字节判断上限（同时覆盖 stat 之后文件变大的情况），
+		// 这是导入链路唯一的体积校验点。
 		content, err := readRegularFileBounded(p, import_svc.MaxImportFileSize)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", i18n.Pick(lang, "读取文件失败", "read import file"), err)

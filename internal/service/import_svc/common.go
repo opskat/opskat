@@ -281,11 +281,7 @@ func preserveSSHSecretsOnOverwrite(oldCfg, newCfg *asset_entity.SSHConfig) {
 
 // encryptPassword 使用 credential_svc 加密密码
 func encryptPassword(password string) (string, error) {
-	svc := credential_svc.Default()
-	if svc == nil {
-		return "", fmt.Errorf("凭据加密服务未初始化")
-	}
-	return svc.Encrypt(password)
+	return credential_svc.Default().Encrypt(password)
 }
 
 func findAssetIDByName(assets []*asset_entity.Asset, name string) int64 {

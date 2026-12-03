@@ -190,9 +190,6 @@ func parseRDPExcel(data []byte) ([]rdpExcelRow, error) {
 }
 
 func parseRDPExcelWithMaxRows(data []byte, maxRows int) ([]rdpExcelRow, error) {
-	if int64(len(data)) > MaxImportFileSize {
-		return nil, fmt.Errorf("导入的 Excel 文件过大（超过 %d MB 上限）", MaxImportFileSize/(1<<20))
-	}
 	f, err := excelize.OpenReader(bytes.NewReader(data), excelize.Options{
 		UnzipSizeLimit:    MaxExcelUnzipSize,
 		UnzipXMLSizeLimit: MaxExcelUnzipXMLSize,

@@ -41,6 +41,21 @@ func setupImportMockAssetRepo(t *testing.T) *mock_asset_repo.MockAssetRepo {
 	return mockRepo
 }
 
+func createSparseFile(t *testing.T, path string, size int64) {
+	t.Helper()
+	f, err := os.Create(path) //nolint:gosec // test temp dir
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Truncate(size); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestListImportSourcesAndMatchByPaths(t *testing.T) {
 	s, _ := newImportTestSystem(t)
 
@@ -171,19 +186,20 @@ func TestImportBoundaryValidation(t *testing.T) {
 		t.Fatalf("expected error for multiple files on single-file source")
 	}
 
-	// 超出 20MB 上限在读盘前拦截
+	// 超出 20MB 单文件上限拒绝
 	bigPath := filepath.Join(dir, "huge.yaml")
-	bigFile, err := os.Create(bigPath) //nolint:gosec // test temp dir
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := bigFile.Truncate(import_svc.MaxImportFileSize + 1); err != nil {
-		_ = bigFile.Close()
-		t.Fatal(err)
-	}
-	_ = bigFile.Close()
+	createSparseFile(t, bigPath, import_svc.MaxImportFileSize+1)
 	if _, err := s.PreviewImportPaths(import_svc.SourceIDTabby, []string{bigPath}); err == nil || !strings.Contains(err.Error(), "20 MB") {
 		t.Fatalf("expected size-limit error, got %v", err)
+	}
+
+	// 多文件单个未超限但总大小超过 20MB 拒绝
+	halfA := filepath.Join(dir, "a.rdp")
+	halfB := filepath.Join(dir, "b.rdp")
+	createSparseFile(t, halfA, import_svc.MaxImportTotalSize/2+1024)
+	createSparseFile(t, halfB, import_svc.MaxImportTotalSize/2+1024)
+	if _, err := s.PreviewImportPaths(import_svc.SourceIDRDPFile, []string{halfA, halfB}); err == nil || !strings.Contains(err.Error(), "总大小") {
+		t.Fatalf("expected total-size-limit error, got %v", err)
 	}
 
 	// 空 SessionID

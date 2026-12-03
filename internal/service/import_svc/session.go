@@ -6,9 +6,6 @@ import (
 	"encoding/hex"
 	"fmt"
 	"sync"
-
-	"github.com/cago-frame/cago/pkg/logger"
-	"go.uber.org/zap"
 )
 
 // ImportSession 单次预览缓存的导入会话快照
@@ -80,36 +77,22 @@ func (s *ImportSessionStore) Delete(sessionID string) {
 var defaultSessionStore = NewImportSessionStore()
 
 // PreviewSource 解析指定导入源的文件，返回预览结果并写入统一单槽会话（不写数据库）。
+// 起止/失败日志由 IPC 入口（internal/app/system/import.go）统一记录。
 func PreviewSource(ctx context.Context, sourceID string, files []SourceFile) (*PreviewEnvelope, error) {
-	log := logger.Ctx(ctx)
-	log.Info("import preview start",
-		zap.String("sourceID", sourceID),
-		zap.Int("fileCount", len(files)))
-
 	imp, ok := GetImporter(sourceID)
 	if !ok {
-		err := fmt.Errorf("未知的导入源: %s", sourceID)
-		log.Error("import preview failed", zap.String("sourceID", sourceID), zap.Error(err))
-		return nil, err
+		return nil, fmt.Errorf("未知的导入源: %s", sourceID)
 	}
 
 	preview, err := previewImporter(ctx, imp, files)
 	if err != nil {
-		log.Error("import preview failed", zap.String("sourceID", sourceID), zap.Error(err))
 		return nil, err
 	}
 
 	sessionID, err := defaultSessionStore.Put(sourceID, files)
 	if err != nil {
-		log.Error("import preview session create failed", zap.String("sourceID", sourceID), zap.Error(err))
 		return nil, err
 	}
-
-	log.Info("import preview end",
-		zap.String("sourceID", sourceID),
-		zap.String("sessionID", sessionID),
-		zap.Int("itemCount", len(preview.Items)),
-		zap.Int("groupCount", len(preview.Groups)))
 
 	return &PreviewEnvelope{
 		SessionID: sessionID,
@@ -120,6 +103,7 @@ func PreviewSource(ctx context.Context, sourceID string, files []SourceFile) (*P
 
 // ExecuteSession 执行已预览会话的资产导入，成功后自动释放会话；
 // 失败（例如 Tabby vault 口令错误）保留会话以便用户修正后重试。
+// 起止/失败日志由 IPC 入口（internal/app/system/import.go）统一记录。
 func ExecuteSession(ctx context.Context, sessionID string, selectedIndexes []int, opts ImportOptions) (*ImportResult, error) {
 	sess, ok := defaultSessionStore.Get(sessionID)
 	if !ok {
@@ -131,37 +115,12 @@ func ExecuteSession(ctx context.Context, sessionID string, selectedIndexes []int
 		return nil, fmt.Errorf("未知的导入源: %s", sess.SourceID)
 	}
 
-	policy, err := resolveConflictPolicy(opts)
-	if err != nil {
-		return nil, err
-	}
-
-	log := logger.Ctx(ctx)
-	log.Info("import execute start",
-		zap.String("sourceID", sess.SourceID),
-		zap.String("sessionID", sessionID),
-		zap.Int("selected", len(selectedIndexes)),
-		zap.String("conflictPolicy", policy),
-		zap.Int64("targetGroupID", opts.TargetGroupID))
-
 	result, err := executeImporter(ctx, imp, sess.Files, selectedIndexes, opts)
 	if err != nil {
-		log.Error("import execute failed",
-			zap.String("sourceID", sess.SourceID),
-			zap.String("sessionID", sessionID),
-			zap.Error(err))
 		return nil, err
 	}
 
 	defaultSessionStore.Delete(sessionID)
-	log.Info("import execute end",
-		zap.String("sourceID", sess.SourceID),
-		zap.String("sessionID", sessionID),
-		zap.Int("total", result.Total),
-		zap.Int("success", result.Success),
-		zap.Int("skipped", result.Skipped),
-		zap.Int("failed", result.Failed))
-
 	return result, nil
 }
 

@@ -17,7 +17,7 @@ const (
 	SourceIDRDPExcel  = "rdp_excel"
 )
 
-// 导入输入安全上限
+// 导入输入安全上限（由读盘的 IPC 边界执行）
 const (
 	// MaxImportFileSize 单个导入文件大小上限（20 MiB）
 	MaxImportFileSize = 20 << 20
@@ -255,24 +255,14 @@ func matchesAllPaths(imp Importer, desc ImporterDescriptor, paths []string) bool
 	return true
 }
 
-// validateSourceFiles 校验导入文件数量与体积上限。
+// validateSourceFiles 校验导入文件数量与导入源声明一致。
+// 体积上限由读盘的 IPC 边界（internal/app/system/import.go）在读入内存时统一拦截。
 func validateSourceFiles(desc ImporterDescriptor, files []SourceFile) error {
 	if len(files) == 0 {
 		return fmt.Errorf("未提供导入文件")
 	}
 	if !desc.MultiFile && len(files) > 1 {
 		return fmt.Errorf("导入源 %s 仅支持单个文件", desc.ID)
-	}
-	var total int64
-	for _, f := range files {
-		size := int64(len(f.Content))
-		if size > MaxImportFileSize {
-			return fmt.Errorf("导入文件过大（超过 %d MB 上限）", MaxImportFileSize/(1<<20))
-		}
-		total += size
-		if total > MaxImportTotalSize {
-			return fmt.Errorf("导入文件总大小超过 %d MB 上限", MaxImportTotalSize/(1<<20))
-		}
 	}
 	return nil
 }
