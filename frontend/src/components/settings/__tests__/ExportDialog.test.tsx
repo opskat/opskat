@@ -3,6 +3,8 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ExportDialog } from "@/components/settings/ExportDialog";
 import { ExportToFile } from "../../../../wailsjs/go/system/System";
+import { ClipboardSetText } from "../../../../wailsjs/runtime/runtime";
+import { toast } from "sonner";
 
 const { notifySuccessMock, notifyCopiedMock } = vi.hoisted(() => ({
   notifySuccessMock: vi.fn(),
@@ -18,11 +20,7 @@ describe("ExportDialog", () => {
 
   it("shows optional password input in file mode, reveals generated password, copies it, and handles cancel vs save", async () => {
     const user = userEvent.setup();
-    const writeText = vi.fn().mockResolvedValue(undefined);
-    Object.defineProperty(navigator, "clipboard", {
-      value: { writeText },
-      configurable: true,
-    });
+    vi.mocked(ClipboardSetText).mockResolvedValue(true);
     const onOpenChange = vi.fn();
 
     render(<ExportDialog open onOpenChange={onOpenChange} mode="file" />);
@@ -38,8 +36,8 @@ describe("ExportDialog", () => {
     const generated = passwordInput.value;
 
     await user.click(screen.getByTestId("export-copy-password"));
-    expect(writeText).toHaveBeenCalledWith(generated);
-    expect(notifyCopiedMock).toHaveBeenCalledWith("action.copied");
+    expect(ClipboardSetText).toHaveBeenCalledWith(generated);
+    await waitFor(() => expect(notifyCopiedMock).toHaveBeenCalledWith("action.copied"));
 
     // User cancels save dialog -> ExportToFile returns "" -> silent, dialog stays open
     vi.mocked(ExportToFile).mockResolvedValueOnce("");
@@ -53,6 +51,18 @@ describe("ExportDialog", () => {
     await user.click(screen.getByRole("button", { name: /backup\.exportActionFile/ }));
     await waitFor(() => expect(notifySuccessMock).toHaveBeenCalledWith("backup.exportSuccess"));
     expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  it("reports a failed password copy instead of claiming it was copied", async () => {
+    const user = userEvent.setup();
+    vi.mocked(ClipboardSetText).mockRejectedValueOnce(new Error("clipboard unavailable"));
+
+    render(<ExportDialog open onOpenChange={vi.fn()} mode="file" />);
+    await user.click(screen.getByTestId("export-generate-password"));
+    await user.click(screen.getByTestId("export-copy-password"));
+
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("action.copyFailed: clipboard unavailable"));
+    expect(notifyCopiedMock).not.toHaveBeenCalled();
   });
 
   it("uses dynamic title and submit button for webdav and gist modes", () => {

@@ -9,7 +9,9 @@ import {
   SaveAutoBackupSettings,
   SelectAutoBackupDirectory,
 } from "../../../../wailsjs/go/system/System";
+import { ClipboardSetText } from "../../../../wailsjs/runtime/runtime";
 import { formatLocalDateTime } from "@/lib/formatDateTime";
+import { toast } from "sonner";
 
 const { notifyCopiedMock, notifySuccessMock } = vi.hoisted(() => ({
   notifyCopiedMock: vi.fn(),
@@ -116,11 +118,7 @@ describe("AutoBackupCard", () => {
   });
 
   it("requires password confirmation to match and allows copying the entered password", async () => {
-    const writeText = vi.fn().mockResolvedValue(undefined);
-    Object.defineProperty(navigator, "clipboard", {
-      value: { writeText },
-      configurable: true,
-    });
+    vi.mocked(ClipboardSetText).mockResolvedValue(true);
     vi.mocked(GetAutoBackupSettings).mockResolvedValue(settings({ passwordSet: false }));
     await renderCard();
 
@@ -133,9 +131,25 @@ describe("AutoBackupCard", () => {
     expect(screen.getByText("backup.passwordMismatch")).toBeInTheDocument();
     expect(SaveAutoBackupSettings).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByTestId("auto-backup-copy-password"));
-    expect(writeText).toHaveBeenCalledWith("secret-123");
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("auto-backup-copy-password"));
+    });
+    expect(ClipboardSetText).toHaveBeenCalledWith("secret-123");
     expect(notifyCopiedMock).toHaveBeenCalledWith("action.copied");
+  });
+
+  it("reports a failed password copy instead of claiming it was copied", async () => {
+    vi.mocked(ClipboardSetText).mockResolvedValueOnce(false);
+    vi.mocked(GetAutoBackupSettings).mockResolvedValue(settings({ passwordSet: false }));
+    await renderCard();
+
+    fireEvent.change(screen.getByLabelText("autoBackup.password"), { target: { value: "secret-123" } });
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("auto-backup-copy-password"));
+    });
+
+    expect(notifyCopiedMock).not.toHaveBeenCalled();
+    expect(toast.error).toHaveBeenCalledWith("action.copyFailed");
   });
 
   it("disables unavailable locations and invokes direct configure/sign-in callbacks", async () => {

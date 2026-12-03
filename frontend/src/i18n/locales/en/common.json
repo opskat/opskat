@@ -252,6 +252,7 @@
     "add": "Add",
     "copy": "Copy",
     "copied": "Copied",
+    "copyFailed": "Couldn't copy",
     "close": "Close",
     "submit": "Submit",
     "browse": "Browse",

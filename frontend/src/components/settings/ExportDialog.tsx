@@ -1,7 +1,8 @@
 import { useState, useMemo, useCallback } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
-import { notifyCopied, notifySuccess } from "@/lib/notify";
+import { notifySuccess } from "@/lib/notify";
+import { useCopyText } from "@/hooks/useCopyText";
 import {
   AlertTriangle,
   Copy,
@@ -89,6 +90,7 @@ export function ExportDialog({
   const { assets } = useAssetStore();
   const { shortcuts, mouseShortcuts } = useShortcutStore();
   const { customThemes } = useTerminalThemeStore();
+  const copyText = useCopyText();
 
   const [selectionMode, setSelectionMode] = useState<AssetSelectionMode>("all");
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
@@ -207,8 +209,7 @@ export function ExportDialog({
 
   const handleCopyPassword = () => {
     if (!password) return;
-    navigator.clipboard.writeText(password);
-    notifyCopied(t("action.copied"));
+    void copyText(password);
   };
 
   const handleExport = async () => {

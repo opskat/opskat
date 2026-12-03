@@ -34,7 +34,8 @@ import {
 } from "@opskat/ui";
 import { AsyncState, type AsyncStatus } from "@/components/common/AsyncState";
 import { SecretInput } from "@/components/SecretInput";
-import { notifyCopied, notifySuccess } from "@/lib/notify";
+import { notifySuccess } from "@/lib/notify";
+import { useCopyText } from "@/hooks/useCopyText";
 import { errorMessage } from "@/lib/errorMessage";
 import { formatRelativeTime } from "@/lib/relativeTime";
 import { formatLocalDateTime } from "@/lib/formatDateTime";
@@ -112,6 +113,7 @@ export function AutoBackupCard({
   const [runningNow, setRunningNow] = useState(false);
   const [justSaved, setJustSaved] = useState(false);
   const [now, setNow] = useState(() => Date.now());
+  const copyText = useCopyText();
 
   const loadAll = useCallback(
     () =>
@@ -279,8 +281,7 @@ export function AutoBackupCard({
 
   const handleCopyPassword = () => {
     if (!form?.password) return;
-    navigator.clipboard.writeText(form.password);
-    notifyCopied(t("action.copied"));
+    void copyText(form.password);
   };
 
   const rel = (unix: number) => formatRelativeTime(unix, i18n.language, now);
