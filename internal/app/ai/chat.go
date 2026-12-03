@@ -142,29 +142,40 @@ func (a *AI) activateProvider(p *ai_provider_entity.AIProvider) error {
 	return nil
 }
 
-// buildSendConfig 决定本次发送使用哪个 Provider（模型）：优先会话自身选定的
+// buildSendConfig 决定本次发送使用哪个 Provider、模型与思考等级：优先会话自身选定的
 // ProviderID（「按会话切换模型」#246），为 0 或对应 Provider 已被删除/解密失败时
-// 回退到全局激活的 systemCfg。返回值已按最终 Provider 填好 Model；调用方只需再补
-// SystemPrompt。工作目录 / 工具 / LocalToolGate 与具体 LLM Provider 无关，直接复用
-// systemCfg 的那份，不随会话重建。
+// 回退到全局激活的 systemCfg。未发生 Provider 回退且会话指定了 Model 时使用 conv.Model，
+// 否则回退到最终 Provider 的默认模型；会话显式保存了 ReasoningEffort（含 "none"）时
+// 透传给 cfg.ReasoningEffort，否则保持 "" 兼容老会话。工作目录 / 工具 / LocalToolGate
+// 与具体 LLM Provider 无关，直接复用 systemCfg 的那份，不随会话重建。
 func (a *AI) buildSendConfig(ctx context.Context, conv *conversation_entity.Conversation) runner.SystemConfig {
 	cfg := *a.systemCfg
+	providerFallback := conv != nil && conv.ProviderID == 0
 	if conv != nil && conv.ProviderID != 0 &&
 		(cfg.ProviderEntity == nil || conv.ProviderID != cfg.ProviderEntity.ID) {
 		p, err := ai_provider_svc.AIProvider().Get(ctx, conv.ProviderID)
 		if err != nil {
-			logger.Default().Warn("会话选定的 Provider 不存在，回退全局激活 Provider",
+			providerFallback = true
+			logger.Ctx(ctx).Warn("会话选定的 Provider 不存在，回退全局激活 Provider",
 				zap.Int64("conv_id", conv.ID), zap.Int64("provider_id", conv.ProviderID), zap.Error(err))
 		} else if apiKey, derr := ai_provider_svc.AIProvider().DecryptAPIKey(p); derr != nil {
-			logger.Default().Warn("解密会话 Provider API Key 失败，回退全局激活 Provider",
+			providerFallback = true
+			logger.Ctx(ctx).Warn("解密会话 Provider API Key 失败，回退全局激活 Provider",
 				zap.Int64("conv_id", conv.ID), zap.Int64("provider_id", conv.ProviderID), zap.Error(derr))
 		} else {
 			cfg.ProviderEntity = p
 			cfg.APIKey = apiKey
 		}
 	}
-	if cfg.ProviderEntity != nil {
+	if conv != nil && !providerFallback && strings.TrimSpace(conv.Model) != "" {
+		cfg.Model = strings.TrimSpace(conv.Model)
+	} else if cfg.ProviderEntity != nil {
 		cfg.Model = cfg.ProviderEntity.Model
+	}
+	if conv != nil {
+		if effort := strings.TrimSpace(conv.ReasoningEffort); effort != "" {
+			cfg.ReasoningEffort = effort
+		}
 	}
 	return cfg
 }
@@ -289,7 +300,7 @@ func releaseRunnerEntry(e *runnerEntry) {
 	}
 }
 
-// InitAIProvider 启动时加载激活的 Provider。
+// InitAIProvider 启动时加载激活的 Provider；若无激活标记则回退首个已配置 Provider。
 func (a *AI) InitAIProvider() {
 	ctx := i18n.Ctx(a.ctx, a.lang.Lang())
 	p, err := ai_provider_svc.AIProvider().GetActive(ctx)
@@ -298,7 +309,14 @@ func (a *AI) InitAIProvider() {
 		return
 	}
 	if p == nil {
-		return
+		list, listErr := ai_provider_svc.AIProvider().List(ctx)
+		if listErr != nil || len(list) == 0 {
+			return
+		}
+		p = list[0]
+		if setErr := ai_provider_svc.AIProvider().SetActive(ctx, p.ID); setErr != nil {
+			logger.Ctx(ctx).Warn("auto-activate fallback AI provider on startup", zap.Int64("provider_id", p.ID), zap.Error(setErr))
+		}
 	}
 	if err := a.activateProvider(p); err != nil {
 		logger.Ctx(ctx).Warn("activate AI provider on startup", zap.Error(err))
@@ -362,28 +380,133 @@ func (a *AI) UpdateConversationTitle(id int64, title string) error {
 	return fmt.Errorf("更新会话标题失败: %w", err)
 }
 
-// SetConversationProvider 为指定会话切换使用的 Provider（模型）。作用域是**单会话**：
+// SetConversationModel 为指定会话切换使用的 Provider 及其下任意模型。作用域是**单会话**：
 // 只改这条会话，不影响全局激活 Provider，也不影响其它会话（#246）。
+// model 为空时默认回退到该 Provider 的默认模型（p.Model）。
 //
 // 只持久化选择、不动缓存的 runner：下次 SendAIMessage 本就会 LoadAndDelete 旧 entry 并按
-// 新 Provider 重建（buildSendConfig 从库里读最新 ProviderID）。因此切换不会打断该会话正在
-// 进行的生成——正在流式的回答用旧 Provider 跑完，下一条消息才用新 Provider。
-func (a *AI) SetConversationProvider(convID, providerID int64) error {
+// 新 Provider / Model 重建（buildSendConfig 从库里读最新 ProviderID 与 Model）。因此切换
+// 不会打断该会话正在进行的生成——正在流式的回答用旧配置跑完，下一条消息才用新配置。
+func (a *AI) SetConversationModel(convID, providerID int64, model string) error {
 	if a.systemCfg == nil {
 		return fmt.Errorf("请先配置 AI Provider")
 	}
 	ctx := i18n.Ctx(a.ctx, a.lang.Lang())
+	logger.Ctx(ctx).Info("set conversation model start",
+		zap.Int64("conv_id", convID),
+		zap.Int64("provider_id", providerID),
+		zap.String("model", model),
+	)
 	p, err := ai_provider_svc.AIProvider().Get(ctx, providerID)
 	if err != nil {
+		logger.Ctx(ctx).Error("set conversation model failed",
+			zap.Int64("conv_id", convID),
+			zap.Int64("provider_id", providerID),
+			zap.Error(err),
+		)
 		return fmt.Errorf("provider 不存在: %w", err)
 	}
-	if err := conversation_svc.Conversation().UpdateProvider(ctx, convID, providerID, p.Model); err != nil {
+	resolvedModel := strings.TrimSpace(model)
+	if resolvedModel == "" {
+		resolvedModel = strings.TrimSpace(p.Model)
+		if resolvedModel == "" {
+			if models, mErr := p.ResolvedModels(); mErr == nil && len(models) > 0 {
+				resolvedModel = models[0].ID
+			}
+		}
+	}
+	if err := conversation_svc.Conversation().UpdateProvider(ctx, convID, providerID, resolvedModel); err != nil {
+		logger.Ctx(ctx).Error("set conversation model failed",
+			zap.Int64("conv_id", convID),
+			zap.Int64("provider_id", providerID),
+			zap.String("model", resolvedModel),
+			zap.Error(err),
+		)
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return fmt.Errorf("会话不存在: %w", err)
 		}
 		return fmt.Errorf("切换会话模型失败: %w", err)
 	}
+	logger.Ctx(ctx).Info("set conversation model end",
+		zap.Int64("conv_id", convID),
+		zap.Int64("provider_id", providerID),
+		zap.String("model", resolvedModel),
+	)
 	return nil
+}
+
+// SetConversationProvider 为指定会话切换使用的 Provider（使用其默认模型），
+// 委托给 SetConversationModel 保持向后兼容。
+func (a *AI) SetConversationProvider(convID, providerID int64) error {
+	return a.SetConversationModel(convID, providerID, "")
+}
+
+// SetConversationReasoningEffort 为指定会话设置思考等级。
+// 按会话对应 Provider 的协议类型归一化 effort；归为空串时写 "none" 表示显式关闭思考，
+// 区别于老会话空串 "" 的兼容回退语义。
+func (a *AI) SetConversationReasoningEffort(convID int64, effort string) error {
+	ctx := i18n.Ctx(a.ctx, a.lang.Lang())
+	logger.Ctx(ctx).Info("set conversation reasoning effort start",
+		zap.Int64("conv_id", convID),
+		zap.String("effort", effort),
+	)
+	conv, err := conversation_svc.Conversation().Get(ctx, convID)
+	if err != nil {
+		logger.Ctx(ctx).Error("set conversation reasoning effort failed",
+			zap.Int64("conv_id", convID),
+			zap.Error(err),
+		)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return fmt.Errorf("会话不存在: %w", err)
+		}
+		return fmt.Errorf("获取会话失败: %w", err)
+	}
+
+	protocolType := a.resolveConversationProtocolType(ctx, conv)
+	persisted := runner.NormalizeReasoningEffort(protocolType, effort)
+	if persisted == "" {
+		persisted = "none"
+	}
+
+	if err := conversation_svc.Conversation().UpdateReasoningEffort(ctx, convID, persisted); err != nil {
+		logger.Ctx(ctx).Error("set conversation reasoning effort failed",
+			zap.Int64("conv_id", convID),
+			zap.String("protocol", protocolType),
+			zap.String("effort", persisted),
+			zap.Error(err),
+		)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return fmt.Errorf("会话不存在: %w", err)
+		}
+		return fmt.Errorf("更新会话思考等级失败: %w", err)
+	}
+	logger.Ctx(ctx).Info("set conversation reasoning effort end",
+		zap.Int64("conv_id", convID),
+		zap.String("protocol", protocolType),
+		zap.String("effort", persisted),
+	)
+	return nil
+}
+
+func (a *AI) resolveConversationProtocolType(ctx context.Context, conv *conversation_entity.Conversation) string {
+	if conv != nil && conv.ProviderID != 0 {
+		if a.systemCfg != nil && a.systemCfg.ProviderEntity != nil && a.systemCfg.ProviderEntity.ID == conv.ProviderID {
+			return a.systemCfg.ProviderEntity.Type
+		}
+		if p, err := ai_provider_svc.AIProvider().Get(ctx, conv.ProviderID); err == nil && p != nil {
+			return p.Type
+		}
+	}
+	if a.systemCfg != nil && a.systemCfg.ProviderEntity != nil {
+		return a.systemCfg.ProviderEntity.Type
+	}
+	if active, err := ai_provider_svc.AIProvider().GetActive(ctx); err == nil && active != nil {
+		return active.Type
+	}
+	if conv != nil && conv.ProviderType != "" {
+		return conv.ProviderType
+	}
+	return runner.ProtocolOpenAI
 }
 
 // SwitchConversation 切换到指定会话，返回显示消息
