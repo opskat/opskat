@@ -4,7 +4,6 @@ import { useTerminalThemeStore } from "@/stores/terminalThemeStore";
 import { useShortcutStore } from "@/stores/shortcutStore";
 import { cloneDefaultMouseShortcuts, MOUSE_SHORTCUTS_BACKUP_KEY } from "@/stores/terminalMouseShortcuts";
 import { BackupImportDialog, type BackupImportSource } from "@/components/settings/BackupImportDialog";
-import { BACKUP_RESTORED_EVENT } from "@/lib/backupEvents";
 import { formatLocalDateTime } from "@/lib/formatDateTime";
 import { backup_svc } from "../../../../wailsjs/go/models";
 
@@ -112,31 +111,25 @@ describe("BackupImportDialog", () => {
       credential_count: 1,
     });
     const source = fileSource(summary);
-    const restoredListener = vi.fn();
-    window.addEventListener(BACKUP_RESTORED_EVENT, restoredListener);
+    const onOpenChange = vi.fn();
+    render(<BackupImportDialog open onOpenChange={onOpenChange} source={source} />);
 
-    try {
-      render(<BackupImportDialog open onOpenChange={vi.fn()} source={source} />);
+    fireEvent.click(screen.getByTestId("backup-mode-replace"));
+    expect(screen.getByText("backup.replaceWarning")).toBeInTheDocument();
 
-      fireEvent.click(screen.getByTestId("backup-mode-replace"));
-      expect(screen.getByText("backup.replaceWarning")).toBeInTheDocument();
+    // Clicking submit opens destructive confirm dialog instead of executing immediately
+    fireEvent.click(screen.getByTestId("backup-import-submit"));
+    expect(source.execute).not.toHaveBeenCalled();
+    expect(await screen.findByText("backup.replaceConfirmTitle")).toBeInTheDocument();
 
-      // Clicking submit opens destructive confirm dialog instead of executing immediately
-      fireEvent.click(screen.getByTestId("backup-import-submit"));
-      expect(source.execute).not.toHaveBeenCalled();
-      expect(await screen.findByText("backup.replaceConfirmTitle")).toBeInTheDocument();
-
-      fireEvent.click(screen.getByTestId("backup-replace-confirm"));
-      await waitFor(() => expect(source.execute).toHaveBeenCalledOnce());
-      expect(vi.mocked(source.execute).mock.calls[0][1]).toMatchObject({
-        mode: "replace",
-        import_assets: true,
-        import_credentials: true,
-      });
-      await waitFor(() => expect(restoredListener).toHaveBeenCalledOnce());
-    } finally {
-      window.removeEventListener(BACKUP_RESTORED_EVENT, restoredListener);
-    }
+    fireEvent.click(screen.getByTestId("backup-replace-confirm"));
+    await waitFor(() => expect(source.execute).toHaveBeenCalledOnce());
+    expect(vi.mocked(source.execute).mock.calls[0][1]).toMatchObject({
+      mode: "replace",
+      import_assets: true,
+      import_credentials: true,
+    });
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
   });
 
   it("keeps the selected custom theme when the backup carries a newer copy of it", async () => {

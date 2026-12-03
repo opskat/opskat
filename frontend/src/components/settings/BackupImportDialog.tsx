@@ -35,7 +35,6 @@ import { applyShortcutsBackup } from "@/stores/shortcutStore";
 import { useTerminalThemeStore } from "@/stores/terminalThemeStore";
 import { errorMessage } from "@/lib/errorMessage";
 import { formatLocalDateTime } from "@/lib/formatDateTime";
-import { emitBackupRestored } from "@/lib/backupEvents";
 
 /** Where a backup comes from (local file, Gist, WebDAV, local auto-backup): how to decrypt-preview and restore it. */
 export interface BackupImportSource {
@@ -220,7 +219,6 @@ export function BackupImportDialog({ open, onOpenChange, source }: BackupImportD
       const result = await source.execute(password, opts);
       await applyImportResult(result);
       await refresh();
-      emitBackupRestored();
 
       const parts: string[] = [];
       if (result.assets_imported > 0) parts.push(t("backup.count.assets", { count: result.assets_imported }));

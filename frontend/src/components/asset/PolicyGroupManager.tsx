@@ -1,6 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { requestAutoBackupCheck } from "@/lib/autoBackupSync";
-import { onBackupRestored } from "@/lib/backupEvents";
 import { useTranslation } from "react-i18next";
 import { Lock, Copy, Trash2, Plus, Save, ChevronDown, ChevronRight, Puzzle } from "lucide-react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, Button, Input, Separator, ConfirmDialog } from "@opskat/ui";
@@ -206,14 +205,6 @@ export function PolicyGroupManager({ open, onOpenChange, onGroupsChanged, initia
       cancelled = true;
     };
   }, [open, fetchGroups]);
-
-  useEffect(() => {
-    if (!open) return;
-    return onBackupRestored(() => {
-      void discoverTabs();
-      void fetchGroups();
-    });
-  }, [open, discoverTabs, fetchGroups]);
 
   const notifyChanged = () => {
     changedRef.current = true;

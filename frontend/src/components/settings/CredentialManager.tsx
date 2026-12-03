@@ -1,6 +1,5 @@
 import { AsyncState } from "@/components/common/AsyncState";
 import { requestAutoBackupCheck } from "@/lib/autoBackupSync";
-import { onBackupRestored } from "@/lib/backupEvents";
 import { useState, useEffect, useCallback, useRef, type CSSProperties, type DragEvent } from "react";
 import { toast } from "sonner";
 import { notifyCopied, notifySuccess } from "@/lib/notify";
@@ -201,15 +200,6 @@ export function CredentialManager() {
   useEffect(() => {
     void loadAgentSources();
   }, [loadAgentSources]);
-
-  useEffect(
-    () =>
-      onBackupRestored(() => {
-        void loadCredentials();
-        void loadAgentSources();
-      }),
-    [loadCredentials, loadAgentSources]
-  );
 
   const refreshAgentSource = useCallback(
     (id: number) => {
