@@ -142,19 +142,23 @@ export function AutoBackupCard({
   }, [loadAll]);
 
   // 上方存储位置卡片改动（WebDAV 保存/清除、GitHub 登录/登出、选择本地文件夹）后静默刷新可用性与已保存目录。
+  // 表单里的目录没被用户改过（仍等于已保存值）时才跟随新的已保存目录，避免覆盖未保存的编辑。
+  const savedLocalDirRef = useRef("");
+  useEffect(() => {
+    savedLocalDirRef.current = saved?.localDir ?? "";
+  }, [saved]);
   const prevExternalSync = useRef(externalSyncVersion);
   useEffect(() => {
     if (externalSyncVersion === prevExternalSync.current) return;
     prevExternalSync.current = externalSyncVersion;
     void Promise.all([GetAutoBackupSettings(), GetAutoBackupStatus()])
       .then(([s, st]) => {
-        setSaved((prevSaved) => {
-          setForm((prevForm) => {
-            if (!prevForm) return formFromSettings(s);
-            const nextLocalDir = prevForm.localDir === (prevSaved?.localDir ?? "") ? s.localDir : prevForm.localDir;
-            return { ...prevForm, localDir: nextLocalDir };
-          });
-          return s;
+        const prevSavedLocalDir = savedLocalDirRef.current;
+        setSaved(s);
+        setForm((prevForm) => {
+          if (!prevForm) return formFromSettings(s);
+          const nextLocalDir = prevForm.localDir === prevSavedLocalDir ? s.localDir : prevForm.localDir;
+          return { ...prevForm, localDir: nextLocalDir };
         });
         setStatus(st);
         setNow(Date.now());
