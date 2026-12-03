@@ -8,10 +8,15 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
+	"gorm.io/gorm"
 
 	"github.com/opskat/opskat/internal/ai/aictx"
 	"github.com/opskat/opskat/internal/bootstrap"
+	"github.com/opskat/opskat/internal/repository/ai_provider_repo"
+	"github.com/opskat/opskat/internal/repository/ai_provider_repo/mock_ai_provider_repo"
 	"github.com/opskat/opskat/internal/service/command_review_svc"
+	"github.com/opskat/opskat/internal/service/command_review_svc/builtinllm"
 	"github.com/opskat/opskat/internal/service/command_review_svc/reviewerreg"
 	"github.com/opskat/opskat/internal/service/extension_svc"
 	"github.com/opskat/opskat/pkg/extension"
@@ -50,22 +55,37 @@ func newReviewBindings(t *testing.T) *Extension {
 		return extension_svc.Provenance{Recorded: true, Source: extension_svc.InstallOriginLocal, PackageSHA256: "sum", DigestMatches: true}, nil
 	})
 	t.Cleanup(func() { reviewerreg.Default().SetProvenance(nil) })
+
+	ctrl := gomock.NewController(t)
+	mockProviderRepo := mock_ai_provider_repo.NewMockAIProviderRepo(ctrl)
+	mockProviderRepo.EXPECT().GetActive(gomock.Any()).Return(nil, gorm.ErrRecordNotFound).AnyTimes()
+	mockProviderRepo.EXPECT().List(gomock.Any()).Return(nil, nil).AnyTimes()
+	mockProviderRepo.EXPECT().Find(gomock.Any(), gomock.Any()).Return(nil, gorm.ErrRecordNotFound).AnyTimes()
+	origProviderRepo := ai_provider_repo.AIProvider()
+	ai_provider_repo.RegisterAIProvider(mockProviderRepo)
+	t.Cleanup(func() { ai_provider_repo.RegisterAIProvider(origProviderRepo) })
+
 	cfg := bootstrap.GetConfig()
 	cfg.CommandReviewExtension = ""
+	cfg.CommandReviewProviderID = 0
+	cfg.CommandReviewModel = ""
+	cfg.CommandReviewReasoningEffort = ""
 	require.NoError(t, bootstrap.SaveConfig(cfg))
 	return &Extension{ctx: context.Background(), lang: fixedLang("zh-CN")}
 }
 
-// 没有审核器时：状态里一个都没有并说明原因，选用或测试一个名字都说它不可用。
+// 没有审核扩展也没有配置 AI 供应商时：内置审核器 builtin:llm 自动成为候选与当前在用审核器（状态 not_configured）；
+// 选用或测试不存在的扩展名仍报不可用。
 func TestCommandReviewBindingsWithNoReviewer(t *testing.T) {
 	e := newReviewBindings(t)
 
 	st, err := e.GetCommandReviewState()
 	require.NoError(t, err)
-	assert.NotNil(t, st.Reviewers, "an empty list must reach the frontend as [], not null")
-	assert.Empty(t, st.Reviewers)
-	assert.Empty(t, st.Active)
-	assert.Equal(t, aictx.ReviewReasonNoReviewer, st.Problem)
+	require.Len(t, st.Reviewers, 1)
+	assert.Equal(t, builtinllm.Name, st.Reviewers[0].Name)
+	assert.True(t, st.Reviewers[0].Usable)
+	assert.Equal(t, builtinllm.Name, st.Active)
+	assert.Equal(t, aictx.ReviewReasonNotConfigured, st.Problem)
 
 	assert.ErrorContains(t, e.SetCommandReviewer("jev-command-review"), "jev-command-review")
 
@@ -74,6 +94,12 @@ func TestCommandReviewBindingsWithNoReviewer(t *testing.T) {
 	assert.Equal(t, aictx.ReviewFail, r.Outcome)
 	assert.Equal(t, aictx.ReviewReasonReviewerUnavailable, r.Reason)
 	assert.Equal(t, "jev-command-review", r.Extension)
+
+	builtinRes, err := e.TestCommandReviewer(builtinllm.Name)
+	require.NoError(t, err)
+	assert.Equal(t, aictx.ReviewFail, builtinRes.Outcome)
+	assert.Equal(t, aictx.ReviewReasonNotConfigured, builtinRes.Reason)
+	assert.Equal(t, builtinllm.Name, builtinRes.Extension)
 }
 
 type runningView struct{ extension.ExtensionView }
@@ -133,16 +159,18 @@ func TestCommandReviewBindingsOverTheRegistry(t *testing.T) {
 
 	st, err := e.GetCommandReviewState()
 	require.NoError(t, err)
-	assert.Equal(t, []command_review_svc.ReviewerInfo{{Name: "alpha", DisplayName: "alpha 审核", Version: "0.3.0", Usable: true,
-		Questions: []command_review_svc.Question{{ID: "destructive", Names: map[string]string{"en": "destructive"}}}}}, st.Reviewers)
+	require.Len(t, st.Reviewers, 2)
+	assert.Equal(t, builtinllm.Name, st.Reviewers[0].Name)
+	assert.Equal(t, command_review_svc.ReviewerInfo{Name: "alpha", DisplayName: "alpha 审核", Version: "0.3.0", Usable: true,
+		Questions: []command_review_svc.Question{{ID: "destructive", Names: map[string]string{"en": "destructive"}}}}, st.Reviewers[1])
 	assert.Equal(t, "alpha", st.Active)
 	assert.Empty(t, st.Problem)
 
 	attachReviewer(t, "beta")
 	st, err = e.GetCommandReviewState()
 	require.NoError(t, err)
-	assert.Empty(t, st.Active, "two candidates and none selected")
-	assert.Equal(t, aictx.ReviewReasonNoReviewer, st.Problem)
+	assert.Equal(t, builtinllm.Name, st.Active, "multiple extensions without selection fall back to builtin:llm")
+	assert.Equal(t, aictx.ReviewReasonNotConfigured, st.Problem)
 
 	require.NoError(t, e.SetCommandReviewer("beta"))
 	assert.Equal(t, "beta", bootstrap.GetConfig().CommandReviewExtension)
@@ -151,8 +179,15 @@ func TestCommandReviewBindingsOverTheRegistry(t *testing.T) {
 	assert.Equal(t, "beta", st.Selected)
 	assert.Equal(t, "beta", st.Active)
 
+	require.NoError(t, e.SetCommandReviewer(builtinllm.Name))
+	assert.Equal(t, builtinllm.Name, bootstrap.GetConfig().CommandReviewExtension)
+	st, err = e.GetCommandReviewState()
+	require.NoError(t, err)
+	assert.Equal(t, builtinllm.Name, st.Selected)
+	assert.Equal(t, builtinllm.Name, st.Active)
+
 	assert.ErrorContains(t, e.SetCommandReviewer("gamma"), "gamma")
-	assert.Equal(t, "beta", bootstrap.GetConfig().CommandReviewExtension, "a refused selection keeps the old one")
+	assert.Equal(t, builtinllm.Name, bootstrap.GetConfig().CommandReviewExtension, "a refused selection keeps the old one")
 }
 
 // A reviewer whose required settings are not all filled in is still the one in

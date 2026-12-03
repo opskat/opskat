@@ -2,7 +2,7 @@ import { useState, useEffect, useLayoutEffect, useRef, useMemo, useCallback } fr
 import { toast } from "sonner";
 import { notifySuccess } from "@/lib/notify";
 import { useTranslation } from "react-i18next";
-import { Loader2, PlugZap, XCircle } from "lucide-react";
+import { Loader2, PlugZap, ShieldCheck, XCircle } from "lucide-react";
 import {
   Dialog,
   DialogContent,
@@ -41,6 +41,8 @@ import type {
   SectionValidity,
 } from "@/lib/assetTypes/formContract";
 import { errorMessage } from "@/lib/errorMessage";
+import { resolveEffectivePermissionMode } from "@/lib/commandReview";
+import { openInfoTab } from "@/lib/infoTab";
 
 interface AssetFormProps {
   open: boolean;
@@ -101,6 +103,7 @@ function formIconFor(type: string): string {
 export function AssetForm({ open, onOpenChange, editAsset, copy = false, defaultGroupId = 0 }: AssetFormProps) {
   const { t } = useTranslation();
   const { createAsset, updateAsset } = useAssetStore();
+  const groups = useAssetStore((s) => s.groups);
 
   const customTypes = useCustomTypeStore((s) => s.types);
   const assetTypeOptions = useAssetTypeOptions(customTypes);
@@ -446,6 +449,8 @@ export function AssetForm({ open, onOpenChange, editAsset, copy = false, default
     </Button>
   );
 
+  const effectivePermissionMode = editAsset && !copy ? resolveEffectivePermissionMode(editAsset, groups) : null;
+
   return (
     <>
       <Dialog
@@ -548,6 +553,40 @@ export function AssetForm({ open, onOpenChange, editAsset, copy = false, default
                     </AssetFormCarryContext>
                   </AssetFormErrorsContext>
                 </AssetTypeSectionSuspense>
+              )}
+
+              {editAsset && !copy && effectivePermissionMode && (
+                <div
+                  data-testid="asset-form-permission-summary"
+                  className="flex items-start justify-between gap-3 rounded-lg border border-border/70 bg-muted/35 px-3 py-2.5"
+                >
+                  <div className="flex min-w-0 items-start gap-2">
+                    <ShieldCheck aria-hidden className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="text-xs font-medium text-foreground">{t("asset.permissionSummary")}</div>
+                      <p className="text-xs text-muted-foreground">
+                        {t("asset.permissionSummaryHint", {
+                          mode: t(`commandReview.mode.${effectivePermissionMode}`),
+                        })}
+                      </p>
+                    </div>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    data-testid="asset-form-open-permissions"
+                    className="h-7 shrink-0 px-2 text-xs text-primary hover:bg-primary/10 hover:text-primary"
+                    onClick={() =>
+                      guardDiscard(() => {
+                        closeForm();
+                        openInfoTab("asset", editAsset.ID, editAsset.Name, editAsset.Icon || undefined);
+                      })
+                    }
+                  >
+                    {t("asset.openAssetDetailForPermissions")}
+                  </Button>
+                </div>
               )}
 
               {/* Description(折叠成一行,贴近 footer) */}

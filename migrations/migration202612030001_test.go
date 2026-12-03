@@ -102,7 +102,7 @@ func TestMigration202612030001_RepeatableAndReadWrite(t *testing.T) {
 		ReasoningEffort: "high",
 		Status:          conversation_entity.StatusActive,
 	}
-	require.NoError(t, db.Create(conv).Error)
+	require.NoError(t, db.Select("Title", "ProviderType", "Model", "ProviderID", "ReasoningEffort", "Status").Create(conv).Error)
 
 	var gotConv conversation_entity.Conversation
 	require.NoError(t, db.First(&gotConv, conv.ID).Error)

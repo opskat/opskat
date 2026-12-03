@@ -6,8 +6,10 @@ import (
 	"testing"
 
 	"github.com/opskat/opskat/internal/ai/runner"
+	"github.com/opskat/opskat/internal/bootstrap"
 	"github.com/opskat/opskat/internal/model/entity/ai_provider_entity"
 	"github.com/opskat/opskat/internal/model/entity/conversation_entity"
+	"github.com/opskat/opskat/internal/model/entity/policy"
 	"github.com/opskat/opskat/internal/repository/ai_provider_repo"
 	"github.com/opskat/opskat/internal/repository/ai_provider_repo/mock_ai_provider_repo"
 	"github.com/opskat/opskat/internal/repository/conversation_repo"
@@ -303,4 +305,85 @@ func TestAI_SetConversationReasoningEffort(t *testing.T) {
 		err := a.SetConversationReasoningEffort(999, "high")
 		require.ErrorContains(t, err, "会话不存在")
 	})
+}
+
+func TestAI_SetConversationPermissionMode(t *testing.T) {
+	oldConvRepo := conversation_repo.Conversation()
+	t.Cleanup(func() {
+		conversation_repo.RegisterConversation(oldConvRepo)
+	})
+
+	newAI := func() *AI {
+		return &AI{
+			ctx:  context.Background(),
+			lang: providerTestLang{},
+		}
+	}
+
+	t.Run("合法会话权限模式均能落盘", func(t *testing.T) {
+		for _, mode := range []string{
+			policy.SessionPermissionModeAsk,
+			policy.SessionPermissionModeReadOnly,
+			policy.SessionPermissionModeAssisted,
+			policy.SessionPermissionModeAuto,
+		} {
+			ctrl := gomock.NewController(t)
+			convRepo := mock_conversation_repo.NewMockConversationRepo(ctrl)
+			conversation_repo.RegisterConversation(convRepo)
+
+			convRepo.EXPECT().UpdatePermissionMode(gomock.Any(), int64(10), mode, gomock.Any()).Return(nil)
+			require.NoError(t, newAI().SetConversationPermissionMode(10, mode), "mode=%q", mode)
+			ctrl.Finish()
+		}
+	})
+
+	t.Run("非法权限模式直接报错不写库", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		// 不设置 EXPECT：任何写库调用都会触发失败。
+		conversation_repo.RegisterConversation(mock_conversation_repo.NewMockConversationRepo(ctrl))
+
+		for _, bad := range []string{"", "default", "autopilot", "yolo"} {
+			assert.Error(t, newAI().SetConversationPermissionMode(10, bad), "bad=%q", bad)
+		}
+		ctrl.Finish()
+	})
+
+	t.Run("会话不存在时映射为友好错误", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		convRepo := mock_conversation_repo.NewMockConversationRepo(ctrl)
+		conversation_repo.RegisterConversation(convRepo)
+
+		convRepo.EXPECT().UpdatePermissionMode(gomock.Any(), int64(404), policy.SessionPermissionModeAssisted, gomock.Any()).
+			Return(gorm.ErrRecordNotFound)
+
+		err := newAI().SetConversationPermissionMode(404, policy.SessionPermissionModeAssisted)
+		require.ErrorContains(t, err, "会话不存在")
+		ctrl.Finish()
+	})
+}
+
+func TestResolveSessionPermissionMode(t *testing.T) {
+	// 会话已有权限模式优先
+	assert.Equal(t, policy.SessionPermissionModeAuto, resolveSessionPermissionMode(
+		&conversation_entity.Conversation{PermissionMode: policy.SessionPermissionModeAuto},
+		runner.AIContext{PermissionMode: policy.SessionPermissionModeAsk},
+	))
+
+	// 会话落盘了非法旧值时 fail-closed 归一为 read_only
+	assert.Equal(t, policy.SessionPermissionModeReadOnly, resolveSessionPermissionMode(
+		&conversation_entity.Conversation{PermissionMode: "bogus"},
+		runner.AIContext{PermissionMode: policy.SessionPermissionModeAuto},
+	))
+
+	// 老会话 PermissionMode 为空时采用前端传入的合法模式
+	assert.Equal(t, policy.SessionPermissionModeAssisted, resolveSessionPermissionMode(
+		&conversation_entity.Conversation{PermissionMode: ""},
+		runner.AIContext{PermissionMode: policy.SessionPermissionModeAssisted},
+	))
+
+	// 会话与 aiCtx 都未提供合法模式时回退全局默认
+	assert.Equal(t, bootstrap.DefaultAIPermissionMode(), resolveSessionPermissionMode(
+		&conversation_entity.Conversation{},
+		runner.AIContext{PermissionMode: "invalid"},
+	))
 }

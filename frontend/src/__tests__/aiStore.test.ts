@@ -13,7 +13,8 @@ import {
   resolveConversationSelection,
 } from "../stores/aiStore";
 import { useTabStore, type AITabMeta } from "../stores/tabStore";
-import { CreateConversation, SetConversationModel } from "../../wailsjs/go/ai/AI";
+import { CreateConversation, SetConversationModel, SetConversationPermissionMode } from "../../wailsjs/go/ai/AI";
+import { GetCommandReviewSettings } from "../../wailsjs/go/system/System";
 import { ai, conversation_entity } from "../../wailsjs/go/models";
 import {
   GetActiveAIProvider,
@@ -2972,5 +2973,139 @@ describe("lastSelectedModel default selection", () => {
     expect(created?.ProviderID).toBe(2);
     expect(created?.Model).toBe("claude-opus-4-6");
     expect(created?.ProviderType).toBe("anthropic");
+  });
+});
+
+describe("session permission mode", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    localStorage.clear();
+    useTabStore.setState({ tabs: [], activeTabId: null });
+    useAIStore.setState({
+      tabStates: {},
+      conversations: [],
+      conversationMessages: {},
+      conversationStreaming: {},
+      providers: [],
+      activeProviderId: 0,
+      pendingProviderByTab: {},
+      pendingModelByTab: {},
+      pendingReasoningByTab: {},
+      pendingPermissionModeByTab: {},
+      defaultReasoningEffort: "none",
+      defaultPermissionMode: "read_only",
+      lastSelectedModel: null,
+      sidebarTabs: [],
+      activeSidebarTabId: null,
+    });
+  });
+
+  it("loads global default permission mode on checkConfigured and normalizes invalid values", async () => {
+    vi.mocked(GetActiveAIProvider).mockResolvedValue({ id: 1, name: "OpenAI", model: "gpt-5" } as any);
+    vi.mocked(GetCommandReviewSettings).mockResolvedValueOnce({ defaultPermissionMode: "assisted" } as any);
+
+    await useAIStore.getState().checkConfigured();
+    await waitForStoreCondition(() => useAIStore.getState().defaultPermissionMode === "assisted");
+
+    vi.mocked(GetCommandReviewSettings).mockResolvedValueOnce({ defaultPermissionMode: "invalid-mode" } as any);
+    await useAIStore.getState().loadDefaultPermissionMode();
+    expect(useAIStore.getState().defaultPermissionMode).toBe("read_only");
+
+    useAIStore.getState().setDefaultPermissionMode("ask");
+    expect(useAIStore.getState().defaultPermissionMode).toBe("ask");
+  });
+
+  it("resolves conversation and blank-tab permission mode with fallback to defaultPermissionMode", () => {
+    const baseState = {
+      providers: [],
+      activeProviderId: 0,
+      conversations: [
+        conversation_entity.Conversation.createFrom({ ID: 1, PermissionMode: "assisted" }),
+        conversation_entity.Conversation.createFrom({ ID: 2, PermissionMode: "" }),
+      ],
+      pendingProviderByTab: {},
+      pendingModelByTab: {},
+      pendingReasoningByTab: {},
+      pendingPermissionModeByTab: { "tab-a": "auto" as const },
+      defaultReasoningEffort: "none" as const,
+      defaultPermissionMode: "ask" as const,
+    };
+
+    expect(resolveConversationSelection(baseState, 1, "ai-1").permissionMode).toBe("assisted");
+    expect(resolveConversationSelection(baseState, 2, "ai-2").permissionMode).toBe("ask");
+    expect(resolveConversationSelection(baseState, null, "tab-a").permissionMode).toBe("auto");
+    expect(resolveConversationSelection(baseState, null, "tab-b").permissionMode).toBe("ask");
+  });
+
+  it("persists pending permission mode on first send, clears pending entry, and passes permissionMode in AIContext", async () => {
+    const tabId = "ai-new-700";
+    vi.mocked(CreateConversation).mockResolvedValue(
+      conversation_entity.Conversation.createFrom({
+        ID: 700,
+        Title: "新对话",
+        ProviderID: 1,
+        Model: "gpt-5",
+        PermissionMode: "read_only",
+      })
+    );
+    vi.mocked(SetConversationPermissionMode).mockResolvedValue(undefined as any);
+    vi.mocked(SendAIMessage).mockResolvedValue(undefined as any);
+    vi.mocked(UpdateConversationTitle).mockResolvedValue(undefined as any);
+    vi.mocked(ListConversations).mockReturnValue(new Promise(() => {}) as any);
+
+    useTabStore.setState({
+      tabs: [{ id: tabId, type: "ai", label: "新对话", meta: { type: "ai", conversationId: null, title: "新对话" } }],
+      activeTabId: tabId,
+    });
+    useAIStore.setState({
+      tabStates: { [tabId]: {} },
+      pendingPermissionModeByTab: { [tabId]: "assisted" },
+    });
+
+    await useAIStore.getState().sendToTab(tabId, "check disk");
+
+    expect(SetConversationPermissionMode).toHaveBeenCalledWith(700, "assisted");
+    expect(useAIStore.getState().pendingPermissionModeByTab[tabId]).toBeUndefined();
+    expect(useAIStore.getState().conversations.find((c) => c.ID === 700)?.PermissionMode).toBe("assisted");
+    const sentContext = vi.mocked(SendAIMessage).mock.calls[0]?.[2] as { permissionMode?: string };
+    expect(sentContext?.permissionMode).toBe("assisted");
+  });
+
+  it("applies pending permission mode for sidebar blank tab and forwards permissionMode in AIContext", async () => {
+    const sideTabId = "sidebar-701";
+    vi.mocked(CreateConversation).mockResolvedValue(
+      conversation_entity.Conversation.createFrom({
+        ID: 701,
+        Title: "新对话",
+        ProviderID: 1,
+        Model: "gpt-5",
+        PermissionMode: "read_only",
+      })
+    );
+    vi.mocked(SetConversationPermissionMode).mockResolvedValue(undefined as any);
+    vi.mocked(SendAIMessage).mockResolvedValue(undefined as any);
+    vi.mocked(UpdateConversationTitle).mockResolvedValue(undefined as any);
+    vi.mocked(ListConversations).mockReturnValue(new Promise(() => {}) as any);
+
+    useAIStore.setState({
+      sidebarTabs: [
+        {
+          id: sideTabId,
+          conversationId: null,
+          title: "新对话",
+          createdAt: 1,
+          uiState: createTabState(),
+        },
+      ],
+      activeSidebarTabId: sideTabId,
+      pendingPermissionModeByTab: { [sideTabId]: "ask" },
+    });
+
+    await useAIStore.getState().sendFromSidebarTab(sideTabId, "hello sidebar");
+
+    expect(SetConversationPermissionMode).toHaveBeenCalledWith(701, "ask");
+    expect(useAIStore.getState().pendingPermissionModeByTab[sideTabId]).toBeUndefined();
+    const sentContext = vi.mocked(SendAIMessage).mock.calls[0]?.[2] as { permissionMode?: string };
+    expect(sentContext?.permissionMode).toBe("ask");
   });
 });
