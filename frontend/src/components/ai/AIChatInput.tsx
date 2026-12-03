@@ -128,7 +128,11 @@ function AIChatInputComponent({
             event.preventDefault();
             historyIndexRef.current = nextHistoryState.nextHistoryIndex;
             applyingHistoryRef.current = true;
-            applyInputHistoryMessage(editor, nextHistoryState.nextMessage);
+            try {
+              applyInputHistoryMessage(editor, nextHistoryState.nextMessage);
+            } finally {
+              applyingHistoryRef.current = false;
+            }
             return true;
           }
         }

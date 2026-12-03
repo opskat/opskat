@@ -40,6 +40,6 @@ export function getInputHistoryNavigationState({
 }
 
 export function applyInputHistoryMessage(editor: Editor, nextMessage: string | AIChatInputDraft) {
-  editor.commands.setContent(buildEditorDocFromMessage(nextMessage));
+  editor.commands.setContent(buildEditorDocFromMessage(nextMessage), true);
   editor.commands.focus("end");
 }

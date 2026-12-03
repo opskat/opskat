@@ -1,8 +1,9 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Button, Input } from "@opskat/ui";
-import { Check, ChevronDown, ChevronUp, Pencil, X } from "lucide-react";
+import { Check, Pencil, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useAIStore } from "@/stores/aiStore";
+import { deriveReferences } from "@/lib/aiReferences";
 import { LinkedAssetControl } from "./LinkedAssetControl";
 import { ReferencesRow } from "./ReferencesRow";
 
@@ -25,6 +26,11 @@ export function SideAssistantContextBar({ conversationId, sidebarTabId }: SideAs
   const renameConversation = useAIStore((s) => s.renameConversation);
   const conv = conversationId != null ? conversations.find((c) => c.ID === conversationId) : null;
   const linkedAssetId = useAIStore((s) => s.sidebarTabs.find((tb) => tb.id === sidebarTabId)?.linkedAssetId ?? null);
+  const messages = useAIStore((s) => (conversationId != null ? s.conversationMessages[conversationId] : undefined));
+  const refs = useMemo(
+    () => (conversationId != null ? deriveReferences(messages ?? [], { excludeAssetId: linkedAssetId }) : []),
+    [conversationId, messages, linkedAssetId]
+  );
   const conversationTitle = conv?.Title || "";
   const initialRenameState: RenameState = {
     conversationId,
@@ -36,15 +42,6 @@ export function SideAssistantContextBar({ conversationId, sidebarTabId }: SideAs
   const [renameState, setRenameState] = useState(initialRenameState);
   const currentRenameState = renameState.conversationId === conversationId ? renameState : initialRenameState;
   const { editing, draftTitle, saving } = currentRenameState;
-
-  const [contextExpanded, setContextExpanded] = useState(
-    () => localStorage.getItem("ai_context_collapsed") === "false"
-  );
-  const toggleContext = () => {
-    const next = !contextExpanded;
-    setContextExpanded(next);
-    localStorage.setItem("ai_context_collapsed", String(!next));
-  };
 
   const updateRenameState = (patch: Partial<Omit<RenameState, "conversationId">>) => {
     setRenameState((current) => ({
@@ -88,7 +85,7 @@ export function SideAssistantContextBar({ conversationId, sidebarTabId }: SideAs
     });
   };
 
-  if (!conversationId) {
+  if (!sidebarTabId && !conversationId) {
     return (
       <div className="px-3 py-2 text-xs text-muted-foreground border-b border-panel-divider">
         {t("ai.sidebar.noConversation")}
@@ -147,38 +144,27 @@ export function SideAssistantContextBar({ conversationId, sidebarTabId }: SideAs
 
   return (
     <div className="border-b border-panel-divider">
-      <div className="flex items-center gap-2 px-3 py-1.5 text-xs text-muted-foreground">
-        <span className="truncate flex-1 text-foreground" onDoubleClick={startRename}>
+      <div className="flex items-center gap-1.5 px-3 py-1.5 text-xs text-muted-foreground">
+        <span className="truncate flex-1 text-foreground" onDoubleClick={conv ? startRename : undefined}>
           {conversationTitle || t("ai.newConversation")}
         </span>
-        <Button
-          variant="ghost"
-          size="icon"
-          className="h-6 w-6 shrink-0"
-          onClick={startRename}
-          title={t("ai.renameConversation")}
-          aria-label={t("ai.renameConversation")}
-          disabled={!conv}
-        >
-          <Pencil className="h-3.5 w-3.5" />
-        </Button>
-        <Button
-          variant="ghost"
-          size="sm"
-          className="h-6 shrink-0 px-1.5 text-xs text-muted-foreground"
-          onClick={toggleContext}
-          data-testid="context-disclosure"
-          title={contextExpanded ? t("ai.sidebar.contextCollapse") : t("ai.sidebar.contextExpand")}
-          aria-label={contextExpanded ? t("ai.sidebar.contextCollapse") : t("ai.sidebar.contextExpand")}
-          aria-expanded={contextExpanded}
-          aria-controls="ai-linked-asset-section"
-        >
-          {contextExpanded ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
-        </Button>
+        {conversationId != null && (
+          <Button
+            variant="ghost"
+            size="icon"
+            className="h-6 w-6 shrink-0"
+            onClick={startRename}
+            title={t("ai.renameConversation")}
+            aria-label={t("ai.renameConversation")}
+            disabled={!conv}
+          >
+            <Pencil className="h-3.5 w-3.5" />
+          </Button>
+        )}
+        <LinkedAssetControl sidebarTabId={sidebarTabId} />
       </div>
-      {contextExpanded && (
-        <div id="ai-linked-asset-section" data-testid="linked-asset-section" className="px-3 pb-2">
-          <LinkedAssetControl sidebarTabId={sidebarTabId} />
+      {refs.length > 0 && (
+        <div className="px-3 pb-1.5">
           <ReferencesRow conversationId={conversationId} boundAssetId={linkedAssetId} />
         </div>
       )}

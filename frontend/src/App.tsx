@@ -488,7 +488,7 @@ function App() {
                 onConnectAsset={handleConnectAsset}
                 topBarHidden={sidebarHidden}
               />
-              <SideAssistantPanel collapsed={aiPanelCollapsed} onToggle={toggleAIPanel} />
+              <SideAssistantPanel collapsed={aiPanelCollapsed} onToggle={toggleAIPanel} topBarHidden={sidebarHidden} />
             </div>
           </div>
 
