@@ -53,6 +53,12 @@ describe("SettingsPage grouped navigation", () => {
   beforeEach(() => {
     useAutoBackupHealth.getState().reset();
   });
+  it("marks the import/backup nav item when automatic backup has errors", () => {
+    useAutoBackupHealth.setState({ initialized: true, hasError: true });
+    renderPage("terminal");
+    expect(screen.getByTestId("settings-autobackup-error-dot")).toBeInTheDocument();
+  });
+
   it("lists five groups with the network item between terminal and external edit", () => {
     const nav = renderPage("terminal");
     expect(nav.getAllByRole("group").map((g) => g.getAttribute("aria-label"))).toEqual([

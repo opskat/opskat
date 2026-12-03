@@ -13,51 +13,33 @@ const AUTO_BACKUP_STATUS_EVENT = "autobackup:status";
 interface AutoBackupHealthState {
   initialized: boolean;
   hasError: boolean;
-  failedTargets: string[];
-  lastCheckErrorCode: string;
   apply: (settings: system.AutoBackupSettings, status: system.AutoBackupStatus) => boolean;
   reset: () => void;
 }
 
-function computeHealth(
-  settings: system.AutoBackupSettings | null | undefined,
-  status: system.AutoBackupStatus | null | undefined
-): { hasError: boolean; failedTargets: string[]; lastCheckErrorCode: string } {
-  if (!settings?.enabled || !status) {
-    return { hasError: false, failedTargets: [], lastCheckErrorCode: "" };
-  }
+/** 已启用且有选中位置报错，或最近一次检查失败，即视为异常。 */
+function computeHasError(settings: system.AutoBackupSettings, status: system.AutoBackupStatus): boolean {
+  if (!settings.enabled) return false;
   const enabledTargets = new Set(settings.targets ?? []);
-  const failedTargets = (status.targets ?? [])
-    .filter((t) => enabledTargets.has(t.id) && Boolean(t.errorCode))
-    .map((t) => t.id);
-  const lastCheckErrorCode = status.lastCheckResult === "failed" ? (status.lastCheckErrorCode ?? "") : "";
-  const hasError = failedTargets.length > 0 || Boolean(lastCheckErrorCode);
-  return { hasError, failedTargets, lastCheckErrorCode };
+  const targetFailed = (status.targets ?? []).some((t) => enabledTargets.has(t.id) && Boolean(t.errorCode));
+  return targetFailed || (status.lastCheckResult === "failed" && Boolean(status.lastCheckErrorCode));
 }
 
 /**
- * 自动备份健康状态全局 store。
+ * 自动备份健康状态全局 store（由 App 挂载的 useAutoBackupHealthSync 维护）。
  * 供 Sidebar 设置图标与 SettingsPage 左侧导航渲染语义告警红点；
  * 状态从健康首次转为异常时弹出单次 toast.warning，避免轮询刷屏。
  */
 export const useAutoBackupHealth = create<AutoBackupHealthState>((set, get) => ({
   initialized: false,
   hasError: false,
-  failedTargets: [],
-  lastCheckErrorCode: "",
   apply: (settings, status) => {
     const prev = get();
-    const next = computeHealth(settings, status);
-    const becameUnhealthy = prev.initialized && !prev.hasError && next.hasError;
-    set({
-      initialized: true,
-      hasError: next.hasError,
-      failedTargets: next.failedTargets,
-      lastCheckErrorCode: next.lastCheckErrorCode,
-    });
-    return becameUnhealthy;
+    const hasError = computeHasError(settings, status);
+    set({ initialized: true, hasError });
+    return prev.initialized && !prev.hasError && hasError;
   },
-  reset: () => set({ initialized: false, hasError: false, failedTargets: [], lastCheckErrorCode: "" }),
+  reset: () => set({ initialized: false, hasError: false }),
 }));
 
 /** 读取当前自动备份配置与状态，同步全局健康态并在首次转异常时提示。 */
