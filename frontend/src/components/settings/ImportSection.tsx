@@ -29,6 +29,7 @@ import {
 } from "@opskat/ui";
 import { AsyncState, type AsyncStatus } from "@/components/common/AsyncState";
 import { ImportDialog } from "@/components/settings/ImportDialog";
+import { getImportAssetIcon } from "@/components/settings/importAssetIcon";
 import {
   DetectImportSource,
   DownloadImportTemplate,
@@ -38,7 +39,6 @@ import {
 } from "../../../wailsjs/go/system/System";
 import { registerFileDropTarget } from "@/components/terminal/terminalFileDropCoordinator";
 import { import_svc } from "../../../wailsjs/go/models";
-import { getAssetType } from "@/lib/assetTypes";
 import { notifySuccess } from "@/lib/notify";
 import { errorMessage } from "@/lib/errorMessage";
 
@@ -85,14 +85,7 @@ type BusyAction =
   | null;
 
 function resolveSourceIcon(desc: import_svc.ImporterDescriptor): LucideIcon {
-  const known = KNOWN_SOURCE_META[desc.id];
-  if (known) return known.icon;
-  const assetType = (desc.assetType || "").toLowerCase();
-  if (assetType === "ssh") return Terminal;
-  if (assetType === "rdp") return Monitor;
-  const registered = getAssetType(assetType);
-  if (registered?.icon) return registered.icon as LucideIcon;
-  return Import;
+  return KNOWN_SOURCE_META[desc.id]?.icon ?? getImportAssetIcon(desc.assetType);
 }
 
 export function ImportSection() {

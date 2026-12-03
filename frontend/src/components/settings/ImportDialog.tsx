@@ -12,12 +12,8 @@ import {
   KeyRound,
   Loader2,
   Lock,
-  Monitor,
   Search,
-  Server,
-  Terminal,
   XCircle,
-  type LucideIcon,
 } from "lucide-react";
 import {
   Button,
@@ -41,7 +37,7 @@ import { Segmented, type SegmentedOption } from "@/components/asset/fields";
 import { CancelImportSession, ExecuteImport } from "../../../wailsjs/go/system/System";
 import { import_svc, system } from "../../../wailsjs/go/models";
 import { useAssetStore } from "@/stores/assetStore";
-import { getAssetType } from "@/lib/assetTypes";
+import { getImportAssetIcon } from "@/components/settings/importAssetIcon";
 import { errorMessage } from "@/lib/errorMessage";
 import { pinyinMatch } from "@/lib/pinyin";
 
@@ -63,26 +59,17 @@ function isItemSelectable(item: import_svc.PreviewItem, policy: ConflictPolicy):
   return true;
 }
 
-function getImportItemIcon(assetType?: string): LucideIcon {
-  const normalized = (assetType || "").toLowerCase();
-  if (normalized === "ssh") return Terminal;
-  if (normalized === "rdp") return Monitor;
-  const registered = getAssetType(normalized);
-  if (registered?.icon) return registered.icon as LucideIcon;
-  return Server;
-}
-
 function formatEndpoint(item: import_svc.PreviewItem): string {
   const hostPort = item.port ? `${item.host}:${item.port}` : item.host;
   return item.username ? `${item.username}@${hostPort}` : hostPort;
 }
 
-function resolveAuthKind(item: import_svc.PreviewItem): "password" | "key" | "agent" | null {
-  const auth = (item.authType || "").toLowerCase();
-  if (auth === "agent" || auth === "ssh_agent") return "agent";
-  if (auth === "key" || auth === "private_key" || auth === "publickey") return "key";
-  if (auth === "password" || item.hasPassword) return "password";
-  return null;
+const AUTH_KINDS = ["password", "key", "agent"] as const;
+type AuthKind = (typeof AUTH_KINDS)[number];
+
+/** 后端预览条目的 authType 取自 asset_entity.AuthType*（password / key / agent），其它值不显示认证标签。 */
+function resolveAuthKind(item: import_svc.PreviewItem): AuthKind | null {
+  return (AUTH_KINDS as readonly string[]).includes(item.authType) ? (item.authType as AuthKind) : null;
 }
 
 function buildDefaultSelection(preview: import_svc.PreviewResult): Set<number> {
@@ -640,7 +627,7 @@ export function ImportDialog({ open, onOpenChange, envelope, sourceDescriptor, t
                             {items.map((item) => {
                               const selectableItem = isItemSelectable(item, conflictPolicy);
                               const checked = selected.has(item.index);
-                              const ItemIcon = getImportItemIcon(item.assetType || sourceDescriptor?.assetType);
+                              const ItemIcon = getImportAssetIcon(item.assetType);
                               const authKind = resolveAuthKind(item);
                               const endpoint = formatEndpoint(item);
                               const rowId = `import-item-${item.index}`;
