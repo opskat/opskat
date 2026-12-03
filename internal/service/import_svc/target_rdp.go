@@ -134,10 +134,6 @@ func (rdpImportTarget) MergeOverwrite(existing *asset_entity.Asset, entry *Parse
 	return nil
 }
 
-func (rdpImportTarget) ResolveReferences(context.Context, []*asset_entity.Asset, map[string]int64, map[int64]*asset_entity.Asset, []pendingReference) ([]int64, error) {
-	return nil, nil
-}
-
 // applyRDPImportOnOverwrite 覆盖导入：以已有配置为底，只写入导入源拥有的字段；
 // 不在下列清单里的字段（含以后新增的）一律原样保留，不会被覆盖导入静默擦除。
 //

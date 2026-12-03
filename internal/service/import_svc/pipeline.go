@@ -137,7 +137,7 @@ type pendingReference struct {
 	wasExisting bool
 }
 
-// importTarget 抽象不同资产类型的去重、构资、覆盖合并与二阶段引用回填，
+// importTarget 抽象不同资产类型的去重、构资与覆盖合并，
 // 让共享落库管道完全不依赖资产类型字符串分支（遵循 OCP）。
 type importTarget interface {
 	// AssetType 导入目标写入的资产类型
@@ -147,9 +147,12 @@ type importTarget interface {
 	PrepareEntry(entry *ParsedEntry) error
 	BuildNewAsset(entry *ParsedEntry, name string, groupID int64) (*asset_entity.Asset, error)
 	MergeOverwrite(existing *asset_entity.Asset, entry *ParsedEntry, name string, groupID int64) error
-	// ResolveReferences 回填跨资产引用，返回需在提交后失效连接的已有资产 ID；
-	// 任何写库错误都会使整批事务回滚。
-	ResolveReferences(ctx context.Context, existingAll []*asset_entity.Asset, refNameToID map[string]int64, writtenAssets map[int64]*asset_entity.Asset, refs []pendingReference) ([]int64, error)
+}
+
+// jumpHostApplier 可选接口：导入目标支持条目声明跳板机（ParsedEntry.JumpHostRef）时实现。
+// 引用名到资产 ID 的解析由管道完成，目标只负责把解析出的跳板机写进资产配置（不落库）。
+type jumpHostApplier interface {
+	ApplyJumpHost(asset *asset_entity.Asset, jumpHostID int64) error
 }
 
 // previewImporter 使用统一管道生成导入预览（不写库）。
@@ -385,17 +388,34 @@ func executeImporter(ctx context.Context, imp Importer, files []SourceFile, sele
 			result.addImported(asset.Name, asset.ID)
 		}
 
-		// 第二轮：回填跨资产引用（如 SSH JumpHost）
-		if len(pendingRefs) > 0 {
-			updatedIDs, err := batch.target.ResolveReferences(txCtx, existingIdx.all, refNameToID, writtenAssets, pendingRefs)
-			if err != nil {
-				return err
+		// 第二轮：回填跳板机引用（引用目标可能是同批稍后写入的资产）
+		if len(pendingRefs) == 0 {
+			return nil
+		}
+		applier, ok := batch.target.(jumpHostApplier)
+		if !ok {
+			return fmt.Errorf("导入源 %s 的条目声明了跳板机，但 %s 资产不支持跳板机", desc.ID, batch.target.AssetType())
+		}
+		for _, ref := range pendingRefs {
+			jumpAssetID, ok := refNameToID[ref.jumpHostRef]
+			if !ok {
+				jumpAssetID = findAssetIDByName(existingIdx.all, ref.jumpHostRef)
 			}
-			for _, id := range updatedIDs {
-				markUpdated(id)
+			if jumpAssetID == 0 || jumpAssetID == ref.assetID {
+				continue
+			}
+			// pendingRefs 只登记本批已写入的资产，writtenAssets 必然命中
+			asset := writtenAssets[ref.assetID]
+			if err := applier.ApplyJumpHost(asset, jumpAssetID); err != nil {
+				return fmt.Errorf("回填跳板机失败（%s）: %w", asset.Name, err)
+			}
+			if err := asset_svc.Asset().UpdateWithinTransaction(txCtx, asset); err != nil {
+				return fmt.Errorf("回填跳板机失败（%s）: %w", asset.Name, err)
+			}
+			if ref.wasExisting {
+				markUpdated(asset.ID)
 			}
 		}
-
 		return nil
 	})
 	if err != nil {
@@ -494,6 +514,15 @@ func ensureGroupByParent(ctx context.Context, parentID int64, name string, cache
 // encryptPassword 使用 credential_svc 加密密码
 func encryptPassword(password string) (string, error) {
 	return credential_svc.Default().Encrypt(password)
+}
+
+func findAssetIDByName(assets []*asset_entity.Asset, name string) int64 {
+	for _, a := range assets {
+		if a.Name == name {
+			return a.ID
+		}
+	}
+	return 0
 }
 
 func appendWarning(existing, extra string) string {

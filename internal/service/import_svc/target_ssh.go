@@ -106,7 +106,7 @@ func (sshImportTarget) MergeOverwrite(existing *asset_entity.Asset, entry *Parse
 	if err != nil {
 		return fmt.Errorf("读取已有配置失败: %w", err)
 	}
-	// 跳板机引用要到 ResolveReferences 才解析成资产 ID，这里只凭「导入项是否声明了路由」决定取舍，
+	// 跳板机引用要到回填阶段（ApplyJumpHost）才解析成资产 ID，这里只凭「导入项是否声明了路由」决定取舍，
 	// 保证旧路由在回填前就已被丢弃。
 	importedRouting := p.Proxy != nil || entry.JumpHostRef != ""
 	applySSHImportOnOverwrite(cfg, p, importedRouting)
@@ -121,40 +121,14 @@ func (sshImportTarget) MergeOverwrite(existing *asset_entity.Asset, entry *Parse
 	return nil
 }
 
-func (sshImportTarget) ResolveReferences(
-	ctx context.Context,
-	existingAll []*asset_entity.Asset,
-	refNameToID map[string]int64,
-	writtenAssets map[int64]*asset_entity.Asset,
-	refs []pendingReference,
-) ([]int64, error) {
-	var updatedIDs []int64
-	for _, ref := range refs {
-		jumpAssetID, ok := refNameToID[ref.jumpHostRef]
-		if !ok {
-			jumpAssetID = findAssetIDByName(existingAll, ref.jumpHostRef)
-		}
-		if jumpAssetID == 0 || jumpAssetID == ref.assetID {
-			continue
-		}
-		// pendingRefs 只登记本批已写入的资产，writtenAssets 必然命中
-		asset := writtenAssets[ref.assetID]
-		sshCfg, err := asset.GetSSHConfig()
-		if err != nil {
-			return nil, fmt.Errorf("回填跳板机失败（%s）: %w", asset.Name, err)
-		}
-		sshCfg.JumpHostID = jumpAssetID
-		if err := asset.SetSSHConfig(sshCfg); err != nil {
-			return nil, fmt.Errorf("回填跳板机失败（%s）: %w", asset.Name, err)
-		}
-		if err := asset_svc.Asset().UpdateWithinTransaction(ctx, asset); err != nil {
-			return nil, fmt.Errorf("回填跳板机失败（%s）: %w", asset.Name, err)
-		}
-		if ref.wasExisting {
-			updatedIDs = append(updatedIDs, asset.ID)
-		}
+// ApplyJumpHost 把管道解析出的跳板机资产 ID 写进 SSH 配置
+func (sshImportTarget) ApplyJumpHost(asset *asset_entity.Asset, jumpHostID int64) error {
+	cfg, err := asset.GetSSHConfig()
+	if err != nil {
+		return err
 	}
-	return updatedIDs, nil
+	cfg.JumpHostID = jumpHostID
+	return asset.SetSSHConfig(cfg)
 }
 
 func buildSSHConfigFromPayload(p *sshImportPayload) *asset_entity.SSHConfig {
@@ -251,13 +225,4 @@ func applySSHImportOnOverwrite(cfg *asset_entity.SSHConfig, p *sshImportPayload,
 		}
 		cfg.ProxyChain = nil
 	}
-}
-
-func findAssetIDByName(assets []*asset_entity.Asset, name string) int64 {
-	for _, a := range assets {
-		if a.Name == name {
-			return a.ID
-		}
-	}
-	return 0
 }

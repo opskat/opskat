@@ -527,3 +527,31 @@ func TestRDPOverwriteClipboardOwnedOnlyWhenSourceSpecifiesIt(t *testing.T) {
 		})
 	})
 }
+
+// rdpJumpHostStubImporter 产出声明了跳板机的 RDP 条目，模拟导入源与目标能力不匹配
+type rdpJumpHostStubImporter struct{}
+
+func (rdpJumpHostStubImporter) Descriptor() ImporterDescriptor {
+	return ImporterDescriptor{ID: "rdp_jump_stub", MultiFile: true}
+}
+
+func (rdpJumpHostStubImporter) Parse([]SourceFile, ParseOptions) (*ParsedBatch, error) {
+	return &ParsedBatch{
+		Entries: []ParsedEntry{{
+			Index: 0, Name: "win", JumpHostRef: "bastion",
+			payload: &rdpImportPayload{Host: "10.3.0.1", Port: 3389, Username: "admin"},
+		}},
+		target: defaultRDPTarget,
+	}, nil
+}
+
+func TestJumpHostRefOnTargetWithoutJumpHostSupportFails(t *testing.T) {
+	Convey("导入目标不支持跳板机而条目声明了跳板机时整批报错，不静默丢弃引用", t, func() {
+		setupMemoryRepos(t)
+
+		res, err := executeImporter(testTxCtx(), rdpJumpHostStubImporter{}, []SourceFile{{Name: "x"}}, []int{0}, ImportOptions{})
+		So(err, ShouldNotBeNil)
+		So(err.Error(), ShouldContainSubstring, "跳板机")
+		So(res, ShouldBeNil)
+	})
+}
