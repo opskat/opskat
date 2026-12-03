@@ -386,10 +386,10 @@ func TestRDPExcelImport(t *testing.T) {
 			result, err := runImport(testTxCtx(), SourceIDRDPExcel, []SourceFile{{Name: "rdp.xlsx", Content: data}}, []int{0}, ImportOptions{})
 			So(err, ShouldBeNil)
 			So(result.Failed, ShouldEqual, 1)
-			So(result.Errors, ShouldHaveLength, 1)
-			So(result.Errors[0].Name, ShouldEqual, "no-user")
-			So(result.Errors[0].Status, ShouldEqual, "failed")
-			So(result.Errors[0].Reason, ShouldContainSubstring, "用户名")
+			So(result.Items, ShouldHaveLength, 1)
+			So(result.Items[0].Name, ShouldEqual, "no-user")
+			So(result.Items[0].Status, ShouldEqual, "failed")
+			So(result.Items[0].Reason, ShouldContainSubstring, "用户名")
 		})
 
 		Convey("已存在且未开启覆盖时在创建分组前跳过", func() {
@@ -409,10 +409,10 @@ func TestRDPExcelImport(t *testing.T) {
 			result, err := runImport(testTxCtx(), SourceIDRDPExcel, []SourceFile{{Name: "rdp.xlsx", Content: data}}, []int{0}, ImportOptions{})
 			So(err, ShouldBeNil)
 			So(result.Skipped, ShouldEqual, 1)
-			So(result.Errors, ShouldHaveLength, 1)
-			So(result.Errors[0].Name, ShouldEqual, "dup")
-			So(result.Errors[0].Status, ShouldEqual, "skipped")
-			So(result.Errors[0].Reason, ShouldNotBeEmpty)
+			So(result.Items, ShouldHaveLength, 1)
+			So(result.Items[0].Name, ShouldEqual, "dup")
+			So(result.Items[0].Status, ShouldEqual, "skipped")
+			So(result.Items[0].Reason, ShouldNotBeEmpty)
 		})
 
 		Convey("同主机同用户名但不同域不是重复资产", func() {
@@ -448,7 +448,7 @@ func TestRDPExcelImport(t *testing.T) {
 			result, err := runImport(testTxCtx(), SourceIDRDPExcel, []SourceFile{{Name: "rdp.xlsx", Content: data}}, []int{0}, ImportOptions{})
 			So(err, ShouldBeNil)
 			So(result.Failed, ShouldEqual, 1)
-			So(result.Errors[0].Reason, ShouldContainSubstring, "端口")
+			So(result.Items[0].Reason, ShouldContainSubstring, "端口")
 		})
 
 		Convey("分组查询失败前不写入前半批资产，避免留下半导入状态", func() {

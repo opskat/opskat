@@ -326,8 +326,8 @@ vault:
 			So(result.Success, ShouldEqual, 0)
 			So(result.Failed, ShouldEqual, 1)
 			So(assetRepo.assets, ShouldBeEmpty)
-			So(result.Errors, ShouldHaveLength, 1)
-			So(result.Errors[0].Status, ShouldEqual, "failed")
+			So(result.Items, ShouldHaveLength, 1)
+			So(result.Items[0].Status, ShouldEqual, "failed")
 		})
 	})
 }

@@ -35,18 +35,10 @@ type ImportResult struct {
 	Success int                `json:"success"`
 	Skipped int                `json:"skipped"`
 	Failed  int                `json:"failed"`
-	Errors  []ImportError      `json:"errors"`
 	Items   []ImportItemResult `json:"items,omitempty"`
 }
 
-// ImportError 单条跳过/失败明细（向后兼容旧前端）
-type ImportError struct {
-	Name   string `json:"name"`
-	Status string `json:"status"` // skipped | failed
-	Reason string `json:"reason"`
-}
-
-// ImportItemResult 每条选中项的规范化结果记录
+// ImportItemResult 每条选中项的结果明细（导入 / 跳过 / 失败都有一条）
 type ImportItemResult struct {
 	Name    string `json:"name"`
 	Status  string `json:"status"` // imported | skipped | failed
@@ -65,7 +57,6 @@ func (r *ImportResult) addImported(name string, assetID int64) {
 
 func (r *ImportResult) addFailed(name, reason string) {
 	r.Failed++
-	r.Errors = append(r.Errors, ImportError{Name: name, Status: ImportStatusFailed, Reason: reason})
 	r.Items = append(r.Items, ImportItemResult{
 		Name:   name,
 		Status: ImportStatusFailed,
@@ -75,7 +66,6 @@ func (r *ImportResult) addFailed(name, reason string) {
 
 func (r *ImportResult) addSkipped(name string) {
 	r.Skipped++
-	r.Errors = append(r.Errors, ImportError{Name: name, Status: ImportStatusSkipped, Reason: skipReason})
 	r.Items = append(r.Items, ImportItemResult{
 		Name:   name,
 		Status: ImportStatusSkipped,

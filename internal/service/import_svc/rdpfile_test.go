@@ -297,8 +297,8 @@ func TestRDPFileImport(t *testing.T) {
 			}, []int{0}, ImportOptions{})
 			So(err, ShouldBeNil)
 			So(result.Failed, ShouldEqual, 1)
-			So(result.Errors, ShouldHaveLength, 1)
-			So(strings.Contains(result.Errors[0].Reason, "用户名"), ShouldBeTrue)
+			So(result.Items, ShouldHaveLength, 1)
+			So(strings.Contains(result.Items[0].Reason, "用户名"), ShouldBeTrue)
 		})
 
 		Convey("空选择返回空结果", func() {
@@ -346,8 +346,8 @@ func TestRDPFileServerPortInvalid(t *testing.T) {
 			result, err := runImport(testTxCtx(), SourceIDRDPFile, files, []int{0}, ImportOptions{})
 			So(err, ShouldBeNil)
 			So(result.Failed, ShouldEqual, 1)
-			So(result.Errors, ShouldHaveLength, 1)
-			So(result.Errors[0].Reason, ShouldContainSubstring, "server port")
+			So(result.Items, ShouldHaveLength, 1)
+			So(result.Items[0].Reason, ShouldContainSubstring, "server port")
 		})
 	})
 }

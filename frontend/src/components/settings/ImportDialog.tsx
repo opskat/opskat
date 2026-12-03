@@ -321,8 +321,7 @@ export function ImportDialog({ open, onOpenChange, envelope, sourceDescriptor, t
   if (!preview) return null;
 
   const isResultStep = importResult !== null;
-  const resultEntries: Array<{ name: string; status: string; reason?: string }> =
-    importResult?.items && importResult.items.length > 0 ? importResult.items : (importResult?.errors ?? []);
+  const resultEntries = importResult?.items ?? [];
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>

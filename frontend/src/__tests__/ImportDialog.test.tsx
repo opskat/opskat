@@ -76,7 +76,6 @@ describe("ImportDialog", () => {
         success: 1,
         skipped: 0,
         failed: 0,
-        errors: [],
         items: [import_svc.ImportItemResult.createFrom({ name: "new-host", status: "imported", assetId: 10 })],
       })
     );
@@ -113,10 +112,6 @@ describe("ImportDialog", () => {
         success: 1,
         skipped: 1,
         failed: 1,
-        errors: [
-          import_svc.ImportError.createFrom({ name: "dup-host", status: "skipped", reason: "already exists" }),
-          import_svc.ImportError.createFrom({ name: "bad-host", status: "failed", reason: "empty host" }),
-        ],
         items: [
           import_svc.ImportItemResult.createFrom({ name: "new-host", status: "imported", assetId: 1 }),
           import_svc.ImportItemResult.createFrom({ name: "dup-host", status: "skipped", reason: "already exists" }),
