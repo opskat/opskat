@@ -97,11 +97,6 @@ type GistInfo struct {
 	HTMLURL     string `json:"htmlUrl"`
 }
 
-// StartDeviceFlow 发起 GitHub Device Flow
-func StartDeviceFlow() (*DeviceFlowInfo, error) {
-	return StartDeviceFlowContext(context.Background())
-}
-
 // StartDeviceFlowContext 发起 GitHub Device Flow（透传 ctx）。
 func StartDeviceFlowContext(ctx context.Context) (*DeviceFlowInfo, error) {
 	data := url.Values{
@@ -263,11 +258,6 @@ func pollOnceContext(ctx context.Context, deviceCode string) (token string, slow
 	}
 }
 
-// GetGitHubUser 获取当前用户信息
-func GetGitHubUser(token string) (*GitHubUser, error) {
-	return GetGitHubUserContext(context.Background(), token)
-}
-
 // GetGitHubUserContext 获取当前用户信息（透传 ctx）。
 func GetGitHubUserContext(ctx context.Context, token string) (*GitHubUser, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, githubAPIBaseURL+"/user", nil)
@@ -318,24 +308,13 @@ func validateGistID(gistID string) error {
 	return nil
 }
 
-// CreateOrUpdateGist 创建或更新 Gist
-// gistID 为空时创建新 Gist，否则更新已有 Gist
-func CreateOrUpdateGist(token, gistID string, content []byte) (*GistInfo, error) {
-	return CreateOrUpdateGistContext(context.Background(), token, gistID, content)
-}
-
-// CreateOrUpdateGistContext 创建或更新 Gist（透传 ctx）。
+// CreateOrUpdateGistContext 创建或更新 Gist（透传 ctx）；gistID 为空时创建新 Gist，否则更新已有 Gist。
 func CreateOrUpdateGistContext(ctx context.Context, token, gistID string, content []byte) (*GistInfo, error) {
 	return createOrUpdateGist(ctx, token, gistID, "OpsKat Backup", content)
 }
 
-// CreateOrUpdateAutoGist 创建或更新自动备份专用的私密 Gist；描述以「OpsKat Auto Backup」开头，
-// 文件名与手动 Gist 备份相同，因此会出现在现有的 Gist 恢复列表里。
-func CreateOrUpdateAutoGist(token, gistID string, content []byte) (*GistInfo, error) {
-	return CreateOrUpdateAutoGistContext(context.Background(), token, gistID, content)
-}
-
-// CreateOrUpdateAutoGistContext 创建或更新自动备份专用私密 Gist（透传 ctx）。
+// CreateOrUpdateAutoGistContext 创建或更新自动备份专用的私密 Gist（透传 ctx）；描述以「OpsKat Auto Backup」
+// 开头，文件名与手动 Gist 备份相同，因此会出现在现有的 Gist 恢复列表里。
 func CreateOrUpdateAutoGistContext(ctx context.Context, token, gistID string, content []byte) (*GistInfo, error) {
 	return createOrUpdateGist(ctx, token, gistID, "OpsKat Auto Backup", content)
 }
@@ -416,11 +395,6 @@ func createOrUpdateGist(ctx context.Context, token, gistID, descriptionPrefix st
 		UpdatedAt:   gist.UpdatedAt,
 		HTMLURL:     gist.HTMLURL,
 	}, nil
-}
-
-// GetGistContent 读取 Gist 中的备份内容
-func GetGistContent(token, gistID string) ([]byte, error) {
-	return GetGistContentContext(context.Background(), token, gistID)
 }
 
 // GetGistContentContext 读取 Gist 中的备份内容（透传 ctx；支持 truncated 时通过 raw_url 拉取完整内容）。
@@ -515,11 +489,6 @@ func fetchGistRawURL(ctx context.Context, token, rawURL string) ([]byte, error) 
 		return nil, fmt.Errorf("读取 Gist 完整内容失败: %w", err)
 	}
 	return data, nil
-}
-
-// ListBackupGists 列出用户的 OpsKat 备份 Gist
-func ListBackupGists(token string) ([]*GistInfo, error) {
-	return ListBackupGistsContext(context.Background(), token)
 }
 
 // ListBackupGistsContext 分页列出用户的 OpsKat 备份 Gist（透传 ctx，401 返回 token 失效标记）。

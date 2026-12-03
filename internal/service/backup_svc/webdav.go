@@ -96,11 +96,6 @@ type WebDAVBackupInfo struct {
 	CreatedAt string `json:"createdAt,omitempty"`
 }
 
-// CreateOrUpdateWebDAVBackup uploads the canonical encrypted backup file to WebDAV.
-func CreateOrUpdateWebDAVBackup(cfg WebDAVConfig, content []byte) (*WebDAVBackupInfo, error) {
-	return CreateOrUpdateWebDAVBackupContext(context.Background(), cfg, content)
-}
-
 // CreateOrUpdateWebDAVBackupContext uploads the canonical encrypted backup file to WebDAV with ctx.
 func CreateOrUpdateWebDAVBackupContext(ctx context.Context, cfg WebDAVConfig, content []byte) (*WebDAVBackupInfo, error) {
 	dirURL, err := webDAVDirectoryURL(cfg.URL)
@@ -130,13 +125,8 @@ func CreateOrUpdateWebDAVBackupContext(ctx context.Context, cfg WebDAVConfig, co
 	}, nil
 }
 
-// UploadWebDAVAutoBackup 把一份自动备份写成 at 时刻命名的新文件：先 PUT 到临时文件，成功后
+// UploadWebDAVAutoBackupContext 把一份自动备份写成 at 时刻命名的新文件：先 PUT 到临时文件，成功后
 // MOVE 成正式文件名；PUT 或 MOVE 失败时删掉临时文件，目录里已有的版本不受影响。
-func UploadWebDAVAutoBackup(cfg WebDAVConfig, content []byte, at time.Time) (*WebDAVBackupInfo, error) {
-	return UploadWebDAVAutoBackupContext(context.Background(), cfg, content, at)
-}
-
-// UploadWebDAVAutoBackupContext uploads a timestamped auto-backup with ctx.
 func UploadWebDAVAutoBackupContext(ctx context.Context, cfg WebDAVConfig, content []byte, at time.Time) (*WebDAVBackupInfo, error) {
 	dirURL, err := webDAVDirectoryURL(cfg.URL)
 	if err != nil {
@@ -194,12 +184,7 @@ func UploadWebDAVAutoBackupContext(ctx context.Context, cfg WebDAVConfig, conten
 	}, nil
 }
 
-// PruneWebDAVAutoBackups 只在自动备份命名范围内保留最新 keep 份，删除更早的。
-func PruneWebDAVAutoBackups(cfg WebDAVConfig, keep int) error {
-	return PruneWebDAVAutoBackupsContext(context.Background(), cfg, keep)
-}
-
-// PruneWebDAVAutoBackupsContext prunes older auto-backups on WebDAV with ctx.
+// PruneWebDAVAutoBackupsContext 只在自动备份命名范围内保留最新 keep 份，删除更早的。
 func PruneWebDAVAutoBackupsContext(ctx context.Context, cfg WebDAVConfig, keep int) error {
 	list, err := ListWebDAVBackupsContext(ctx, cfg)
 	if err != nil {
@@ -225,11 +210,6 @@ func PruneWebDAVAutoBackupsContext(ctx context.Context, cfg WebDAVConfig, keep i
 	return nil
 }
 
-// ListWebDAVBackups lists OpsKat backup files from the configured WebDAV directory.
-func ListWebDAVBackups(cfg WebDAVConfig) ([]*WebDAVBackupInfo, error) {
-	return ListWebDAVBackupsContext(context.Background(), cfg)
-}
-
 // ListWebDAVBackupsContext lists OpsKat backup files from WebDAV with ctx.
 func ListWebDAVBackupsContext(ctx context.Context, cfg WebDAVConfig) ([]*WebDAVBackupInfo, error) {
 	dirURL, err := webDAVDirectoryURL(cfg.URL)
@@ -253,11 +233,6 @@ func ListWebDAVBackupsContext(ctx context.Context, cfg WebDAVConfig) ([]*WebDAVB
 	return parseWebDAVBackupList(respBody)
 }
 
-// GetWebDAVBackupContent downloads a selected OpsKat backup file from WebDAV.
-func GetWebDAVBackupContent(cfg WebDAVConfig, name string) ([]byte, error) {
-	return GetWebDAVBackupContentContext(context.Background(), cfg, name)
-}
-
 // GetWebDAVBackupContentContext downloads a selected OpsKat backup file from WebDAV with ctx.
 func GetWebDAVBackupContentContext(ctx context.Context, cfg WebDAVConfig, name string) ([]byte, error) {
 	fileURL, err := webDAVFileURL(cfg.URL, name)
@@ -274,13 +249,8 @@ func GetWebDAVBackupContentContext(ctx context.Context, cfg WebDAVConfig, name s
 	return body, nil
 }
 
-// TestWebDAVConnection verifies that the configured WebDAV directory is reachable, writable,
-// and supports MOVE (matching UploadWebDAVAutoBackup's atomic PUT -> MOVE workflow).
-func TestWebDAVConnection(cfg WebDAVConfig) error {
-	return TestWebDAVConnectionContext(context.Background(), cfg)
-}
-
-// TestWebDAVConnectionContext verifies WebDAV connectivity, PUT, MOVE, and DELETE with ctx.
+// TestWebDAVConnectionContext verifies that the configured WebDAV directory is reachable, writable,
+// and supports MOVE (matching UploadWebDAVAutoBackupContext's atomic PUT -> MOVE workflow).
 func TestWebDAVConnectionContext(ctx context.Context, cfg WebDAVConfig) error {
 	dirURL, err := webDAVDirectoryURL(cfg.URL)
 	if err != nil {
@@ -335,10 +305,6 @@ func TestWebDAVConnectionContext(ctx context.Context, cfg WebDAVConfig) error {
 	}
 
 	return nil
-}
-
-func ensureWebDAVDirectory(cfg WebDAVConfig, dirURL string) error {
-	return ensureWebDAVDirectoryContext(context.Background(), cfg, dirURL)
 }
 
 func ensureWebDAVDirectoryContext(ctx context.Context, cfg WebDAVConfig, dirURL string) error {
@@ -434,10 +400,6 @@ func webDAVParentURL(dirURL string) string {
 	u.Path = parentPath + "/"
 	u.RawPath = ""
 	return u.String()
-}
-
-func webDAVRequest(cfg WebDAVConfig, method, target string, body []byte, headers map[string]string) (int, []byte, error) {
-	return webDAVRequestContext(context.Background(), cfg, method, target, body, headers)
 }
 
 // webDAVRequestContext 只暴露状态码 + 响应体，避免把已 Close 的 *http.Response 抛回给调用方造成误用。

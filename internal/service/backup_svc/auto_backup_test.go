@@ -1,6 +1,7 @@
 package backup_svc
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -150,7 +151,7 @@ func TestUploadWebDAVAutoBackup(t *testing.T) {
 		at := time.Date(2026, 11, 17, 6, 28, 3, 0, time.UTC)
 
 		Convey("先上传临时文件再 MOVE 成正式名，目录里只剩正式文件", func() {
-			info, err := UploadWebDAVAutoBackup(cfg, []byte("v1"), at)
+			info, err := UploadWebDAVAutoBackupContext(context.Background(), cfg, []byte("v1"), at)
 			So(err, ShouldBeNil)
 			So(info.Name, ShouldEqual, "opskat-backup-auto-20261117T062803.000Z.encrypted.json")
 			So(dav.methods, ShouldContain, "MOVE")
@@ -166,7 +167,7 @@ func TestUploadWebDAVAutoBackup(t *testing.T) {
 		Convey("MOVE 失败时删掉临时文件、已有文件不受影响，并返回错误", func() {
 			dav.files["opskat-backup-auto-20261116T000000Z.encrypted.json"] = []byte("old")
 			dav.failMove = true
-			_, err := UploadWebDAVAutoBackup(cfg, []byte("v2"), at)
+			_, err := UploadWebDAVAutoBackupContext(context.Background(), cfg, []byte("v2"), at)
 			So(err, ShouldNotBeNil)
 			So(err.Error(), ShouldContainSubstring, "502")
 			So(dav.names(), ShouldResemble, []string{
@@ -178,7 +179,7 @@ func TestUploadWebDAVAutoBackup(t *testing.T) {
 
 		Convey("上传临时文件失败时同样删掉服务器上留下的部分临时文件", func() {
 			dav.failPut = true
-			_, err := UploadWebDAVAutoBackup(cfg, []byte("v2-content"), at)
+			_, err := UploadWebDAVAutoBackupContext(context.Background(), cfg, []byte("v2-content"), at)
 			So(err, ShouldNotBeNil)
 			So(err.Error(), ShouldContainSubstring, "507")
 			So(dav.names(), ShouldResemble, []string{"opskat-backup.encrypted.json"})
@@ -192,7 +193,7 @@ func TestUploadWebDAVAutoBackup(t *testing.T) {
 			} {
 				dav.files[n] = []byte("x")
 			}
-			So(PruneWebDAVAutoBackups(cfg, 2), ShouldBeNil)
+			So(PruneWebDAVAutoBackupsContext(context.Background(), cfg, 2), ShouldBeNil)
 			So(dav.names(), ShouldResemble, []string{
 				"opskat-backup-auto-20261115T000000Z.encrypted.json",
 				"opskat-backup-auto-20261116T000000Z.encrypted.json",
@@ -203,7 +204,7 @@ func TestUploadWebDAVAutoBackup(t *testing.T) {
 		Convey("列表把手动备份排在前，自动备份按时间倒序并带时间", func() {
 			dav.files["opskat-backup-auto-20261115T000000Z.encrypted.json"] = []byte("x")
 			dav.files["opskat-backup-auto-20261116T000000Z.encrypted.json"] = []byte("x")
-			list, err := ListWebDAVBackups(cfg)
+			list, err := ListWebDAVBackupsContext(context.Background(), cfg)
 			So(err, ShouldBeNil)
 			So(list, ShouldHaveLength, 3)
 			So(list[0].Name, ShouldEqual, "opskat-backup.encrypted.json")
@@ -226,7 +227,7 @@ func TestCreateOrUpdateAutoGist(t *testing.T) {
 				w.WriteHeader(http.StatusCreated)
 				writeJSON(w, map[string]string{"id": "auto-id"})
 			}), func() {
-				info, err := CreateOrUpdateAutoGist("tok", "", []byte("enc"))
+				info, err := CreateOrUpdateAutoGistContext(context.Background(), "tok", "", []byte("enc"))
 				So(err, ShouldBeNil)
 				So(info.ID, ShouldEqual, "auto-id")
 				So(body["public"], ShouldEqual, false)
@@ -241,7 +242,7 @@ func TestCreateOrUpdateAutoGist(t *testing.T) {
 				w.WriteHeader(http.StatusNotFound)
 				writeBytes(w, []byte(`{"message":"Not Found"}`))
 			}), func() {
-				_, err := CreateOrUpdateAutoGist("tok", "gone", []byte("enc"))
+				_, err := CreateOrUpdateAutoGistContext(context.Background(), "tok", "gone", []byte("enc"))
 				So(errors.Is(err, ErrGistNotFound), ShouldBeTrue)
 			})
 		})
@@ -250,7 +251,7 @@ func TestCreateOrUpdateAutoGist(t *testing.T) {
 			withTestServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.WriteHeader(http.StatusUnauthorized)
 			}), func() {
-				_, err := CreateOrUpdateAutoGist("tok", "id", []byte("enc"))
+				_, err := CreateOrUpdateAutoGistContext(context.Background(), "tok", "id", []byte("enc"))
 				So(err, ShouldNotBeNil)
 				So(err.Error(), ShouldContainSubstring, githubTokenInvalidMarker)
 			})
