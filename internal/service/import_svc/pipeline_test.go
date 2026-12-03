@@ -555,3 +555,47 @@ func TestJumpHostRefOnTargetWithoutJumpHostSupportFails(t *testing.T) {
 		So(res, ShouldBeNil)
 	})
 }
+
+func TestImportedAssetDefaults(t *testing.T) {
+	Convey("导入源缺省端口 / 用户名 / 分辨率 / 图标与手工新建资产一致", t, func() {
+		importOne := func(sourceID string, files []SourceFile) *asset_entity.Asset {
+			assetRepo, _ := setupMemoryRepos(t)
+			res, err := runImport(testTxCtx(), sourceID, files, []int{0}, ImportOptions{})
+			So(err, ShouldBeNil)
+			So(res.Success, ShouldEqual, 1)
+			So(assetRepo.assets, ShouldHaveLength, 1)
+			return assetRepo.assets[0]
+		}
+		sshCases := map[string][]SourceFile{
+			SourceIDSSHConfig: sshConfigFile("Host web\n  HostName 10.4.0.1\n"),
+			SourceIDTabby:     {{Name: "config.yaml", Content: []byte("profiles:\n  - type: ssh\n    name: web\n    options:\n      host: 10.4.0.1\n")}},
+			SourceIDWindTerm:  {{Name: "user.sessions", Content: []byte(`[{"session.protocol":"SSH","session.label":"web","session.target":"10.4.0.1"}]`)}},
+		}
+		for sourceID, files := range sshCases {
+			Convey(sourceID+" 未写端口与用户名时用 22 / root，图标 server", func() {
+				asset := importOne(sourceID, files)
+				So(asset.Icon, ShouldEqual, "server")
+				cfg, err := asset.GetSSHConfig()
+				So(err, ShouldBeNil)
+				So(cfg.Port, ShouldEqual, 22)
+				So(cfg.Username, ShouldEqual, "root")
+			})
+		}
+
+		rdpCases := map[string][]SourceFile{
+			SourceIDRDPFile:  {{Name: "win.rdp", Content: []byte("full address:s:10.4.0.2\nusername:s:admin\n")}},
+			SourceIDRDPExcel: {{Name: "rdp.xlsx", Content: buildRDPExcel(t, []string{"地址", "用户名"}, [][]interface{}{{"10.4.0.2", "admin"}})}},
+		}
+		for sourceID, files := range rdpCases {
+			Convey(sourceID+" 未写端口与分辨率时用 3389 / 1280×720，图标 monitor-up", func() {
+				asset := importOne(sourceID, files)
+				So(asset.Icon, ShouldEqual, "monitor-up")
+				cfg, err := asset.GetRDPConfig()
+				So(err, ShouldBeNil)
+				So(cfg.Port, ShouldEqual, 3389)
+				So(cfg.Width, ShouldEqual, 1280)
+				So(cfg.Height, ShouldEqual, 720)
+			})
+		}
+	})
+}
