@@ -7,11 +7,12 @@ package aictx
 import "context"
 
 type (
-	auditSourceKey    struct{}
-	conversationIDKey struct{}
-	grantSessionIDKey struct{}
-	sessionIDKey      struct{}
-	policyLangKey     struct{}
+	auditSourceKey           struct{}
+	conversationIDKey        struct{}
+	grantSessionIDKey        struct{}
+	sessionIDKey             struct{}
+	policyLangKey            struct{}
+	sessionPermissionModeKey struct{}
 )
 
 // WithAuditSource 注入审计来源
@@ -74,6 +75,19 @@ func WithPolicyLang(ctx context.Context, lang string) context.Context {
 // GetPolicyLang 获取策略消息的语言
 func GetPolicyLang(ctx context.Context) string {
 	if v, ok := ctx.Value(policyLangKey{}).(string); ok {
+		return v
+	}
+	return ""
+}
+
+// WithSessionPermissionMode 注入 AI 会话级权限模式（ask / read_only / assisted / auto）。
+func WithSessionPermissionMode(ctx context.Context, mode string) context.Context {
+	return context.WithValue(ctx, sessionPermissionModeKey{}, mode)
+}
+
+// GetSessionPermissionMode 获取 AI 会话级权限模式；未注入时返回空串。
+func GetSessionPermissionMode(ctx context.Context) string {
+	if v, ok := ctx.Value(sessionPermissionModeKey{}).(string); ok {
 		return v
 	}
 	return ""

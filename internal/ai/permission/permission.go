@@ -17,6 +17,7 @@ import (
 	"github.com/opskat/opskat/internal/model/entity/asset_entity"
 	"github.com/opskat/opskat/internal/model/entity/grant_entity"
 	"github.com/opskat/opskat/internal/model/entity/group_entity"
+	policyent "github.com/opskat/opskat/internal/model/entity/policy"
 	"github.com/opskat/opskat/internal/repository/grant_repo"
 	"github.com/opskat/opskat/internal/service/asset_svc"
 )
@@ -56,14 +57,63 @@ type PermissionRequest struct {
 // 一次交给审核服务，调用模型这一步并行（批量执行不必逐条等待）。
 func CheckPermissions(ctx context.Context, reqs []PermissionRequest) []aictx.CheckResult {
 	results := make([]aictx.CheckResult, len(reqs))
+	askMode := isSessionAskMode(ctx)
 	for i, r := range reqs {
 		results[i] = aictx.CheckResult{Decision: aictx.NeedConfirm}
 		if handler, ok := permissionTypeFor(r.AssetType); ok {
-			results[i] = handler.check(ctx, r.AssetID, r.Command)
+			res := handler.check(ctx, r.AssetID, r.Command)
+			if askMode && res.Decision == aictx.Allow && res.DecisionSource == aictx.SourcePolicyAllow {
+				res = fallbackGrantOrConfirmForAskMode(ctx, handler, r)
+			}
+			results[i] = res
 		}
 	}
 	applyReviews(ctx, reqs, results)
 	return results
+}
+
+// isSessionAskMode 报告当前会话是否处于「每次询问」模式：仅跳过策略白名单自动放行，
+// 拒绝规则（DenyList）与显式会话授权（Grant）仍照常生效。
+func isSessionAskMode(ctx context.Context) bool {
+	sessionMode := aictx.GetSessionPermissionMode(ctx)
+	return sessionMode != "" && policyent.NormalizeSessionPermissionMode(sessionMode) == policyent.SessionPermissionModeAsk
+}
+
+// downgradePolicyAllowForAskMode 在会话「每次询问」模式下，将策略白名单放行降级为 NeedConfirm，
+// 以便后续继续走显式会话 Grant 匹配，同时保留 Deny 规则的硬拦截。
+func downgradePolicyAllowForAskMode(ctx context.Context, res aictx.CheckResult) aictx.CheckResult {
+	if isSessionAskMode(ctx) && res.Decision == aictx.Allow && res.DecisionSource == aictx.SourcePolicyAllow {
+		return aictx.CheckResult{Decision: aictx.NeedConfirm}
+	}
+	return res
+}
+
+// fallbackGrantOrConfirmForAskMode 是 CheckPermissions 在会话「每次询问」模式下的兜底防线：
+// 内置检查器均在 Grant 之前自行降级，若通用资产（HTTP/模板）或扩展检查器返回了 SourcePolicyAllow，
+// 这里降级为 NeedConfirm，并尝试按该类型的 Grant 契约放行显式会话授权。
+func fallbackGrantOrConfirmForAskMode(ctx context.Context, handler *permissionTypeHandler, r PermissionRequest) aictx.CheckResult {
+	if handler.classify != nil {
+		if cls, ok := handler.classify(ctx, r.Command); ok {
+			if patterns, matched := MatchExtensionGrant(ctx, r.AssetID, handler.approvalType, cls.PolicyType, cls.Action, cls.Resources); matched {
+				return aictx.CheckResult{
+					Decision:       aictx.Allow,
+					DecisionSource: aictx.SourceGrantAllow,
+					MatchedPattern: strings.Join(patterns, "; "),
+				}
+			}
+		}
+		return aictx.CheckResult{Decision: aictx.NeedConfirm}
+	}
+	if landing, ok := ruleLandingFor(handler.canonical); ok && landing.match != nil {
+		matchFn := landing.match
+		if strings.HasPrefix(r.Command, SecretSubjectPrefix) {
+			matchFn = matchSecretAllow
+		}
+		if grantResult := matchGrantForAssetWith(ctx, r.AssetID, r.Command, handler.approvalType, matchFn); grantResult != nil {
+			return *grantResult
+		}
+	}
+	return aictx.CheckResult{Decision: aictx.NeedConfirm}
 }
 
 // --- SSH / Serial（共用 shell 命令策略） ---
@@ -105,12 +155,18 @@ func checkShellCommandPolicy(ctx context.Context, assetID int64, asset *asset_en
 		allAllowRules = append(allAllowRules, storedSubPatterns(rule)...)
 	}
 
+	askMode := isSessionAskMode(ctx)
+
 	// 解析失败或没有可枚举的执行单元（纯赋值/注释等）时不能整串匹配规则，
 	// 否则 `ls *` 这类规则会误放行 parser 失败的输入；只按独立 `*` 判定。
 	dialect := shellDialectFor(asset)
 	subCmds, ruleDecidable, parseErr := dialect.parse(command)
 	if parseErr != nil || len(subCmds) == 0 {
-		return policy.DecideUnenumerableShell(ctx, command, parseErr, allAllowRules, allDenyRules)
+		allowForCheck := allAllowRules
+		if askMode {
+			allowForCheck = nil
+		}
+		return policy.DecideUnenumerableShell(ctx, command, parseErr, allowForCheck, allDenyRules)
 	}
 
 	assetName := ""
@@ -145,14 +201,16 @@ func checkShellCommandPolicy(ctx context.Context, assetID int64, asset *asset_en
 	// 子命令不保证拆全时（见 shellDialect.parse），具体 allow 规则与 grant 都不能放行：漏拆的
 	// 那一条正是没人看过的。和拆不出子命令时一样只认独立 `*`，其余交给模型审核或人工。
 	if !ruleDecidable {
-		if allow, ok := policy.WildcardAllowWithoutDeny(allAllowRules, allDenyRules); ok {
-			return allow
+		if !askMode {
+			if allow, ok := policy.WildcardAllowWithoutDeny(allAllowRules, allDenyRules); ok {
+				return allow
+			}
 		}
 		return aictx.CheckResult{Decision: aictx.NeedConfirm, HintRules: filteredHints}
 	}
 
 	// allow list
-	if len(allAllowRules) > 0 {
+	if !askMode && len(allAllowRules) > 0 {
 		if ok, matched := policy.AllSubCommandsAllowedWith(subCmds, allAllowRules, dialect.allow); ok {
 			return aictx.CheckResult{Decision: aictx.Allow, DecisionSource: aictx.SourcePolicyAllow, MatchedPattern: matched}
 		}
@@ -166,7 +224,11 @@ func checkShellCommandPolicy(ctx context.Context, assetID int64, asset *asset_en
 		return aictx.CheckResult{Decision: aictx.Allow, DecisionSource: aictx.SourceGrantAllow, MatchedPattern: grantPattern}
 	}
 
-	return aictx.CheckResult{Decision: aictx.NeedConfirm, HintRules: filteredHints}
+	var unmatched []string
+	if !askMode && (len(subCmds) > 1 || len(allAllowRules) > 0) {
+		unmatched = policy.UnmatchedSubCommandsWith(subCmds, allAllowRules, dialect.allow)
+	}
+	return aictx.CheckResult{Decision: aictx.NeedConfirm, HintRules: filteredHints, UnmatchedSubCmds: unmatched}
 }
 
 // --- Database ---
@@ -197,8 +259,9 @@ func checkDatabasePermission(ctx context.Context, assetID int64, sqlText string)
 
 	// 组通用 allow 优先于类型专用的 aictx.NeedConfirm
 	if result.Decision == aictx.NeedConfirm && groupResult.Decision == aictx.Allow {
-		return groupResult
+		result = groupResult
 	}
+	result = downgradePolicyAllowForAskMode(ctx, result)
 
 	if result.Decision != aictx.NeedConfirm {
 		return result
@@ -233,8 +296,9 @@ func checkRedisPermission(ctx context.Context, assetID int64, command string) ai
 
 	// 组通用 allow 优先于类型专用的 aictx.NeedConfirm
 	if result.Decision == aictx.NeedConfirm && groupResult.Decision == aictx.Allow {
-		return groupResult
+		result = groupResult
 	}
+	result = downgradePolicyAllowForAskMode(ctx, result)
 
 	if result.Decision != aictx.NeedConfirm {
 		return result
@@ -268,8 +332,9 @@ func checkEtcdPermission(ctx context.Context, assetID int64, command string) aic
 	result := policy.CheckEtcdPolicy(ctx, mergedPolicy, command)
 
 	if result.Decision == aictx.NeedConfirm && groupResult.Decision == aictx.Allow {
-		return groupResult
+		result = groupResult
 	}
+	result = downgradePolicyAllowForAskMode(ctx, result)
 
 	if result.Decision != aictx.NeedConfirm {
 		return result
@@ -303,8 +368,12 @@ func checkK8sPermission(ctx context.Context, assetID int64, command string) aict
 			allowRules = append(allowRules, groupAllow...)
 			denyRules = append(denyRules, groupDeny...)
 		}
+		allowForCheck := policy.ShellCommandRules(allowRules)
+		if isSessionAskMode(ctx) {
+			allowForCheck = nil
+		}
 		return policy.DecideUnenumerableShell(ctx, command, parseErr,
-			policy.ShellCommandRules(allowRules), policy.ShellCommandRules(denyRules))
+			allowForCheck, policy.ShellCommandRules(denyRules))
 	}
 
 	groupResult := policy.CheckGroupGenericPolicy(ctx, assetID, subCmds, policy.MatchCommandRule)
@@ -317,8 +386,9 @@ func checkK8sPermission(ctx context.Context, assetID int64, command string) aict
 	result := policy.CheckK8sPolicy(ctx, mergedPolicy, command)
 
 	if result.Decision == aictx.NeedConfirm && groupResult.Decision == aictx.Allow {
-		return groupResult
+		result = groupResult
 	}
+	result = downgradePolicyAllowForAskMode(ctx, result)
 
 	if result.Decision != aictx.NeedConfirm {
 		return result
@@ -356,8 +426,9 @@ func checkMongoDBPermission(ctx context.Context, assetID int64, command string) 
 
 	// 组通用 allow 优先于类型专用的 aictx.NeedConfirm
 	if result.Decision == aictx.NeedConfirm && groupResult.Decision == aictx.Allow {
-		return groupResult
+		result = groupResult
 	}
+	result = downgradePolicyAllowForAskMode(ctx, result)
 
 	if result.Decision != aictx.NeedConfirm {
 		return result
@@ -395,8 +466,9 @@ func checkKafkaPermission(ctx context.Context, assetID int64, command string) ai
 
 	// 组通用 allow 优先于类型专用的 aictx.NeedConfirm
 	if result.Decision == aictx.NeedConfirm && groupResult.Decision == aictx.Allow {
-		return groupResult
+		result = groupResult
 	}
+	result = downgradePolicyAllowForAskMode(ctx, result)
 
 	if result.Decision != aictx.NeedConfirm {
 		return result
@@ -494,8 +566,9 @@ func checkOSSPermission(ctx context.Context, assetID int64, command string) aict
 
 	// 组通用 allow 优先于类型专用的 aictx.NeedConfirm
 	if result.Decision == aictx.NeedConfirm && groupResult.Decision == aictx.Allow {
-		return groupResult
+		result = groupResult
 	}
+	result = downgradePolicyAllowForAskMode(ctx, result)
 
 	if result.Decision != aictx.NeedConfirm {
 		return result
@@ -724,9 +797,11 @@ func checkFileTransferPermissionForDirection(ctx context.Context, assetID int64,
 					}
 				}
 			}
-			for _, rule := range collectAllowRules(policies) {
-				if matchCpPolicyRule(rule, direction, remotePath) {
-					return aictx.CheckResult{Decision: aictx.Allow, DecisionSource: aictx.SourcePolicyAllow, MatchedPattern: rule}
+			if !isSessionAskMode(ctx) {
+				for _, rule := range collectAllowRules(policies) {
+					if matchCpPolicyRule(rule, direction, remotePath) {
+						return aictx.CheckResult{Decision: aictx.Allow, DecisionSource: aictx.SourcePolicyAllow, MatchedPattern: rule}
+					}
 				}
 			}
 		}

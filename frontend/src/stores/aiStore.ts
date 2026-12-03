@@ -10,6 +10,7 @@ import {
   GetActiveAIProvider,
   ListAIProviders,
   SetConversationModel,
+  SetConversationPermissionMode,
   SetConversationReasoningEffort,
   CreateConversation,
   ListConversations,
@@ -18,6 +19,7 @@ import {
   SaveConversationMessages,
   UpdateConversationTitle,
 } from "../../wailsjs/go/ai/AI";
+import { GetCommandReviewSettings } from "../../wailsjs/go/system/System";
 import { ai, conversation_entity, runner } from "../../wailsjs/go/models";
 import { EventsOn, EventsEmit } from "../../wailsjs/runtime/runtime";
 import i18n from "../i18n";
@@ -34,7 +36,12 @@ import { stripMentionTags, extractMentions } from "@/lib/mentionXml";
 import { tabToAssetRef } from "@/lib/tabAsset";
 import { classifyError, type ErrorKind } from "@/lib/aiError";
 import { errorMessage } from "@/lib/errorMessage";
-import type { ReviewInfo } from "@/lib/commandReview";
+import {
+  isValidSessionPermissionMode,
+  normalizeSessionPermissionMode,
+  type ReviewInfo,
+  type SessionPermissionMode,
+} from "@/lib/commandReview";
 import {
   isKnownNonReasoningModel,
   normalizeReasoningEffortForProtocol,
@@ -78,6 +85,8 @@ export interface ContentBlock {
     remember_pattern?: string;
     // 模型审核结果：辅助审批下审核未通过或审核失败时才有，说明为什么要人确认。
     review?: ReviewInfo;
+    // 复合命令中未命中放行规则的子命令列表，用于解释为何整条命令需要人工确认。
+    unmatched_sub_cmds?: string[];
   }>;
   approvalDescription?: string;
   approvalSessionId?: string;
@@ -157,6 +166,7 @@ interface StreamEventData {
     resources?: string[];
     remember_pattern?: string;
     review?: ReviewInfo;
+    unmatched_sub_cmds?: string[];
   }>;
   description?: string;
   session_id?: string;
@@ -303,6 +313,7 @@ export interface ResolvedConversationSelection {
   model: string;
   protocolType: string | undefined;
   reasoningEffort: ReasoningEffort;
+  permissionMode: SessionPermissionMode;
 }
 
 export function resolveConversationSelection(
@@ -315,7 +326,11 @@ export function resolveConversationSelection(
     | "pendingModelByTab"
     | "pendingReasoningByTab"
     | "defaultReasoningEffort"
-  > & { lastSelectedModel?: LastSelectedModel | null },
+  > & {
+    lastSelectedModel?: LastSelectedModel | null;
+    pendingPermissionModeByTab?: Record<string, SessionPermissionMode>;
+    defaultPermissionMode?: SessionPermissionMode;
+  },
   conversationId: number | null,
   hostTabId: string
 ): ResolvedConversationSelection {
@@ -371,12 +386,21 @@ export function resolveConversationSelection(
     reasoningEffort = normalizeReasoningEffortForProtocol(protocolType, state.defaultReasoningEffort);
   }
 
+  const fallbackPermissionMode = normalizeSessionPermissionMode(state.defaultPermissionMode);
+  const permissionMode: SessionPermissionMode =
+    conversationId != null
+      ? isValidSessionPermissionMode(conv?.PermissionMode)
+        ? conv.PermissionMode
+        : fallbackPermissionMode
+      : (state.pendingPermissionModeByTab?.[hostTabId] ?? fallbackPermissionMode);
+
   return {
     provider,
     providerId,
     model,
     protocolType,
     reasoningEffort,
+    permissionMode,
   };
 }
 
@@ -407,6 +431,7 @@ interface PendingConversationSelection {
   providerId?: number;
   model?: string;
   reasoningEffort?: ReasoningEffort;
+  permissionMode?: SessionPermissionMode;
 }
 
 // 统一的"如果 host 没 conversation 就新建一个"小助手：只负责 CreateConversation + 落库模型与思考等级 + try/catch。
@@ -492,6 +517,15 @@ async function createConversationForEmptyHost(
       // 思考等级落库失败不阻断新会话创建。
     }
 
+    if (pending?.permissionMode && pending.permissionMode !== conv.PermissionMode) {
+      try {
+        await SetConversationPermissionMode(conv.ID, pending.permissionMode);
+        conv.PermissionMode = pending.permissionMode;
+      } catch {
+        // 权限模式落库失败不阻断新会话创建。
+      }
+    }
+
     attach(conv);
     return conv.ID;
   } catch {
@@ -499,13 +533,14 @@ async function createConversationForEmptyHost(
   }
 }
 
-// clearPendingTabSelection 清除某个 host tab 已消费的预选 Provider / 模型 / 思考等级（会话创建或绑定后即失效）。
+// clearPendingTabSelection 清除某个 host tab 已消费的预选 Provider / 模型 / 思考等级 / 权限模式（会话创建或绑定后即失效）。
 function clearPendingTabSelection(set: (partial: (state: AIState) => Partial<AIState>) => void, hostTabId: string) {
   set((state) => {
     const hasProvider = state.pendingProviderByTab[hostTabId] != null;
     const hasModel = state.pendingModelByTab[hostTabId] != null;
     const hasReasoning = state.pendingReasoningByTab[hostTabId] != null;
-    if (!hasProvider && !hasModel && !hasReasoning) return {};
+    const hasPermissionMode = state.pendingPermissionModeByTab[hostTabId] != null;
+    if (!hasProvider && !hasModel && !hasReasoning && !hasPermissionMode) return {};
     const partial: Partial<AIState> = {};
     if (hasProvider) {
       const next = { ...state.pendingProviderByTab };
@@ -521,6 +556,11 @@ function clearPendingTabSelection(set: (partial: (state: AIState) => Partial<AIS
       const next = { ...state.pendingReasoningByTab };
       delete next[hostTabId];
       partial.pendingReasoningByTab = next;
+    }
+    if (hasPermissionMode) {
+      const next = { ...state.pendingPermissionModeByTab };
+      delete next[hostTabId];
+      partial.pendingPermissionModeByTab = next;
     }
     return partial;
   });
@@ -2150,7 +2190,13 @@ async function _sendForConversation(convId: number, content: string) {
     );
   }
 
-  const aiContext = new runner.AIContext({ openTabs });
+  const latestState = useAIStore.getState();
+  const conv = latestState.conversations.find((c) => c.ID === convId);
+  const permissionMode = isValidSessionPermissionMode(conv?.PermissionMode)
+    ? conv.PermissionMode
+    : normalizeSessionPermissionMode(latestState.defaultPermissionMode);
+
+  const aiContext = new runner.AIContext({ openTabs, permissionMode });
 
   try {
     await SendAIMessage(convId, apiMessages, aiContext);
@@ -2179,13 +2225,16 @@ interface AIState {
   // 已配置的模型（AI Provider）列表 + 全局激活的 Provider id（用于「按会话切换模型」#246）。
   providers: ai.AIProviderInfo[];
   activeProviderId: number;
-  // 尚未创建会话的 host tab（sidebar/workspace）预选的 Provider / 模型 / 思考深度，key = host tab id。
+  // 尚未创建会话的 host tab（sidebar/workspace）预选的 Provider / 模型 / 思考深度 / 权限模式，key = host tab id。
   // 会话一旦创建即落库（见 createConversationForEmptyHost），随后这里的条目失效。
   pendingProviderByTab: Record<string, number>;
   pendingModelByTab: Record<string, string>;
   pendingReasoningByTab: Record<string, ReasoningEffort>;
+  pendingPermissionModeByTab: Record<string, SessionPermissionMode>;
   // 用户上次在对话中选择的默认思考深度偏好（localStorage 记忆，默认 "none"）。
   defaultReasoningEffort: ReasoningEffort;
+  // 全局默认会话权限模式（由后端 command review settings 加载，默认 "read_only"）。
+  defaultPermissionMode: SessionPermissionMode;
   // 用户上次在 AI 助手中选择的供应商与模型（localStorage 记忆，新建会话默认使用）。
   lastSelectedModel: LastSelectedModel | null;
 
@@ -2196,6 +2245,8 @@ interface AIState {
   // 配置
   checkConfigured: () => Promise<void>;
   loadProviders: () => Promise<void>;
+  loadDefaultPermissionMode: () => Promise<void>;
+  setDefaultPermissionMode: (mode: SessionPermissionMode) => void;
   // 按会话切换供应商/模型：已存在会话→落库；尚未创建→暂存到 pendingProviderByTab / pendingModelByTab。
   selectConversationProvider: (params: {
     conversationId: number | null;
@@ -2208,6 +2259,12 @@ interface AIState {
     conversationId: number | null;
     hostTabId: string;
     effort: ReasoningEffort;
+  }) => Promise<void>;
+  // 按会话切换权限模式：已存在会话→落库；尚未创建→暂存到 pendingPermissionModeByTab。
+  selectConversationPermissionMode: (params: {
+    conversationId: number | null;
+    hostTabId: string;
+    mode: SessionPermissionMode;
   }) => Promise<void>;
 
   // 发送
@@ -2301,7 +2358,9 @@ export const useAIStore = create<AIState>((set, get) => {
     pendingProviderByTab: {},
     pendingModelByTab: {},
     pendingReasoningByTab: {},
+    pendingPermissionModeByTab: {},
     defaultReasoningEffort: loadDefaultReasoningEffort(),
+    defaultPermissionMode: "read_only",
     lastSelectedModel: loadLastSelectedModel(),
 
     sidebarTabs: initialSidebarState.tabs,
@@ -2320,6 +2379,8 @@ export const useAIStore = create<AIState>((set, get) => {
       }
       // 刷新可切换的模型列表（与 configured 同源刷新：启动 + 增删改激活 Provider 后都会走到）。
       await get().loadProviders();
+      // 启动时同步加载全局默认会话权限模式（静默失败回退 read_only）。
+      void get().loadDefaultPermissionMode();
     },
 
     loadProviders: async () => {
@@ -2329,6 +2390,19 @@ export const useAIStore = create<AIState>((set, get) => {
       } catch {
         set({ providers: [] });
       }
+    },
+
+    loadDefaultPermissionMode: async () => {
+      try {
+        const settings = await GetCommandReviewSettings();
+        set({ defaultPermissionMode: normalizeSessionPermissionMode(settings?.defaultPermissionMode) });
+      } catch {
+        // 忽略读取失败，保留现有默认值。
+      }
+    },
+
+    setDefaultPermissionMode: (mode) => {
+      set({ defaultPermissionMode: normalizeSessionPermissionMode(mode) });
     },
 
     selectConversationProvider: async ({ conversationId, hostTabId, providerId, model }) => {
@@ -2442,6 +2516,32 @@ export const useAIStore = create<AIState>((set, get) => {
         set((current) => ({
           defaultReasoningEffort: normalizedEffort,
           pendingReasoningByTab: { ...current.pendingReasoningByTab, [hostTabId]: normalizedEffort },
+        }));
+      }
+    },
+
+    selectConversationPermissionMode: async ({ conversationId, hostTabId, mode }) => {
+      const normalizedMode = normalizeSessionPermissionMode(mode);
+      if (conversationId != null) {
+        try {
+          await SetConversationPermissionMode(conversationId, normalizedMode);
+        } catch {
+          toast.error(i18n.t("ai.switchPermissionModeFailed"));
+          return;
+        }
+        set((current) => ({
+          conversations: current.conversations.map((c) =>
+            c.ID === conversationId
+              ? conversation_entity.Conversation.createFrom({
+                  ...c,
+                  PermissionMode: normalizedMode,
+                })
+              : c
+          ),
+        }));
+      } else {
+        set((current) => ({
+          pendingPermissionModeByTab: { ...current.pendingPermissionModeByTab, [hostTabId]: normalizedMode },
         }));
       }
     },
@@ -2924,6 +3024,7 @@ export const useAIStore = create<AIState>((set, get) => {
             providerId: current.pendingProviderByTab[tabId],
             model: current.pendingModelByTab[tabId],
             reasoningEffort: current.pendingReasoningByTab[tabId],
+            permissionMode: current.pendingPermissionModeByTab[tabId],
           }
         );
         if (newId == null) return;
@@ -2991,6 +3092,7 @@ export const useAIStore = create<AIState>((set, get) => {
             providerId: current.pendingProviderByTab[tabId],
             model: current.pendingModelByTab[tabId],
             reasoningEffort: current.pendingReasoningByTab[tabId],
+            permissionMode: current.pendingPermissionModeByTab[tabId],
           }
         );
         if (newId == null) return;
@@ -3271,11 +3373,13 @@ registerTabCloseHook((tab) => {
     const { [tab.id]: _p, ...pendingProviderByTab } = s.pendingProviderByTab;
     const { [tab.id]: _m, ...pendingModelByTab } = s.pendingModelByTab;
     const { [tab.id]: _r, ...pendingReasoningByTab } = s.pendingReasoningByTab;
+    const { [tab.id]: _pm, ...pendingPermissionModeByTab } = s.pendingPermissionModeByTab;
     return {
       tabStates: newTabStates,
       pendingProviderByTab,
       pendingModelByTab,
       pendingReasoningByTab,
+      pendingPermissionModeByTab,
     };
   });
 });
