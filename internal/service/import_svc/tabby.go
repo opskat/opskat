@@ -1,7 +1,6 @@
 package import_svc
 
 import (
-	"context"
 	"fmt"
 	"net/url"
 	"os"
@@ -83,15 +82,6 @@ func detectTabbyConfigPaths(goos, homeDir, appData, xdgConfigHome string, statFn
 		}
 	}
 	return found
-}
-
-// DetectTabbyConfigPath 检测 Tabby 配置文件默认路径（从 app 层收口到 service 层）。
-func DetectTabbyConfigPath() string {
-	paths := tabbyImporter{}.DetectDefaultPaths()
-	if len(paths) == 0 {
-		return ""
-	}
-	return paths[0]
 }
 
 func (tabbyImporter) Template() ([]byte, string, error) {
@@ -277,18 +267,6 @@ type tabbyForwardedPort struct {
 	Port       int    `yaml:"port"`
 	TargetHost string `yaml:"targetAddress"`
 	TargetPort int    `yaml:"targetPort"`
-}
-
-// PreviewTabbyConfig 解析 Tabby 配置，返回预览数据（不写数据库）。
-// 保留旧签名作为新管道的薄包装，供 Stage 1 期间 settings.go 兼容编译。
-func PreviewTabbyConfig(ctx context.Context, data []byte) (*PreviewResult, error) {
-	return previewImporter(ctx, tabbyImporter{}, []SourceFile{{Name: "config.yaml", Content: data}})
-}
-
-// ImportTabbySelected 导入用户选中的 Tabby 连接。
-// 保留旧签名作为新管道的薄包装，供 Stage 1 期间 settings.go 兼容编译。
-func ImportTabbySelected(ctx context.Context, data []byte, selectedIndexes []int, opts ImportOptions) (*ImportResult, error) {
-	return executeImporter(ctx, tabbyImporter{}, []SourceFile{{Name: "config.yaml", Content: data}}, selectedIndexes, opts)
 }
 
 func mapAuthType(tabbyAuth string) string {

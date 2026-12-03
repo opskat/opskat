@@ -202,8 +202,8 @@ func setupRDPExcelRepos(t *testing.T) (*mock_asset_repo.MockAssetRepo, *mock_gro
 	return mockAssetRepo, mockGroupRepo
 }
 
-func TestPreviewRDPExcel(t *testing.T) {
-	Convey("PreviewRDPExcel", t, func() {
+func TestRDPExcelPreview(t *testing.T) {
+	Convey("RDP Excel 预览", t, func() {
 		mockAssetRepo, _ := setupRDPExcelRepos(t)
 
 		existing := &asset_entity.Asset{ID: 3, Name: "dup", Type: asset_entity.AssetTypeRDP}
@@ -221,14 +221,14 @@ func TestPreviewRDPExcel(t *testing.T) {
 				{"dup", nil, "10.0.0.2", nil, "ops", nil},
 				{"invalid", nil, "10.0.0.3", "bad", "ops", nil},
 			})
-		result, err := PreviewRDPExcel(context.Background(), data)
+		result, err := runPreview(context.Background(), SourceIDRDPExcel, []SourceFile{{Name: "rdp.xlsx", Content: data}})
 		So(err, ShouldBeNil)
 
-		So(result.Preview.Groups, ShouldHaveLength, 1)
-		So(result.Preview.Groups[0].Name, ShouldEqual, "生产")
+		So(result.Groups, ShouldHaveLength, 1)
+		So(result.Groups[0].Name, ShouldEqual, "生产")
 
-		So(result.Preview.Items, ShouldHaveLength, 3)
-		first := result.Preview.Items[0]
+		So(result.Items, ShouldHaveLength, 3)
+		first := result.Items[0]
 		So(first.Name, ShouldEqual, "new")
 		So(first.GroupID, ShouldEqual, "生产")
 		So(first.Port, ShouldEqual, 3389)
@@ -236,34 +236,25 @@ func TestPreviewRDPExcel(t *testing.T) {
 		So(first.Exists, ShouldBeFalse)
 		So(first.Reason, ShouldBeEmpty)
 
-		second := result.Preview.Items[1]
+		second := result.Items[1]
 		So(second.Exists, ShouldBeTrue)
 
-		invalid := result.Preview.Items[2]
+		invalid := result.Items[2]
 		So(invalid.Reason, ShouldContainSubstring, "端口")
 
 		Convey("密码不出现在预览条目中", func() {
-			for _, item := range result.Preview.Items {
+			for _, item := range result.Items {
 				// 序列化后断言不含密码原文，拦截未来误加的密码字段
 				raw, err := json.Marshal(item)
 				So(err, ShouldBeNil)
 				So(string(raw), ShouldNotContainSubstring, "secret")
 			}
 		})
-
-		Convey("会话缓存可按 sourceID 取回", func() {
-			cached, ok := RDPExcelImportSessionData(result.SourceID)
-			So(ok, ShouldBeTrue)
-			So(cached, ShouldHaveLength, len(data))
-			DeleteRDPExcelImportSession(result.SourceID)
-			_, ok = RDPExcelImportSessionData(result.SourceID)
-			So(ok, ShouldBeFalse)
-		})
 	})
 }
 
-func TestImportRDPExcelSelected(t *testing.T) {
-	Convey("ImportRDPExcelSelected", t, func() {
+func TestRDPExcelImport(t *testing.T) {
+	Convey("RDP Excel 导入", t, func() {
 		Convey("密码加密入库 + 分组自动创建", func() {
 			mockAssetRepo, mockGroupRepo := setupRDPExcelRepos(t)
 			credential_svc.SetDefault(credential_svc.New("rdp-excel-test", []byte("1234567890abcdef")))
@@ -292,7 +283,7 @@ func TestImportRDPExcelSelected(t *testing.T) {
 				[][]interface{}{
 					{"srv", "生产", "10.0.0.8", 3390, "administrator", "Secret@1", "CORP"},
 				})
-			result, err := ImportRDPExcelSelected(testTxCtx(), data, []int{0}, ImportOptions{})
+			result, err := runImport(testTxCtx(), SourceIDRDPExcel, []SourceFile{{Name: "rdp.xlsx", Content: data}}, []int{0}, ImportOptions{})
 			So(err, ShouldBeNil)
 			So(result.Success, ShouldEqual, 1)
 
@@ -342,7 +333,7 @@ func TestImportRDPExcelSelected(t *testing.T) {
 			data := buildRDPExcel(t,
 				[]string{"名称", "地址", "用户名"},
 				[][]interface{}{{"renamed", "10.0.0.8", "ops"}})
-			result, err := ImportRDPExcelSelected(testTxCtx(), data, []int{0}, ImportOptions{Overwrite: true})
+			result, err := runImport(testTxCtx(), SourceIDRDPExcel, []SourceFile{{Name: "rdp.xlsx", Content: data}}, []int{0}, ImportOptions{ConflictPolicy: ConflictPolicyOverwrite})
 			So(err, ShouldBeNil)
 			So(result.Success, ShouldEqual, 1)
 			cfg, _ := updated.GetRDPConfig()
@@ -372,7 +363,7 @@ func TestImportRDPExcelSelected(t *testing.T) {
 			data2 := buildRDPExcel(t,
 				[]string{"名称", "地址", "用户名", "密码"},
 				[][]interface{}{{"again", "10.0.0.9", "ops", "NewPass@9"}})
-			result2, err := ImportRDPExcelSelected(testTxCtx(), data2, []int{0}, ImportOptions{Overwrite: true})
+			result2, err := runImport(testTxCtx(), SourceIDRDPExcel, []SourceFile{{Name: "rdp.xlsx", Content: data2}}, []int{0}, ImportOptions{ConflictPolicy: ConflictPolicyOverwrite})
 			So(err, ShouldBeNil)
 			So(result2.Success, ShouldEqual, 1)
 			cfg2, _ := updated2.GetRDPConfig()
@@ -392,7 +383,7 @@ func TestImportRDPExcelSelected(t *testing.T) {
 			data := buildRDPExcel(t,
 				[]string{"名称", "地址"},
 				[][]interface{}{{"no-user", "10.0.0.3"}})
-			result, err := ImportRDPExcelSelected(testTxCtx(), data, []int{0}, ImportOptions{})
+			result, err := runImport(testTxCtx(), SourceIDRDPExcel, []SourceFile{{Name: "rdp.xlsx", Content: data}}, []int{0}, ImportOptions{})
 			So(err, ShouldBeNil)
 			So(result.Failed, ShouldEqual, 1)
 			So(result.Errors, ShouldHaveLength, 1)
@@ -415,7 +406,7 @@ func TestImportRDPExcelSelected(t *testing.T) {
 			data := buildRDPExcel(t,
 				[]string{"名称", "分组", "地址", "用户名"},
 				[][]interface{}{{"dup", "不应创建", "10.0.0.8", "ops"}})
-			result, err := ImportRDPExcelSelected(testTxCtx(), data, []int{0}, ImportOptions{})
+			result, err := runImport(testTxCtx(), SourceIDRDPExcel, []SourceFile{{Name: "rdp.xlsx", Content: data}}, []int{0}, ImportOptions{})
 			So(err, ShouldBeNil)
 			So(result.Skipped, ShouldEqual, 1)
 			So(result.Errors, ShouldHaveLength, 1)
@@ -440,7 +431,7 @@ func TestImportRDPExcelSelected(t *testing.T) {
 			data := buildRDPExcel(t,
 				[]string{"名称", "地址", "用户名", "域"},
 				[][]interface{}{{"other", "10.0.0.8", "ops", "OTHER"}})
-			result, err := ImportRDPExcelSelected(testTxCtx(), data, []int{0}, ImportOptions{})
+			result, err := runImport(testTxCtx(), SourceIDRDPExcel, []SourceFile{{Name: "rdp.xlsx", Content: data}}, []int{0}, ImportOptions{})
 			So(err, ShouldBeNil)
 			So(result.Success, ShouldEqual, 1)
 			So(result.Skipped, ShouldEqual, 0)
@@ -454,7 +445,7 @@ func TestImportRDPExcelSelected(t *testing.T) {
 			data := buildRDPExcel(t,
 				[]string{"名称", "地址", "端口", "用户名"},
 				[][]interface{}{{"bad", "10.0.0.9", "abc", "ops"}})
-			result, err := ImportRDPExcelSelected(testTxCtx(), data, []int{0}, ImportOptions{})
+			result, err := runImport(testTxCtx(), SourceIDRDPExcel, []SourceFile{{Name: "rdp.xlsx", Content: data}}, []int{0}, ImportOptions{})
 			So(err, ShouldBeNil)
 			So(result.Failed, ShouldEqual, 1)
 			So(result.Errors[0].Reason, ShouldContainSubstring, "端口")
@@ -474,7 +465,7 @@ func TestImportRDPExcelSelected(t *testing.T) {
 					{"row-no-group", nil, "10.0.0.10", "ops"},
 					{"row-with-group", "生产", "10.0.0.11", "ops"},
 				})
-			_, err := ImportRDPExcelSelected(testTxCtx(), data, []int{0, 1}, ImportOptions{})
+			_, err := runImport(testTxCtx(), SourceIDRDPExcel, []SourceFile{{Name: "rdp.xlsx", Content: data}}, []int{0, 1}, ImportOptions{})
 			So(err, ShouldNotBeNil)
 		})
 	})

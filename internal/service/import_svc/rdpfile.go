@@ -265,18 +265,6 @@ func mergeRDPConfigOnOverwrite(oldCfg, newCfg *asset_entity.RDPConfig) {
 	}
 }
 
-// RDPFileData 一个待导入的 .rdp 文件（保留旧类型供 Stage 1 兼容编译）
-type RDPFileData struct {
-	Filename string `json:"filename"`
-	Content  []byte `json:"content"`
-}
-
-// RDPFilePreviewResult RDP 文件预览结果（保留旧类型供 Stage 1 兼容编译）
-type RDPFilePreviewResult struct {
-	Preview  *PreviewResult `json:"preview"`
-	SourceID string         `json:"sourceId"`
-}
-
 // parseRDPFile 解析单个 .rdp 文件内容为待导入条目。
 //
 // .rdp 是 Microsoft 的 key:type:value 文本格式（type: s=字符串, i=整数），
@@ -421,46 +409,4 @@ func rdpEntryName(filename string) string {
 	name := filepath.Base(filename)
 	name = strings.TrimSuffix(name, filepath.Ext(name))
 	return strings.TrimSpace(name)
-}
-
-func rdpFilesToSourceFiles(files []RDPFileData) []SourceFile {
-	out := make([]SourceFile, len(files))
-	for i, f := range files {
-		out[i] = SourceFile{Name: f.Filename, Content: f.Content}
-	}
-	return out
-}
-
-// PreviewRDPFiles 解析选中的 .rdp 文件列表，返回预览数据并缓存导入会话（不写数据库）。
-// 保留旧签名作为统一 PreviewSource 的薄包装，供 Stage 1 期间 settings.go 兼容编译。
-func PreviewRDPFiles(ctx context.Context, files []RDPFileData) (*RDPFilePreviewResult, error) {
-	env, err := PreviewSource(ctx, SourceIDRDPFile, rdpFilesToSourceFiles(files))
-	if err != nil {
-		return nil, err
-	}
-	return &RDPFilePreviewResult{Preview: env.Preview, SourceID: env.SessionID}, nil
-}
-
-// ImportRDPSelected 导入用户选中的 .rdp 条目为 RDP 资产。
-// 保留旧签名作为新管道的薄包装，供 Stage 1 期间 settings.go 兼容编译。
-func ImportRDPSelected(ctx context.Context, files []RDPFileData, selectedIndexes []int, opts ImportOptions) (*ImportResult, error) {
-	return executeImporter(ctx, rdpFileImporter{}, rdpFilesToSourceFiles(files), selectedIndexes, opts)
-}
-
-// RDPImportSessionData 按 sourceID 取回预览阶段缓存的文件列表（委托给统一会话）。
-func RDPImportSessionData(id string) ([]RDPFileData, bool) {
-	sess, ok := defaultSessionStore.Get(id)
-	if !ok || sess.SourceID != SourceIDRDPFile {
-		return nil, false
-	}
-	out := make([]RDPFileData, len(sess.Files))
-	for i, f := range sess.Files {
-		out[i] = RDPFileData{Filename: f.Name, Content: f.Content}
-	}
-	return out, true
-}
-
-// DeleteRDPImportSession 释放导入会话缓存（委托给统一会话）。
-func DeleteRDPImportSession(id string) {
-	CancelSession(id)
 }

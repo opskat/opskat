@@ -274,11 +274,6 @@ func mergeSSHConfigOnOverwrite(oldCfg, newCfg *asset_entity.SSHConfig, importedR
 	}
 }
 
-// preserveSSHSecretsOnOverwrite 兼容内部调用与既有测试名称，委托给 mergeSSHConfigOnOverwrite。
-func preserveSSHSecretsOnOverwrite(oldCfg, newCfg *asset_entity.SSHConfig) {
-	mergeSSHConfigOnOverwrite(oldCfg, newCfg, false)
-}
-
 // encryptPassword 使用 credential_svc 加密密码
 func encryptPassword(password string) (string, error) {
 	return credential_svc.Default().Encrypt(password)

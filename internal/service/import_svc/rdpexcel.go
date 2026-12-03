@@ -2,7 +2,6 @@ package import_svc
 
 import (
 	"bytes"
-	"context"
 	"fmt"
 	"strconv"
 	"strings"
@@ -359,26 +358,6 @@ func hasColumn(colFields map[int]string, field string) (int, bool) {
 	return 0, false
 }
 
-// RDPExcelPreviewResult RDP Excel 预览结果（保留旧类型供 Stage 1 兼容编译）
-type RDPExcelPreviewResult struct {
-	Preview  *PreviewResult `json:"preview"`
-	SourceID string         `json:"sourceId"`
-}
-
-// RDPExcelImportSessionData 按 sourceID 取回预览阶段缓存的文件内容（委托给统一会话）
-func RDPExcelImportSessionData(id string) ([]byte, bool) {
-	sess, ok := defaultSessionStore.Get(id)
-	if !ok || sess.SourceID != SourceIDRDPExcel || len(sess.Files) == 0 {
-		return nil, false
-	}
-	return sess.Files[0].Content, true
-}
-
-// DeleteRDPExcelImportSession 释放导入会话缓存（委托给统一会话）
-func DeleteRDPExcelImportSession(id string) {
-	CancelSession(id)
-}
-
 // rdpRowName 行名称：优先「名称」列，缺省用地址
 func rdpRowName(row rdpExcelRow) string {
 	if row.Name != "" {
@@ -393,22 +372,6 @@ func rdpRowPort(row rdpExcelRow) int {
 		return row.Port
 	}
 	return 3389
-}
-
-// PreviewRDPExcel 解析 xlsx 数据，返回预览（不写数据库）并缓存导入会话。
-// 保留旧签名作为统一 PreviewSource 的薄包装，供 Stage 1 期间 settings.go 兼容编译。
-func PreviewRDPExcel(ctx context.Context, data []byte) (*RDPExcelPreviewResult, error) {
-	env, err := PreviewSource(ctx, SourceIDRDPExcel, []SourceFile{{Name: "rdp.xlsx", Content: data}})
-	if err != nil {
-		return nil, err
-	}
-	return &RDPExcelPreviewResult{Preview: env.Preview, SourceID: env.SessionID}, nil
-}
-
-// ImportRDPExcelSelected 导入用户选中的 Excel 行为 RDP 资产。
-// 保留旧签名作为新管道的薄包装，供 Stage 1 期间 settings.go 兼容编译。
-func ImportRDPExcelSelected(ctx context.Context, data []byte, selectedIndexes []int, opts ImportOptions) (*ImportResult, error) {
-	return executeImporter(ctx, rdpExcelImporter{}, []SourceFile{{Name: "rdp.xlsx", Content: data}}, selectedIndexes, opts)
 }
 
 // BuildRDPExcelTemplate 生成 RDP 批量导入模板 xlsx（含示例行与填写说明）

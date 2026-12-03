@@ -54,7 +54,7 @@ func TestConflictPolicies(t *testing.T) {
 
 		Convey("非法冲突策略返回明确错误", func() {
 			setupMemoryRepos(t)
-			_, err := ImportSSHConfigSelected(testTxCtx(), []byte("Host a\n  HostName 10.0.0.1\n"), []int{0}, ImportOptions{
+			_, err := runImport(testTxCtx(), SourceIDSSHConfig, []SourceFile{{Name: "config", Content: []byte("Host a\n  HostName 10.0.0.1\n")}}, []int{0}, ImportOptions{
 				ConflictPolicy: "invalid_policy",
 			})
 			So(err, ShouldNotBeNil)
@@ -78,9 +78,9 @@ func TestConflictPolicies(t *testing.T) {
 			assetRepo.assets = []*asset_entity.Asset{existing}
 			assetRepo.nextID = 2
 
-			res, err := ImportSSHConfigSelected(testTxCtx(), []byte(
+			res, err := runImport(testTxCtx(), SourceIDSSHConfig, []SourceFile{{Name: "config", Content: []byte(
 				"Host agent-box-new\n  HostName 10.0.0.5\n  User ops\n  IdentityFile ~/.ssh/id_ed25519\n",
-			), []int{0}, ImportOptions{ConflictPolicy: ConflictPolicyOverwrite})
+			)}}, []int{0}, ImportOptions{ConflictPolicy: ConflictPolicyOverwrite})
 			So(err, ShouldBeNil)
 			So(res.Success, ShouldEqual, 1)
 
@@ -111,9 +111,9 @@ func TestConflictPolicies(t *testing.T) {
 			assetRepo.assets = []*asset_entity.Asset{existing}
 			assetRepo.nextID = 6
 
-			res, err := ImportRDPSelected(testTxCtx(), []RDPFileData{{
-				Filename: "updated.rdp",
-				Content:  []byte("full address:s:10.2.0.1\nusername:s:admin\nredirectclipboard:i:0\n"),
+			res, err := runImport(testTxCtx(), SourceIDRDPFile, []SourceFile{{
+				Name:    "updated.rdp",
+				Content: []byte("full address:s:10.2.0.1\nusername:s:admin\nredirectclipboard:i:0\n"),
 			}}, []int{0}, ImportOptions{ConflictPolicy: ConflictPolicyOverwrite})
 			So(err, ShouldBeNil)
 			So(res.Success, ShouldEqual, 1)
@@ -173,7 +173,7 @@ func TestTargetGroupIDMounting(t *testing.T) {
 
 		Convey("不存在的 TargetGroupID 在落库前拒绝，不创建任何资产或分组", func() {
 			assetRepo, groupRepo := setupMemoryRepos(t)
-			_, err := ImportSSHConfigSelected(testTxCtx(), []byte("Host web\n  HostName 10.0.0.1\n"), []int{0}, ImportOptions{
+			_, err := runImport(testTxCtx(), SourceIDSSHConfig, []SourceFile{{Name: "config", Content: []byte("Host web\n  HostName 10.0.0.1\n")}}, []int{0}, ImportOptions{
 				TargetGroupID: 999,
 			})
 			So(err, ShouldNotBeNil)
@@ -184,7 +184,7 @@ func TestTargetGroupIDMounting(t *testing.T) {
 
 		Convey("负数 TargetGroupID 立即拒绝", func() {
 			setupMemoryRepos(t)
-			_, err := ImportSSHConfigSelected(testTxCtx(), []byte("Host web\n  HostName 10.0.0.1\n"), []int{0}, ImportOptions{
+			_, err := runImport(testTxCtx(), SourceIDSSHConfig, []SourceFile{{Name: "config", Content: []byte("Host web\n  HostName 10.0.0.1\n")}}, []int{0}, ImportOptions{
 				TargetGroupID: -1,
 			})
 			So(err, ShouldNotBeNil)
@@ -220,7 +220,7 @@ Host internal
   User deploy
   ProxyJump bastion
 `)
-			res, err := ImportSSHConfigSelected(testTxCtx(), cfg, []int{0, 1}, ImportOptions{
+			res, err := runImport(testTxCtx(), SourceIDSSHConfig, []SourceFile{{Name: "config", Content: cfg}}, []int{0, 1}, ImportOptions{
 				ConflictPolicy: ConflictPolicyOverwrite,
 			})
 			So(err, ShouldBeNil)
@@ -240,7 +240,7 @@ Host internal
 				return errors.New("tx commit failed")
 			})
 
-			_, err := ImportSSHConfigSelected(rollbackCtx, []byte("Host bastion\n  HostName 10.0.0.1\n  User ops\n"), []int{0}, ImportOptions{
+			_, err := runImport(rollbackCtx, SourceIDSSHConfig, []SourceFile{{Name: "config", Content: []byte("Host bastion\n  HostName 10.0.0.1\n  User ops\n")}}, []int{0}, ImportOptions{
 				ConflictPolicy: ConflictPolicyOverwrite,
 			})
 			So(err, ShouldNotBeNil)

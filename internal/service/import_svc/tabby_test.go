@@ -169,7 +169,7 @@ profiles:
 			So(err, ShouldBeNil)
 			So(len(cfg.Profiles), ShouldEqual, 2)
 
-			// PreviewTabbyConfig 会过滤非 SSH 类型
+			// Tabby 导入源解析时会过滤非 SSH 类型
 			sshCount := 0
 			for _, p := range cfg.Profiles {
 				if p.Type == "ssh" {
@@ -235,8 +235,8 @@ groups: []
 	})
 }
 
-func TestImportTabbySelected(t *testing.T) {
-	Convey("ImportTabbySelected", t, func() {
+func TestTabbyImport(t *testing.T) {
+	Convey("Tabby 导入", t, func() {
 		Convey("key 文件认证导入为 SSH key 认证", func() {
 			data := []byte(`
 profiles:
@@ -321,7 +321,7 @@ vault:
 				group_repo.RegisterGroup(origGroup)
 			})
 
-			result, err := ImportTabbySelected(testTxCtx(), data, []int{0}, ImportOptions{Passphrase: "vault-pass"})
+			result, err := runImport(testTxCtx(), SourceIDTabby, []SourceFile{{Name: "config.yaml", Content: data}}, []int{0}, ImportOptions{Passphrase: "vault-pass"})
 			So(err, ShouldBeNil)
 			So(result.Success, ShouldEqual, 0)
 			So(result.Failed, ShouldEqual, 1)
@@ -359,7 +359,7 @@ func importSingleTabbySSHProfile(t *testing.T, data []byte) *asset_entity.SSHCon
 			return nil
 		})
 
-	result, err := ImportTabbySelected(testTxCtx(), data, []int{0}, ImportOptions{})
+	result, err := runImport(testTxCtx(), SourceIDTabby, []SourceFile{{Name: "config.yaml", Content: data}}, []int{0}, ImportOptions{})
 	So(err, ShouldBeNil)
 	So(result.Success, ShouldEqual, 1)
 	So(created, ShouldNotBeNil)

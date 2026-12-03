@@ -2,7 +2,6 @@ package import_svc
 
 import (
 	"bufio"
-	"context"
 	"fmt"
 	"os"
 	"path"
@@ -143,18 +142,6 @@ type sshConfigHost struct {
 	multiHopJump  bool
 }
 
-// PreviewSSHConfig 解析 SSH Config 文件，返回预览（不写数据库）。
-// 保留旧签名作为新管道的薄包装，供 Stage 1 期间 settings.go 兼容编译。
-func PreviewSSHConfig(ctx context.Context, data []byte) (*PreviewResult, error) {
-	return previewImporter(ctx, sshConfigImporter{}, []SourceFile{{Name: "config", Content: data}})
-}
-
-// ImportSSHConfigSelected 导入用户选中的 SSH Config 连接。
-// 保留旧签名作为新管道的薄包装，供 Stage 1 期间 settings.go 兼容编译。
-func ImportSSHConfigSelected(ctx context.Context, data []byte, selectedIndexes []int, opts ImportOptions) (*ImportResult, error) {
-	return executeImporter(ctx, sshConfigImporter{}, []SourceFile{{Name: "config", Content: data}}, selectedIndexes, opts)
-}
-
 // parseSSHConfig 解析 SSH Config 文件内容
 func parseSSHConfig(content string) []sshConfigHost {
 	var hosts []sshConfigHost
@@ -265,13 +252,4 @@ func expandPath(path string) string {
 		return filepath.Join(home, path[2:])
 	}
 	return path
-}
-
-// DetectSSHConfigPath 检测 SSH Config 默认路径
-func DetectSSHConfigPath() string {
-	paths := sshConfigImporter{}.DetectDefaultPaths()
-	if len(paths) == 0 {
-		return ""
-	}
-	return paths[0]
 }

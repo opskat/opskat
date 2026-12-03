@@ -33,7 +33,7 @@ func TestImportSSHConfigDoesNotDependOnGroups(t *testing.T) {
 	})
 
 	data := []byte("Host prod\n  HostName prod.example.com\n  User deploy\n")
-	result, err := ImportSSHConfigSelected(testTxCtx(), data, []int{0}, ImportOptions{})
+	result, err := runImport(testTxCtx(), SourceIDSSHConfig, []SourceFile{{Name: "config", Content: data}}, []int{0}, ImportOptions{})
 
 	if err != nil {
 		t.Fatalf("SSH Config import should not depend on groups: %v", err)

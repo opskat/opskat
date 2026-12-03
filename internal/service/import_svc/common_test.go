@@ -15,7 +15,7 @@ func testTxCtx() context.Context {
 	})
 }
 
-func TestPreserveSSHSecretsOnOverwrite(t *testing.T) {
+func TestMergeSSHConfigOnOverwrite(t *testing.T) {
 	Convey("覆盖导入时补齐缺失的敏感字段", t, func() {
 		Convey("新导入不含任何认证材料时，整体保留旧凭证与认证方式", func() {
 			oldCfg := &asset_entity.SSHConfig{
@@ -24,7 +24,7 @@ func TestPreserveSSHSecretsOnOverwrite(t *testing.T) {
 			}
 			newCfg := &asset_entity.SSHConfig{AuthType: asset_entity.AuthTypePassword}
 
-			preserveSSHSecretsOnOverwrite(oldCfg, newCfg)
+			mergeSSHConfigOnOverwrite(oldCfg, newCfg, false)
 
 			So(newCfg.AuthType, ShouldEqual, asset_entity.AuthTypeKey)
 			So(newCfg.CredentialID, ShouldEqual, 42)
@@ -38,7 +38,7 @@ func TestPreserveSSHSecretsOnOverwrite(t *testing.T) {
 			}
 			newCfg := &asset_entity.SSHConfig{AuthType: asset_entity.AuthTypeKey, PrivateKeys: []string{"/k/new"}}
 
-			preserveSSHSecretsOnOverwrite(oldCfg, newCfg)
+			mergeSSHConfigOnOverwrite(oldCfg, newCfg, false)
 
 			So(newCfg.AuthType, ShouldEqual, asset_entity.AuthTypeKey)
 			So(newCfg.PrivateKeys, ShouldResemble, []string{"/k/new"})
@@ -50,7 +50,7 @@ func TestPreserveSSHSecretsOnOverwrite(t *testing.T) {
 			oldCfg := &asset_entity.SSHConfig{AuthType: asset_entity.AuthTypePassword, Password: "old", CredentialID: 7}
 			newCfg := &asset_entity.SSHConfig{AuthType: asset_entity.AuthTypePassword, Password: "new"}
 
-			preserveSSHSecretsOnOverwrite(oldCfg, newCfg)
+			mergeSSHConfigOnOverwrite(oldCfg, newCfg, false)
 
 			So(newCfg.Password, ShouldEqual, "new")
 			So(newCfg.CredentialID, ShouldEqual, 0)
@@ -60,7 +60,7 @@ func TestPreserveSSHSecretsOnOverwrite(t *testing.T) {
 			oldCfg := &asset_entity.SSHConfig{PrivateKeyPassphrase: "old-pp"}
 			newCfg := &asset_entity.SSHConfig{AuthType: asset_entity.AuthTypeKey, PrivateKeys: []string{"/k"}}
 
-			preserveSSHSecretsOnOverwrite(oldCfg, newCfg)
+			mergeSSHConfigOnOverwrite(oldCfg, newCfg, false)
 
 			So(newCfg.PrivateKeyPassphrase, ShouldEqual, "old-pp")
 		})
@@ -86,7 +86,7 @@ func TestPreserveSSHSecretsOnOverwrite(t *testing.T) {
 				AuthType: asset_entity.AuthTypePassword,
 			}
 
-			preserveSSHSecretsOnOverwrite(oldCfg, newCfg)
+			mergeSSHConfigOnOverwrite(oldCfg, newCfg, false)
 
 			So(newCfg.AuthType, ShouldEqual, asset_entity.AuthTypeAgent)
 			So(newCfg.AgentSourceID, ShouldEqual, 5)

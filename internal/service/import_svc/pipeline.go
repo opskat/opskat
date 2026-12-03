@@ -116,20 +116,14 @@ type PreviewResult struct {
 // ImportOptions 导入选项
 type ImportOptions struct {
 	Passphrase     string `json:"passphrase"`               // Tabby vault 密码
-	Overwrite      bool   `json:"overwrite"`                // 兼容字段：ConflictPolicy 为空时 true 等价 "overwrite"
-	ConflictPolicy string `json:"conflictPolicy,omitempty"` // "" | "skip" | "overwrite" | "duplicate"
+	ConflictPolicy string `json:"conflictPolicy,omitempty"` // "" | "skip" | "overwrite" | "duplicate"（"" 等价 skip）
 	TargetGroupID  int64  `json:"targetGroupId,omitempty"`  // 可选目标父分组 ID（0 保持原分组结构）
 }
 
-// resolveConflictPolicy 解析冲突策略，保持与旧 Overwrite 布尔字段的完全兼容。
+// resolveConflictPolicy 解析冲突策略，未指定时按跳过处理。
 func resolveConflictPolicy(opts ImportOptions) (string, error) {
 	switch strings.ToLower(strings.TrimSpace(opts.ConflictPolicy)) {
-	case "":
-		if opts.Overwrite {
-			return ConflictPolicyOverwrite, nil
-		}
-		return ConflictPolicySkip, nil
-	case ConflictPolicySkip:
+	case "", ConflictPolicySkip:
 		return ConflictPolicySkip, nil
 	case ConflictPolicyOverwrite:
 		return ConflictPolicyOverwrite, nil

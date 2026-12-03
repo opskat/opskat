@@ -122,8 +122,8 @@ func TestParseRDPFile(t *testing.T) {
 	})
 }
 
-func TestPreviewRDPFiles(t *testing.T) {
-	Convey("PreviewRDPFiles", t, func() {
+func TestRDPFilePreview(t *testing.T) {
+	Convey("RDP 文件预览", t, func() {
 		ctrl := gomock.NewController(t)
 		defer ctrl.Finish()
 		mockAssetRepo := mock_asset_repo.NewMockAssetRepo(ctrl)
@@ -139,39 +139,30 @@ func TestPreviewRDPFiles(t *testing.T) {
 			List(gomock.Any(), asset_repo.ListOptions{Type: asset_entity.AssetTypeRDP, GroupID: 0}).
 			Return([]*asset_entity.Asset{existing}, nil)
 
-		result, err := PreviewRDPFiles(context.Background(), []RDPFileData{
-			{Filename: "/path/web-server.rdp", Content: []byte(sampleRDP)},
-			{Filename: "/path/broken.rdp", Content: []byte("username:s:admin\n")},
-			{Filename: "/path/other-domain.rdp", Content: []byte("full address:s:192.168.1.50\ndomain:s:OTHER\nusername:s:administrator\n")},
+		result, err := runPreview(context.Background(), SourceIDRDPFile, []SourceFile{
+			{Name: "/path/web-server.rdp", Content: []byte(sampleRDP)},
+			{Name: "/path/broken.rdp", Content: []byte("username:s:admin\n")},
+			{Name: "/path/other-domain.rdp", Content: []byte("full address:s:192.168.1.50\ndomain:s:OTHER\nusername:s:administrator\n")},
 		})
 		So(err, ShouldBeNil)
-		So(result.Preview.Items, ShouldHaveLength, 3)
+		So(result.Items, ShouldHaveLength, 3)
 
-		item := result.Preview.Items[0]
+		item := result.Items[0]
 		So(item.Name, ShouldEqual, "web-server")
 		So(item.Host, ShouldEqual, "192.168.1.50")
 		So(item.Port, ShouldEqual, 3389)
 		So(item.Exists, ShouldBeTrue)
 
-		broken := result.Preview.Items[1]
+		broken := result.Items[1]
 		So(broken.Name, ShouldEqual, "broken")
 		So(broken.Reason, ShouldNotBeEmpty)
 
-		otherDomain := result.Preview.Items[2]
+		otherDomain := result.Items[2]
 		So(otherDomain.Exists, ShouldBeFalse)
-
-		Convey("会话缓存可按 sourceID 取回", func() {
-			files, ok := RDPImportSessionData(result.SourceID)
-			So(ok, ShouldBeTrue)
-			So(files, ShouldHaveLength, 3)
-			DeleteRDPImportSession(result.SourceID)
-			_, ok = RDPImportSessionData(result.SourceID)
-			So(ok, ShouldBeFalse)
-		})
 	})
 }
 
-func TestImportRDPSelected(t *testing.T) {
+func TestRDPFileImport(t *testing.T) {
 	setup := func(t *testing.T) (*gomock.Controller, *mock_asset_repo.MockAssetRepo) {
 		t.Helper()
 		ctrl := gomock.NewController(t)
@@ -181,7 +172,7 @@ func TestImportRDPSelected(t *testing.T) {
 		return ctrl, mockAssetRepo
 	}
 
-	Convey("ImportRDPSelected", t, func() {
+	Convey("RDP 文件导入", t, func() {
 		Convey("新建 RDP 资产，缺省分辨率补默认值", func() {
 			_, mockAssetRepo := setup(t)
 			var created *asset_entity.Asset
@@ -196,8 +187,8 @@ func TestImportRDPSelected(t *testing.T) {
 					return nil
 				})
 
-			result, err := ImportRDPSelected(testTxCtx(), []RDPFileData{
-				{Filename: "/tmp/jump.rdp", Content: []byte(
+			result, err := runImport(testTxCtx(), SourceIDRDPFile, []SourceFile{
+				{Name: "/tmp/jump.rdp", Content: []byte(
 					"full address:s:10.1.1.1\nusername:s:ops\ndesktopwidth:i:800\ndesktopheight:i:600\n")},
 			}, []int{0}, ImportOptions{})
 			So(err, ShouldBeNil)
@@ -226,8 +217,8 @@ func TestImportRDPSelected(t *testing.T) {
 					return nil
 				})
 
-			_, err := ImportRDPSelected(testTxCtx(), []RDPFileData{
-				{Filename: "a.rdp", Content: []byte("full address:s:10.1.1.2\nusername:s:ops\n")},
+			_, err := runImport(testTxCtx(), SourceIDRDPFile, []SourceFile{
+				{Name: "a.rdp", Content: []byte("full address:s:10.1.1.2\nusername:s:ops\n")},
 			}, []int{0}, ImportOptions{})
 			So(err, ShouldBeNil)
 			cfg, _ := created.GetRDPConfig()
@@ -245,8 +236,8 @@ func TestImportRDPSelected(t *testing.T) {
 				List(gomock.Any(), asset_repo.ListOptions{Type: asset_entity.AssetTypeRDP, GroupID: 0}).
 				Return([]*asset_entity.Asset{existing}, nil)
 
-			result, err := ImportRDPSelected(testTxCtx(), []RDPFileData{
-				{Filename: "a.rdp", Content: []byte("full address:s:10.1.1.1\nusername:s:ops\n")},
+			result, err := runImport(testTxCtx(), SourceIDRDPFile, []SourceFile{
+				{Name: "a.rdp", Content: []byte("full address:s:10.1.1.1\nusername:s:ops\n")},
 			}, []int{0}, ImportOptions{})
 			So(err, ShouldBeNil)
 			So(result.Skipped, ShouldEqual, 1)
@@ -275,10 +266,10 @@ func TestImportRDPSelected(t *testing.T) {
 					return nil
 				})
 
-			result, err := ImportRDPSelected(testTxCtx(), []RDPFileData{
-				{Filename: "renamed.rdp", Content: []byte(
+			result, err := runImport(testTxCtx(), SourceIDRDPFile, []SourceFile{
+				{Name: "renamed.rdp", Content: []byte(
 					"full address:s:10.1.1.1\nusername:s:ops\ndomain:s:NEW\nredirectclipboard:i:0\n")},
-			}, []int{0}, ImportOptions{Overwrite: true})
+			}, []int{0}, ImportOptions{ConflictPolicy: ConflictPolicyOverwrite})
 			So(err, ShouldBeNil)
 			So(result.Success, ShouldEqual, 1)
 			So(updated.Name, ShouldEqual, "renamed")
@@ -301,8 +292,8 @@ func TestImportRDPSelected(t *testing.T) {
 				List(gomock.Any(), asset_repo.ListOptions{Type: asset_entity.AssetTypeRDP, GroupID: 0}).
 				Return(nil, nil)
 
-			result, err := ImportRDPSelected(testTxCtx(), []RDPFileData{
-				{Filename: "no-user.rdp", Content: []byte("full address:s:10.1.1.3\n")},
+			result, err := runImport(testTxCtx(), SourceIDRDPFile, []SourceFile{
+				{Name: "no-user.rdp", Content: []byte("full address:s:10.1.1.3\n")},
 			}, []int{0}, ImportOptions{})
 			So(err, ShouldBeNil)
 			So(result.Failed, ShouldEqual, 1)
@@ -312,8 +303,8 @@ func TestImportRDPSelected(t *testing.T) {
 
 		Convey("空选择返回空结果", func() {
 			_, _ = setup(t)
-			result, err := ImportRDPSelected(context.Background(), []RDPFileData{
-				{Filename: "a.rdp", Content: []byte("full address:s:10.1.1.1\nusername:s:ops\n")},
+			result, err := runImport(context.Background(), SourceIDRDPFile, []SourceFile{
+				{Name: "a.rdp", Content: []byte("full address:s:10.1.1.1\nusername:s:ops\n")},
 			}, nil, ImportOptions{})
 			So(err, ShouldBeNil)
 			So(result.Total, ShouldEqual, 0)
@@ -343,16 +334,16 @@ func TestRDPFileServerPortInvalid(t *testing.T) {
 				List(gomock.Any(), asset_repo.ListOptions{Type: asset_entity.AssetTypeRDP, GroupID: 0}).
 				Return(nil, nil).Times(2)
 
-			files := []RDPFileData{{
-				Filename: "bad-port.rdp",
-				Content:  []byte("full address:s:1.2.3.4\nusername:s:ops\nserver port:i:70000\n"),
+			files := []SourceFile{{
+				Name:    "bad-port.rdp",
+				Content: []byte("full address:s:1.2.3.4\nusername:s:ops\nserver port:i:70000\n"),
 			}}
-			preview, err := PreviewRDPFiles(context.Background(), files)
+			preview, err := runPreview(context.Background(), SourceIDRDPFile, files)
 			So(err, ShouldBeNil)
-			So(preview.Preview.Items, ShouldHaveLength, 1)
-			So(preview.Preview.Items[0].Reason, ShouldNotBeEmpty)
+			So(preview.Items, ShouldHaveLength, 1)
+			So(preview.Items[0].Reason, ShouldNotBeEmpty)
 
-			result, err := ImportRDPSelected(testTxCtx(), files, []int{0}, ImportOptions{})
+			result, err := runImport(testTxCtx(), SourceIDRDPFile, files, []int{0}, ImportOptions{})
 			So(err, ShouldBeNil)
 			So(result.Failed, ShouldEqual, 1)
 			So(result.Errors, ShouldHaveLength, 1)
@@ -361,7 +352,7 @@ func TestRDPFileServerPortInvalid(t *testing.T) {
 	})
 }
 
-func TestPreviewRDPFilesMissingUsername(t *testing.T) {
+func TestRDPFilePreviewMissingUsername(t *testing.T) {
 	Convey("缺用户名的条目预览即提示原因", t, func() {
 		ctrl := gomock.NewController(t)
 		defer ctrl.Finish()
@@ -372,14 +363,14 @@ func TestPreviewRDPFilesMissingUsername(t *testing.T) {
 			List(gomock.Any(), asset_repo.ListOptions{Type: asset_entity.AssetTypeRDP, GroupID: 0}).
 			Return(nil, nil)
 
-		result, err := PreviewRDPFiles(context.Background(), []RDPFileData{
-			{Filename: "no-user.rdp", Content: []byte("full address:s:10.0.0.9\n")},
+		result, err := runPreview(context.Background(), SourceIDRDPFile, []SourceFile{
+			{Name: "no-user.rdp", Content: []byte("full address:s:10.0.0.9\n")},
 		})
 		So(err, ShouldBeNil)
-		So(result.Preview.Items, ShouldHaveLength, 1)
-		So(result.Preview.Items[0].Reason, ShouldEqual, "缺少用户名")
-		So(result.Preview.Items[0].Host, ShouldEqual, "10.0.0.9")
-		So(result.Preview.Items[0].Port, ShouldEqual, 3389)
+		So(result.Items, ShouldHaveLength, 1)
+		So(result.Items[0].Reason, ShouldEqual, "缺少用户名")
+		So(result.Items[0].Host, ShouldEqual, "10.0.0.9")
+		So(result.Items[0].Port, ShouldEqual, 3389)
 	})
 }
 
@@ -400,17 +391,17 @@ func TestExistingRDPAssetMapLegacyDomainUser(t *testing.T) {
 			List(gomock.Any(), asset_repo.ListOptions{Type: asset_entity.AssetTypeRDP, GroupID: 0}).
 			Return([]*asset_entity.Asset{existing}, nil).Times(2)
 
-		files := []RDPFileData{{
-			Filename: "/path/legacy.rdp",
-			Content:  []byte("full address:s:192.168.1.60\nusername:s:CORP\\administrator\n"),
+		files := []SourceFile{{
+			Name:    "/path/legacy.rdp",
+			Content: []byte("full address:s:192.168.1.60\nusername:s:CORP\\administrator\n"),
 		}}
 
-		preview, err := PreviewRDPFiles(context.Background(), files)
+		preview, err := runPreview(context.Background(), SourceIDRDPFile, files)
 		So(err, ShouldBeNil)
-		So(preview.Preview.Items, ShouldHaveLength, 1)
-		So(preview.Preview.Items[0].Exists, ShouldBeTrue)
+		So(preview.Items, ShouldHaveLength, 1)
+		So(preview.Items[0].Exists, ShouldBeTrue)
 
-		result, err := ImportRDPSelected(testTxCtx(), files, []int{0}, ImportOptions{})
+		result, err := runImport(testTxCtx(), SourceIDRDPFile, files, []int{0}, ImportOptions{})
 		So(err, ShouldBeNil)
 		So(result.Skipped, ShouldEqual, 1)
 		So(result.Success, ShouldEqual, 0)

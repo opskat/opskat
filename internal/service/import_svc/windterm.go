@@ -1,7 +1,6 @@
 package import_svc
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"runtime"
@@ -102,12 +101,6 @@ func (windTermImporter) Parse(files []SourceFile, _ ParseOptions) (*ParsedBatch,
 	}, nil
 }
 
-// WindTermPreviewResult 保留旧预览返回结构供 Stage 1 兼容编译。
-type WindTermPreviewResult struct {
-	Preview  *PreviewResult `json:"preview"`
-	SourceID string         `json:"sourceId"`
-}
-
 type windTermSession struct {
 	Group               string `json:"session.group"`
 	Label               string `json:"session.label"`
@@ -122,16 +115,6 @@ type windTermSession struct {
 	IdentityFileWindows string `json:"ssh.identityFilePath.windows"`
 	IdentityFileMacOS   string `json:"ssh.identityFilePath.macos"`
 	IdentityFileLinux   string `json:"ssh.identityFilePath.linux"`
-}
-
-// PreviewWindTermConfig 保留旧签名作为新管道的薄包装，供 Stage 1 期间 settings.go 兼容编译。
-func PreviewWindTermConfig(ctx context.Context, data []byte) (*PreviewResult, error) {
-	return previewImporter(ctx, windTermImporter{}, []SourceFile{{Name: "user.sessions", Content: data}})
-}
-
-// ImportWindTermSelected 保留旧签名作为新管道的薄包装，供 Stage 1 期间 settings.go 兼容编译。
-func ImportWindTermSelected(ctx context.Context, data []byte, selectedIndexes []int, opts ImportOptions) (*ImportResult, error) {
-	return executeImporter(ctx, windTermImporter{}, []SourceFile{{Name: "user.sessions", Content: data}}, selectedIndexes, opts)
 }
 
 type normalizedWindTermSession struct {
@@ -158,10 +141,6 @@ func parseWindTermSessions(data []byte) ([]windTermSession, error) {
 		}
 	}
 	return sessions, nil
-}
-
-func normalizeWindTermSession(session windTermSession) normalizedWindTermSession {
-	return normalizeWindTermSessionForOS(session, runtime.GOOS)
 }
 
 func normalizeWindTermSessionForOS(session windTermSession, goos string) normalizedWindTermSession {
