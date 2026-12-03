@@ -3,6 +3,7 @@ package system
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -81,13 +82,30 @@ var (
 	exportBackupData     = backup_svc.Export
 )
 
+// exportBackup 按当前界面语言生成备份数据。有凭据无法用本机密钥解密时整次导出失败，
+// 错误换成写明是哪个凭据、该怎么处理的本地化提示（原始解密错误记入日志）。
+func (s *System) exportBackup(ctx context.Context, opts *backup_svc.ExportOptions) (*backup_svc.BackupData, error) {
+	data, err := exportBackupData(i18n.Ctx(ctx, s.Lang()), opts, credential_svc.Default())
+	var undecryptable *backup_svc.UndecryptableCredentialError
+	if errors.As(err, &undecryptable) {
+		logger.Ctx(ctx).Warn("backup export failed: credential cannot be decrypted",
+			zap.Int64("credentialID", undecryptable.ID), zap.Error(err))
+		return nil, errors.New(i18n.Pick(s.Lang(),
+			fmt.Sprintf("凭据「%s」(ID %d) 无法用本机密钥解密，备份已中止。请到「密钥管理」中删除它，或重新填写它的密码/私钥后再试。",
+				undecryptable.Name, undecryptable.ID),
+			fmt.Sprintf("Credential %q (ID %d) can't be decrypted with this device's key, so the backup was stopped. Delete it or re-enter its password/key in Credentials, then try again.",
+				undecryptable.Name, undecryptable.ID)))
+	}
+	return data, err
+}
+
 // ExportToFile 导出备份到文件；用户取消对话框时返回 ("", nil)，成功返回保存路径。
 func (s *System) ExportToFile(password string, opts backup_svc.ExportOptions) (string, error) {
 	if opts.IncludeCredentials && password == "" {
 		return "", fmt.Errorf("包含凭据时必须设置备份密码")
 	}
 
-	data, err := exportBackupData(i18n.Ctx(s.requestCtx(), s.Lang()), &opts, credential_svc.Default())
+	data, err := s.exportBackup(s.requestCtx(), &opts)
 	if err != nil {
 		return "", err
 	}
@@ -316,7 +334,7 @@ func (s *System) ExportToGist(password, token, gistID string, opts backup_svc.Ex
 		return nil, fmt.Errorf("备份到 Gist 必须设置备份密码")
 	}
 	reqCtx := s.requestCtx()
-	data, err := exportBackupData(i18n.Ctx(reqCtx, s.Lang()), &opts, credential_svc.Default())
+	data, err := s.exportBackup(reqCtx, &opts)
 	if err != nil {
 		return nil, err
 	}
@@ -523,7 +541,7 @@ func (s *System) ExportToWebDAV(password string, opts backup_svc.ExportOptions) 
 	}
 
 	reqCtx := s.requestCtx()
-	data, err := exportBackupData(i18n.Ctx(reqCtx, s.Lang()), &opts, credential_svc.Default())
+	data, err := s.exportBackup(reqCtx, &opts)
 	if err != nil {
 		return nil, err
 	}

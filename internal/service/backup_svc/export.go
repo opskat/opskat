@@ -410,6 +410,21 @@ func reconcileAssetSchema(ctx context.Context, a *asset_entity.Asset, opts asset
 	return r.ReconcileBackupImport(ctx, a, opts)
 }
 
+// UndecryptableCredentialError 表示某个已保存凭据的密钥字段无法用本机主密钥解密，导出因此中止。
+// 携带凭据 ID 与名称，界面据此告诉用户是哪一个凭据、该去凭据管理里删除或重新填写。
+type UndecryptableCredentialError struct {
+	ID    int64
+	Name  string
+	Field string // password / private key / passphrase
+	Err   error
+}
+
+func (e *UndecryptableCredentialError) Error() string {
+	return fmt.Sprintf("credential %q (ID %d): decrypt %s: %v", e.Name, e.ID, e.Field, e.Err)
+}
+
+func (e *UndecryptableCredentialError) Unwrap() error { return e.Err }
+
 // exportCredentials 导出凭据（解密为明文，按 ID 升序稳定排序）。
 // partial=false（全量/自动备份）导出凭据库中全部凭据（含未绑定资产的凭据）；
 // partial=true 仅导出选中资产引用的凭据。
@@ -459,30 +474,28 @@ func exportCredentials(ctx context.Context, assets []*asset_entity.Asset, partia
 	result := make([]*BackupCredential, 0, len(rawCreds))
 	for _, cred := range rawCreds {
 		bc := &BackupCredential{Credential: *cred}
-		if cred.Password != "" {
-			plain, err := crypto.Decrypt(cred.Password)
-			if err != nil {
-				return nil, fmt.Errorf("解密凭据 %s 密码失败: %w", cred.Name, err)
+		decrypt := func(field, ciphertext string) (string, error) {
+			if ciphertext == "" {
+				return "", nil
 			}
-			bc.PlainPassword = plain
-			bc.Password = "" // 清除密文
-		}
-		if cred.PrivateKey != "" {
-			plain, err := crypto.Decrypt(cred.PrivateKey)
+			plain, err := crypto.Decrypt(ciphertext)
 			if err != nil {
-				return nil, fmt.Errorf("解密凭据 %s 私钥失败: %w", cred.Name, err)
+				return "", &UndecryptableCredentialError{ID: cred.ID, Name: cred.Name, Field: field, Err: err}
 			}
-			bc.PlainPrivateKey = plain
-			bc.PrivateKey = "" // 清除密文
+			return plain, nil
 		}
-		if cred.Passphrase != "" {
-			plain, err := crypto.Decrypt(cred.Passphrase)
-			if err != nil {
-				return nil, fmt.Errorf("解密凭据 %s passphrase 失败: %w", cred.Name, err)
-			}
-			bc.PlainPassphrase = plain
-			bc.Passphrase = "" // 清除密文
+		var err error
+		if bc.PlainPassword, err = decrypt("password", cred.Password); err != nil {
+			return nil, err
 		}
+		if bc.PlainPrivateKey, err = decrypt("private key", cred.PrivateKey); err != nil {
+			return nil, err
+		}
+		if bc.PlainPassphrase, err = decrypt("passphrase", cred.Passphrase); err != nil {
+			return nil, err
+		}
+		// 清除密文，备份里只留明文（整份备份再整体加密）。
+		bc.Password, bc.PrivateKey, bc.Passphrase = "", "", ""
 		result = append(result, bc)
 	}
 	return result, nil

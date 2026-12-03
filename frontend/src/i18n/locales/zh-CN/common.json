@@ -1653,7 +1653,8 @@
       "github_signed_out": "尚未登录 GitHub",
       "export_failed": "生成备份失败",
       "encrypt_failed": "加密备份失败",
-      "disabled": "自动备份未开启"
+      "disabled": "自动备份未开启",
+      "credential_undecryptable": "这个凭据无法解密（请到「密钥管理」中删除它，或重新填写密码/私钥）"
     }
   },
   "backup": {

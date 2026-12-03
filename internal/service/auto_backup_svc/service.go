@@ -375,7 +375,7 @@ func (s *Service) RunCheck(ctx context.Context, force bool) {
 		fp, err = fingerprint(data)
 	}
 	if err != nil {
-		s.finishCheck(started, settings, CheckFailed, &Error{Code: ErrCodeExportFailed, Detail: err.Error()}, true)
+		s.finishCheck(started, settings, CheckFailed, exportError(err), true)
 		log.Warn("auto backup: export failed", zap.Error(err))
 		return
 	}

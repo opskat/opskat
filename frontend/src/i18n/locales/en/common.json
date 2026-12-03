@@ -1653,7 +1653,8 @@
       "github_signed_out": "Not signed in to GitHub",
       "export_failed": "Couldn't build the backup",
       "encrypt_failed": "Couldn't encrypt the backup",
-      "disabled": "Automatic backup is off"
+      "disabled": "Automatic backup is off",
+      "credential_undecryptable": "Couldn't decrypt this credential (delete it or re-enter its password/key in Credentials)"
     }
   },
   "backup": {

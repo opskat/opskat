@@ -3,6 +3,7 @@ package auto_backup_svc
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -314,6 +315,18 @@ func TestRunCheck(t *testing.T) {
 			So(st.LastCheckResult, ShouldEqual, CheckFailed)
 			So(st.LastCheckErrorCode, ShouldEqual, ErrCodeExportFailed)
 			So(st.LastCheckErrorDetail, ShouldContainSubstring, "decrypt credential failed")
+		})
+
+		Convey("凭据无法解密时记录专门的失败码，细节写明是哪个凭据", func() {
+			f.exportErr = fmt.Errorf("导出凭据失败: %w", &backup_svc.UndecryptableCredentialError{
+				ID: 7, Name: "old-laptop-key", Field: "password", Err: errors.New("cipher: message authentication failed"),
+			})
+			f.check()
+			So(f.a.count(), ShouldEqual, 0)
+			st := f.svc.Status()
+			So(st.LastCheckResult, ShouldEqual, CheckFailed)
+			So(st.LastCheckErrorCode, ShouldEqual, ErrCodeCredentialUndecryptable)
+			So(st.LastCheckErrorDetail, ShouldEqual, "old-laptop-key (ID 7)")
 		})
 
 		Convey("位置返回的引用（Gist ID）被记住并在下次传回", func() {

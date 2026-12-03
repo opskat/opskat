@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -272,5 +273,58 @@ func TestExportToFileWithoutCredentialsPassesLocalKey(t *testing.T) {
 	}
 	if got == nil {
 		t.Fatalf("Export must receive the local credential crypto even without credentials")
+	}
+}
+
+func TestExportNamesUndecryptableCredentialInUILanguage(t *testing.T) {
+	initBootstrapForSystemTest(t)
+	s := New(t.Context(), SkillContent{})
+
+	prevDialog := saveBackupFileDialog
+	prevExport := exportBackupData
+	t.Cleanup(func() {
+		saveBackupFileDialog = prevDialog
+		exportBackupData = prevExport
+	})
+	saveBackupFileDialog = func(context.Context, wailsRuntime.SaveDialogOptions) (string, error) {
+		t.Fatalf("a failed export must not open the save dialog")
+		return "", nil
+	}
+	exportBackupData = func(context.Context, *backup_svc.ExportOptions, backup_svc.CredentialCrypto) (*backup_svc.BackupData, error) {
+		return nil, fmt.Errorf("导出凭据失败: %w", &backup_svc.UndecryptableCredentialError{
+			ID: 7, Name: "old-laptop-key", Field: "password", Err: errors.New("cipher: message authentication failed"),
+		})
+	}
+
+	cases := []struct {
+		lang string
+		want []string
+	}{
+		{"en", []string{`"old-laptop-key"`, "ID 7", "Delete it or re-enter", "Credentials"}},
+		{"zh-CN", []string{"「old-laptop-key」", "ID 7", "删除它", "密钥管理"}},
+	}
+	for _, c := range cases {
+		s.SetLanguage(c.lang)
+		exports := map[string]func() error{
+			"file": func() error {
+				_, err := s.ExportToFile("pw", backup_svc.ExportOptions{IncludeCredentials: true})
+				return err
+			},
+			"gist": func() error {
+				_, err := s.ExportToGist("pw", "token", "", backup_svc.ExportOptions{IncludeCredentials: true})
+				return err
+			},
+		}
+		for name, export := range exports {
+			err := export()
+			if err == nil {
+				t.Fatalf("%s/%s: export must fail", c.lang, name)
+			}
+			for _, w := range c.want {
+				if !strings.Contains(err.Error(), w) {
+					t.Fatalf("%s/%s: error %q should contain %q", c.lang, name, err.Error(), w)
+				}
+			}
+		}
 	}
 }
