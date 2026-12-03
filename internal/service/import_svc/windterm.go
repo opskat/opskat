@@ -9,8 +9,6 @@ import (
 	"github.com/opskat/opskat/internal/model/entity/asset_entity"
 )
 
-const windTermDefaultUsername = "root"
-
 func init() {
 	RegisterImporter(windTermImporter{})
 }
@@ -132,7 +130,7 @@ func normalizeWindTermSessionForOS(session windTermSession, goos string) normali
 	host, username, defaultedUser := parseWindTermTargetAndUser(session)
 	port := session.Port
 	if port <= 0 {
-		port = 22
+		port = sshDefaultPort
 	}
 	name := strings.TrimSpace(session.Label)
 	if name == "" {
@@ -196,7 +194,7 @@ func parseWindTermTargetAndUser(session windTermSession) (host, username string,
 	}
 
 	if username == "" {
-		return host, windTermDefaultUsername, true
+		return host, sshDefaultUsername, true
 	}
 	return host, username, false
 }

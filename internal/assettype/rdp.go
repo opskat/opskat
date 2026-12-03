@@ -75,10 +75,10 @@ func (h *rdpHandler) ApplyCreateArgs(_ context.Context, a *asset_entity.Asset, a
 		cfg.Clipboard = true
 	}
 	if cfg.Width == 0 {
-		cfg.Width = 1280
+		cfg.Width = asset_entity.RDPDefaultWidth
 	}
 	if cfg.Height == 0 {
-		cfg.Height = 720
+		cfg.Height = asset_entity.RDPDefaultHeight
 	}
 	if password := ArgString(args, "password"); password != "" {
 		encrypted, err := credential_svc.Default().Encrypt(password)

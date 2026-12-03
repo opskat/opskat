@@ -72,12 +72,12 @@ func (sshConfigImporter) Parse(files []SourceFile, _ ParseOptions) (*ParsedBatch
 	for idx, h := range hosts {
 		port := h.port
 		if port == 0 {
-			port = 22
+			port = sshDefaultPort
 		}
 		user := h.user
 		warning := ""
 		if user == "" {
-			user = "root"
+			user = sshDefaultUsername
 			warning = appendWarning(warning, "未指定 User，默认使用 root")
 		}
 		if h.multiHopJump {

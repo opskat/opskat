@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/opskat/opskat/internal/assettype"
 	"github.com/opskat/opskat/internal/model/entity/asset_entity"
 	"github.com/opskat/opskat/internal/model/entity/group_entity"
 	"github.com/opskat/opskat/internal/pkg/dbutil"
@@ -514,6 +515,16 @@ func ensureGroupByParent(ctx context.Context, parentID int64, name string, cache
 // encryptPassword 使用 credential_svc 加密密码
 func encryptPassword(password string) (string, error) {
 	return credential_svc.Default().Encrypt(password)
+}
+
+// mustAssetTypeHandler 取内置资产类型的处理器。内置类型在 assettype 包 init 时注册，
+// 本包的包级变量初始化晚于它；取不到是编程错误，启动即 panic。
+func mustAssetTypeHandler(assetType string) assettype.AssetTypeHandler {
+	h, ok := assettype.Get(assetType)
+	if !ok {
+		panic(fmt.Sprintf("import_svc: asset type %q is not registered", assetType))
+	}
+	return h
 }
 
 func findAssetIDByName(assets []*asset_entity.Asset, name string) int64 {

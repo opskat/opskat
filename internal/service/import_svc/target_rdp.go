@@ -26,6 +26,9 @@ func (p *rdpImportPayload) summary() entrySummary {
 	return entrySummary{Host: p.Host, Port: p.Port, Username: p.Username, AuthType: asset_entity.AuthTypePassword}
 }
 
+// rdpDefaultPort RDP 导入源未写端口时的缺省值，取自资产类型处理器，与手工新建一致
+var rdpDefaultPort = mustAssetTypeHandler(asset_entity.AssetTypeRDP).DefaultPort()
+
 // rdpImportTarget 实现 RDP 资产的共享导入目标逻辑
 type rdpImportTarget struct{}
 
@@ -106,7 +109,7 @@ func (rdpImportTarget) BuildNewAsset(entry *ParsedEntry, name string, groupID in
 		Name:    name,
 		Type:    asset_entity.AssetTypeRDP,
 		GroupID: groupID,
-		Icon:    "monitor-up",
+		Icon:    asset_entity.RDPDefaultIcon,
 	}
 	if err := asset.SetRDPConfig(rdpCfg); err != nil {
 		return nil, fmt.Errorf("序列化配置失败: %w", err)
@@ -167,13 +170,13 @@ func applyRDPImportOnOverwrite(cfg *asset_entity.RDPConfig, p *rdpImportPayload)
 	applyRDPDefaultSize(cfg)
 }
 
-// applyRDPDefaultSize 未指定分辨率时补默认 1280×720。
+// applyRDPDefaultSize 未指定分辨率时补默认分辨率。
 func applyRDPDefaultSize(cfg *asset_entity.RDPConfig) {
 	if cfg.Width == 0 {
-		cfg.Width = 1280
+		cfg.Width = asset_entity.RDPDefaultWidth
 	}
 	if cfg.Height == 0 {
-		cfg.Height = 720
+		cfg.Height = asset_entity.RDPDefaultHeight
 	}
 }
 

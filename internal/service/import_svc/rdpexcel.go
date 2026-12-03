@@ -354,12 +354,12 @@ func rdpRowName(row rdpExcelRow) string {
 	return row.Host
 }
 
-// rdpRowPort 行端口：缺省 3389
+// rdpRowPort 行端口：缺省取 RDP 默认端口
 func rdpRowPort(row rdpExcelRow) int {
 	if row.Port > 0 {
 		return row.Port
 	}
-	return 3389
+	return rdpDefaultPort
 }
 
 // BuildRDPExcelTemplate 生成 RDP 批量导入模板 xlsx（含示例行与填写说明）
@@ -413,11 +413,11 @@ func BuildRDPExcelTemplate() ([]byte, error) {
 		"名称：资产显示名，可留空（缺省用地址）",
 		"分组：可留空；不存在时会自动创建",
 		"地址：必填，主机名或 IP，可带端口（如 10.0.0.1:3390）",
-		"端口：可留空，默认 3389",
+		fmt.Sprintf("端口：可留空，默认 %d", rdpDefaultPort),
 		"用户名：必填，支持 DOMAIN\\user 或配合「域」列",
 		"密码：可留空；留空时保留已有资产的原密码",
 		"域：Windows 域，可留空",
-		"宽度/高度：远程桌面分辨率，可留空，默认 1280x720",
+		fmt.Sprintf("宽度/高度：远程桌面分辨率，可留空，默认 %dx%d", asset_entity.RDPDefaultWidth, asset_entity.RDPDefaultHeight),
 		"剪贴板：是/否，可留空；留空时新建默认开启，覆盖已有资产时保留原设置",
 	}
 	for i, note := range notes {

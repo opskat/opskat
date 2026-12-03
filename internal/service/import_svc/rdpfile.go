@@ -50,7 +50,7 @@ func (rdpFileImporter) Parse(files []SourceFile, _ ParseOptions) (*ParsedBatch, 
 		}
 		port := entry.Port
 		if port == 0 {
-			port = 3389
+			port = rdpDefaultPort
 		}
 		reason := ""
 		// 与导入端校验对称：缺用户名的条目预览即失败，不能勾选导入

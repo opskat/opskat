@@ -26,6 +26,11 @@ func (p *sshImportPayload) summary() entrySummary {
 	return entrySummary{Host: p.Host, Port: p.Port, Username: p.Username, AuthType: p.AuthType}
 }
 
+// SSH 导入源未写端口 / 用户名时的缺省值；端口取自资产类型处理器，与手工新建一致
+var sshDefaultPort = mustAssetTypeHandler(asset_entity.AssetTypeSSH).DefaultPort()
+
+const sshDefaultUsername = "root"
+
 // sshImportTarget 实现 SSH 资产的共享导入目标逻辑（去重、加密、新建、非破坏性合并、跳板机回填）
 type sshImportTarget struct{}
 
@@ -89,7 +94,7 @@ func (sshImportTarget) BuildNewAsset(entry *ParsedEntry, name string, groupID in
 		Name:    name,
 		Type:    asset_entity.AssetTypeSSH,
 		GroupID: groupID,
-		Icon:    "server",
+		Icon:    asset_entity.SSHDefaultIcon,
 	}
 	if err := asset.SetSSHConfig(sshCfg); err != nil {
 		return nil, fmt.Errorf("序列化配置失败: %w", err)

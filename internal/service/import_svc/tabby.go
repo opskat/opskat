@@ -119,10 +119,10 @@ func (tabbyImporter) Parse(files []SourceFile, opts ParseOptions) (*ParsedBatch,
 		port := p.Options.Port
 		username := strings.TrimSpace(p.Options.User)
 		if port == 0 {
-			port = 22
+			port = sshDefaultPort
 		}
 		if username == "" {
-			username = "root"
+			username = sshDefaultUsername
 		}
 		name := strings.TrimSpace(p.Name)
 		if name == "" {
