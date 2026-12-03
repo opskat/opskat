@@ -199,7 +199,13 @@ func Import(ctx context.Context, input *BackupData, opts *ImportOptions, crypto 
 
 		// 5. 分组
 		groupIDMap := make(map[int64]int64)
+		var pgRefs policyGroupRefResolver
 		if opts.ImportAssets {
+			resolver, err := newPolicyGroupRefResolver(ctx, tx, data.PolicyGroups, pgIDMap)
+			if err != nil {
+				return err
+			}
+			pgRefs = resolver
 			if isReplace && (len(data.Assets) > 0 || len(data.Groups) > 0) {
 				if err := tx.Exec("DELETE FROM groups").Error; err != nil {
 					return fmt.Errorf("清除分组失败: %w", err)
@@ -216,7 +222,7 @@ func Import(ctx context.Context, input *BackupData, opts *ImportOptions, crypto 
 						g.ParentID = 0
 					}
 				}
-				RemapGroupPolicyGroupIDs(g, pgIDMap)
+				RemapGroupPolicyGroupIDs(g, pgRefs.resolve)
 				if err := tx.Create(g).Error; err != nil {
 					return fmt.Errorf("创建分组 %s 失败: %w", g.Name, err)
 				}
@@ -249,7 +255,7 @@ func Import(ctx context.Context, input *BackupData, opts *ImportOptions, crypto 
 						a.GroupID = 0
 					}
 				}
-				remapAssetPolicyGroupIDs(a, pgIDMap)
+				remapAssetPolicyGroupIDs(a, pgRefs.resolve)
 				if err := remapSSHAgentSourceRefs(a, agentSourceIDMap); err != nil {
 					return fmt.Errorf("重映射资产 %s 的 SSH Agent 来源失败: %w", a.Name, err)
 				}
@@ -631,25 +637,86 @@ func precheckAgentSources(data *BackupData) error {
 
 // --- 导入辅助函数 ---
 
-// RemapGroupPolicyGroupIDs 回填分组全部 9 个策略列的 Groups 引用，移除任何未命中映射的用户自定义 ID。
-func RemapGroupPolicyGroupIDs(g *group_entity.Group, pgIDMap map[int64]int64) {
-	if g == nil {
-		return
-	}
-	g.CmdPolicy = remapPolicyGroupRefs(g.CmdPolicy, pgIDMap)
-	g.QryPolicy = remapPolicyGroupRefs(g.QryPolicy, pgIDMap)
-	g.RdsPolicy = remapPolicyGroupRefs(g.RdsPolicy, pgIDMap)
-	g.MgoPolicy = remapPolicyGroupRefs(g.MgoPolicy, pgIDMap)
-	g.KfkPolicy = remapPolicyGroupRefs(g.KfkPolicy, pgIDMap)
-	g.K8sPol = remapPolicyGroupRefs(g.K8sPol, pgIDMap)
-	g.EtdPolicy = remapPolicyGroupRefs(g.EtdPolicy, pgIDMap)
-	g.OssPolicy = remapPolicyGroupRefs(g.OssPolicy, pgIDMap)
-	g.ExtPolicy = remapExtPolicyGroupRefs(g.ExtPolicy, pgIDMap)
+// PolicyGroupRefResolver 把备份中的用户自定义策略组 ID 解析为落库时引用的 ID；ok=false 时移除该引用。
+type PolicyGroupRefResolver func(oldID int64) (newID int64, ok bool)
+
+// RemapGroupPolicyGroupIDs 回填分组全部 9 个策略列的 Groups 引用，移除 resolve 解析不到的用户自定义 ID。
+func RemapGroupPolicyGroupIDs(g *group_entity.Group, resolve PolicyGroupRefResolver) {
+	g.CmdPolicy = remapPolicyGroupRefs(g.CmdPolicy, resolve)
+	g.QryPolicy = remapPolicyGroupRefs(g.QryPolicy, resolve)
+	g.RdsPolicy = remapPolicyGroupRefs(g.RdsPolicy, resolve)
+	g.MgoPolicy = remapPolicyGroupRefs(g.MgoPolicy, resolve)
+	g.KfkPolicy = remapPolicyGroupRefs(g.KfkPolicy, resolve)
+	g.K8sPol = remapPolicyGroupRefs(g.K8sPol, resolve)
+	g.EtdPolicy = remapPolicyGroupRefs(g.EtdPolicy, resolve)
+	g.OssPolicy = remapPolicyGroupRefs(g.OssPolicy, resolve)
+	g.ExtPolicy = remapExtPolicyGroupRefs(g.ExtPolicy, resolve)
 }
 
 // remapAssetPolicyGroupIDs 回填资产中策略的 Groups 引用
-func remapAssetPolicyGroupIDs(a *asset_entity.Asset, pgIDMap map[int64]int64) {
-	a.CmdPolicy = remapPolicyGroupRefs(a.CmdPolicy, pgIDMap)
+func remapAssetPolicyGroupIDs(a *asset_entity.Asset, resolve PolicyGroupRefResolver) {
+	a.CmdPolicy = remapPolicyGroupRefs(a.CmdPolicy, resolve)
+}
+
+// policyGroupRefResolver 解析备份中的策略组引用：
+//   - 本次导入新建的策略组 → 新 ID；
+//   - 备份带着该组定义但没有导入（未勾选导入策略组）→ 本地导入前就存在、名称与类型相同的组；
+//   - 备份不带定义 → 本地导入前就存在的同 ID 组（旧版行为：同机恢复时引用继续生效）；
+//   - 都不满足 → 移除并记录日志：引用指向不存在的组本就不生效，留下只会和以后新建的组串号。
+type policyGroupRefResolver struct {
+	ctx        context.Context
+	imported   map[int64]int64
+	backupDefs map[int64]*policy_group_entity.PolicyGroup
+	local      []*policy_group_entity.PolicyGroup
+}
+
+func newPolicyGroupRefResolver(ctx context.Context, tx *gorm.DB, backupDefs []*policy_group_entity.PolicyGroup, imported map[int64]int64) (policyGroupRefResolver, error) {
+	var all []*policy_group_entity.PolicyGroup
+	if err := tx.Order("id").Find(&all).Error; err != nil {
+		return policyGroupRefResolver{}, fmt.Errorf("查询本地策略组失败: %w", err)
+	}
+	created := make(map[int64]bool, len(imported))
+	for _, id := range imported {
+		created[id] = true
+	}
+	r := policyGroupRefResolver{
+		ctx:        ctx,
+		imported:   imported,
+		backupDefs: make(map[int64]*policy_group_entity.PolicyGroup, len(backupDefs)),
+	}
+	for _, pg := range all {
+		if !created[pg.ID] {
+			r.local = append(r.local, pg)
+		}
+	}
+	for _, pg := range backupDefs {
+		r.backupDefs[pg.ID] = pg
+	}
+	return r, nil
+}
+
+func (r policyGroupRefResolver) resolve(oldID int64) (int64, bool) {
+	if newID, ok := r.imported[oldID]; ok {
+		return newID, true
+	}
+	def, hasDef := r.backupDefs[oldID]
+	matches := func(pg *policy_group_entity.PolicyGroup) bool {
+		return !hasDef || (pg.Name == def.Name && pg.PolicyType == def.PolicyType)
+	}
+	for _, pg := range r.local {
+		if pg.ID == oldID && matches(pg) {
+			return pg.ID, true
+		}
+	}
+	if hasDef {
+		for _, pg := range r.local {
+			if matches(pg) {
+				return pg.ID, true
+			}
+		}
+	}
+	logger.Ctx(r.ctx).Warn("unresolved policy group ref removed on import", zap.Int64("oldPolicyGroupID", oldID))
+	return 0, false
 }
 
 // configSSHRefKeys 是资产 Config JSON 顶层存放单条 SSH 资产 ID 引用的键。
@@ -869,7 +936,7 @@ func remapProxyChainSSHRefs(ctx context.Context, assetName string, chainRaw json
 }
 
 // remapExtPolicyGroupRefs 重映射扩展策略面 map（{<policyType>: ExtensionPolicy}）中的策略组 ID。
-func remapExtPolicyGroupRefs(extPolicyJSON string, pgIDMap map[int64]int64) string {
+func remapExtPolicyGroupRefs(extPolicyJSON string, resolve PolicyGroupRefResolver) string {
 	if extPolicyJSON == "" {
 		return extPolicyJSON
 	}
@@ -879,7 +946,7 @@ func remapExtPolicyGroupRefs(extPolicyJSON string, pgIDMap map[int64]int64) stri
 	}
 	changed := false
 	for face, raw := range faces {
-		remapped := remapPolicyGroupRefs(string(raw), pgIDMap)
+		remapped := remapPolicyGroupRefs(string(raw), resolve)
 		if remapped != string(raw) {
 			faces[face] = json.RawMessage(remapped)
 			changed = true
@@ -896,8 +963,8 @@ func remapExtPolicyGroupRefs(extPolicyJSON string, pgIDMap map[int64]int64) stri
 }
 
 // remapPolicyGroupRefs 替换策略 JSON 中的 groups ID 引用：内置/扩展组保留，
-// 命中的自定义数字 ID 重映射为新 ID，未命中的自定义数字 ID 显式移除以防跨库串号。
-func remapPolicyGroupRefs(policyJSON string, pgIDMap map[int64]int64) string {
+// 自定义数字 ID 交给 resolve 解析，解析不到的显式移除以防跨库串号。
+func remapPolicyGroupRefs(policyJSON string, resolve PolicyGroupRefResolver) string {
 	if policyJSON == "" {
 		return policyJSON
 	}
@@ -925,7 +992,7 @@ func remapPolicyGroupRefs(policyJSON string, pgIDMap map[int64]int64) string {
 			kept = append(kept, id)
 			continue
 		}
-		if newID, ok := pgIDMap[oldID]; ok {
+		if newID, ok := resolve(oldID); ok {
 			nextID := strconv.FormatInt(newID, 10)
 			if nextID != id {
 				changed = true

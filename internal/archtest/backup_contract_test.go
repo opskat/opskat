@@ -95,8 +95,8 @@ func TestBackupCoversAllGroupPolicyColumns(t *testing.T) {
 				t.Errorf("group_entity.Group.%s: backup_svc.CollectGroupPolicyGroupIDs did not collect custom policy group ID 42 (got %v)", f.Name, collected)
 			}
 
-			// 2. Remapping with mapping {42: 99} must rewrite 42 -> 99 while preserving builtin/ext IDs.
-			backup_svc.RemapGroupPolicyGroupIDs(g, map[int64]int64{42: 99})
+			// 2. Remapping with a resolver 42 -> 99 must rewrite 42 -> 99 while preserving builtin/ext IDs.
+			backup_svc.RemapGroupPolicyGroupIDs(g, func(id int64) (int64, bool) { return 99, id == 42 })
 			gotRemapped := reflect.ValueOf(g).Elem().FieldByName(f.Name).String()
 			gotGroups := extractGroupsFromPolicyField(t, gotRemapped, isExt)
 			if !containsString(gotGroups, "99") || containsString(gotGroups, "42") {
@@ -110,10 +110,10 @@ func TestBackupCoversAllGroupPolicyColumns(t *testing.T) {
 				t.Errorf("group_entity.Group.%s: expected %q preserved, got groups %v", f.Name, wantPreserved, gotGroups)
 			}
 
-			// 3. Remapping with empty map must strip unmapped numeric IDs while preserving builtin/ext IDs.
+			// 3. Remapping must strip numeric IDs the resolver cannot resolve while preserving builtin/ext IDs.
 			gUnmapped := &group_entity.Group{}
 			reflect.ValueOf(gUnmapped).Elem().FieldByName(f.Name).SetString(sampleJSON)
-			backup_svc.RemapGroupPolicyGroupIDs(gUnmapped, nil)
+			backup_svc.RemapGroupPolicyGroupIDs(gUnmapped, func(int64) (int64, bool) { return 0, false })
 			gotStripped := reflect.ValueOf(gUnmapped).Elem().FieldByName(f.Name).String()
 			gotStrippedGroups := extractGroupsFromPolicyField(t, gotStripped, isExt)
 			if containsString(gotStrippedGroups, "42") {

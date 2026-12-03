@@ -373,7 +373,7 @@ func TestImport_RespectsImportCredentialsFalseAndZeroesUnmappedIDs(t *testing.T)
 
 	sshA := &asset_entity.Asset{
 		ID: 10, Name: "imported-ssh", Type: asset_entity.AssetTypeSSH, GroupID: 1, Status: asset_entity.StatusActive,
-		CmdPolicy: `{"groups":["1","builtin:linux-readonly"]}`,
+		CmdPolicy: `{"groups":["7","builtin:linux-readonly"]}`,
 	}
 	require.NoError(t, sshA.SetSSHConfig(&asset_entity.SSHConfig{
 		Host: "10.0.0.1", Port: 22, Username: "u", AuthType: asset_entity.AuthTypePassword,
@@ -381,9 +381,9 @@ func TestImport_RespectsImportCredentialsFalseAndZeroesUnmappedIDs(t *testing.T)
 	}))
 	orphanGroup := &group_entity.Group{
 		ID: 20, Name: "orphan-group", ParentID: 1,
-		CmdPolicy: `{"groups":["1","builtin:linux-readonly"]}`,
-		OssPolicy: `{"groups":["1","builtin:oss-readonly"]}`,
-		ExtPolicy: `{"myext":{"groups":["1","ext:myext:ro"]}}`,
+		CmdPolicy: `{"groups":["7","builtin:linux-readonly"]}`,
+		OssPolicy: `{"groups":["7","builtin:oss-readonly"]}`,
+		ExtPolicy: `{"myext":{"groups":["7","ext:myext:ro"]}}`,
 	}
 
 	data := &BackupData{
@@ -402,7 +402,7 @@ func TestImport_RespectsImportCredentialsFalseAndZeroesUnmappedIDs(t *testing.T)
 
 	gotAsset := findAssetByName(t, ctx, "imported-ssh")
 	assert.Zero(t, gotAsset.GroupID, "unmapped GroupID must be zeroed")
-	assert.NotContains(t, gotAsset.CmdPolicy, `"1"`, "unmapped policy group ID must be removed")
+	assert.NotContains(t, gotAsset.CmdPolicy, `"7"`, "policy group ID resolving to no local group must be removed")
 	assert.Contains(t, gotAsset.CmdPolicy, "builtin:linux-readonly")
 	cfg, err := gotAsset.GetSSHConfig()
 	require.NoError(t, err)
@@ -412,10 +412,10 @@ func TestImport_RespectsImportCredentialsFalseAndZeroesUnmappedIDs(t *testing.T)
 	var gotGroup group_entity.Group
 	require.NoError(t, db.Ctx(ctx).Where("name = ?", "orphan-group").First(&gotGroup).Error)
 	assert.Zero(t, gotGroup.ParentID, "unmapped ParentID must be zeroed")
-	assert.NotContains(t, gotGroup.CmdPolicy, `"1"`)
-	assert.NotContains(t, gotGroup.OssPolicy, `"1"`)
+	assert.NotContains(t, gotGroup.CmdPolicy, `"7"`)
+	assert.NotContains(t, gotGroup.OssPolicy, `"7"`)
 	assert.Contains(t, gotGroup.OssPolicy, "builtin:oss-readonly")
-	assert.NotContains(t, gotGroup.ExtPolicy, `"1"`)
+	assert.NotContains(t, gotGroup.ExtPolicy, `"7"`)
 	assert.Contains(t, gotGroup.ExtPolicy, "ext:myext:ro")
 }
 
