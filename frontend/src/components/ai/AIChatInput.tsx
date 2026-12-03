@@ -102,7 +102,7 @@ function AIChatInputComponent({
     ],
     editorProps: {
       attributes: {
-        class: "ProseMirror min-h-[3rem] max-h-[25vh] overflow-y-auto px-3 pt-3 pb-1 text-sm outline-none resize-none",
+        class: "ProseMirror min-h-[2.5rem] max-h-[25vh] overflow-y-auto px-3 py-2 text-sm outline-none resize-none",
         role: "textbox",
         "data-testid": "ai-chat-input",
       },
