@@ -399,3 +399,38 @@ profiles:
 		})
 	})
 }
+
+func TestSkippedEntryStillResolvesJumpHostReference(t *testing.T) {
+	Convey("skip 策略下被跳过的已存在条目仍作为同批跳板机引用目标", t, func() {
+		assetRepo, _ := setupMemoryRepos(t)
+		// 与导入的 bastion 连接完全相同，但名字不同
+		bastionProd := newWindTermAsset(1, "Bastion Prod", 0, &asset_entity.SSHConfig{
+			Host: "10.0.0.1", Port: 22, Username: "ops", AuthType: asset_entity.AuthTypePassword,
+		})
+		// 名字恰好叫 bastion，但是一台无关主机
+		unrelated := newWindTermAsset(2, "bastion", 0, &asset_entity.SSHConfig{
+			Host: "10.9.9.9", Port: 22, Username: "other", AuthType: asset_entity.AuthTypePassword,
+		})
+		assetRepo.assets = []*asset_entity.Asset{bastionProd, unrelated}
+		assetRepo.nextID = 3
+
+		res, err := runImport(testTxCtx(), SourceIDSSHConfig, sshConfigFile(`
+Host bastion
+  HostName 10.0.0.1
+  User ops
+
+Host web
+  HostName 10.0.0.2
+  User ops
+  ProxyJump bastion
+`), []int{0, 1}, ImportOptions{ConflictPolicy: ConflictPolicySkip})
+		So(err, ShouldBeNil)
+		So(res.Skipped, ShouldEqual, 1)
+		So(res.Success, ShouldEqual, 1)
+
+		So(assetRepo.assets, ShouldHaveLength, 3)
+		webCfg, err := assetRepo.assets[2].GetSSHConfig()
+		So(err, ShouldBeNil)
+		So(webCfg.JumpHostID, ShouldEqual, 1)
+	})
+}

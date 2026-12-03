@@ -311,6 +311,13 @@ func executeImporter(ctx context.Context, imp Importer, files []SourceFile, sele
 			existingAsset := existingIdx.byKey[dupKey]
 
 			if existingAsset != nil && policy == ConflictPolicySkip {
+				// 跳过的条目对应的已有资产仍是同批引用（如 ProxyJump 别名）的真实目标，
+				// 不登记的话回填会退回按名字匹配，可能链到同名的无关资产。
+				if entry.RefName != "" {
+					if _, exists := refNameToID[entry.RefName]; !exists {
+						refNameToID[entry.RefName] = existingAsset.ID
+					}
+				}
 				result.addSkipped(entry.Name)
 				continue
 			}
