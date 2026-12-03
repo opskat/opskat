@@ -3,10 +3,12 @@ package backup_svc
 import (
 	"testing"
 
+	"github.com/cago-frame/cago/database/db"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/opskat/opskat/internal/ai/aictx"
+	"github.com/opskat/opskat/internal/model/entity/asset_entity"
 	"github.com/opskat/opskat/internal/model/entity/custom_type_entity"
 )
 
@@ -35,4 +37,14 @@ func TestImport_InvalidCustomTypeErrorFollowsUILanguage(t *testing.T) {
 			assert.ErrorAs(t, err, &verr, "the underlying validation issues stay inspectable")
 		})
 	}
+}
+
+// 替换凭据但不替换资产时，导入要在提交后失效现有资产的连接池；查不到要失效的资产不能
+// 静默当作"没有资产"，否则连接池继续用被替换掉的旧凭据。
+func TestImport_ReplaceCredentialsSurfacesInvalidationQueryFailure(t *testing.T) {
+	ctx := setupFullBackupTest(t)
+	require.NoError(t, db.Ctx(ctx).Migrator().DropTable(&asset_entity.Asset{}))
+
+	_, err := Import(ctx, &BackupData{}, &ImportOptions{ImportCredentials: true, Mode: "replace"}, taggedCredentialCrypto{tag: "dst:"})
+	require.Error(t, err)
 }

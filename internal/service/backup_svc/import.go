@@ -282,9 +282,10 @@ func Import(ctx context.Context, input *BackupData, opts *ImportOptions, crypto 
 			if isReplace {
 				if len(replacedAssetIDs) == 0 {
 					var fwdAssetIDs []int64
-					if err := tx.Model(&forward_entity.ForwardConfig{}).Distinct("asset_id").Pluck("asset_id", &fwdAssetIDs).Error; err == nil {
-						invalidatedAssetIDs = append(invalidatedAssetIDs, fwdAssetIDs...)
+					if err := tx.Model(&forward_entity.ForwardConfig{}).Distinct("asset_id").Pluck("asset_id", &fwdAssetIDs).Error; err != nil {
+						return fmt.Errorf("查询待失效端口转发资产失败: %w", err)
 					}
+					invalidatedAssetIDs = append(invalidatedAssetIDs, fwdAssetIDs...)
 				}
 				if err := tx.Exec("DELETE FROM forward_rules").Error; err != nil {
 					return fmt.Errorf("清除转发规则失败: %w", err)
@@ -318,9 +319,10 @@ func Import(ctx context.Context, input *BackupData, opts *ImportOptions, crypto 
 		// 若替换了凭据但未替换资产，现有活跃资产可能缓存了旧凭据，提交后失效连接池。
 		if isReplace && opts.ImportCredentials && len(replacedAssetIDs) == 0 {
 			var activeIDs []int64
-			if err := tx.Model(&asset_entity.Asset{}).Where("status = ?", asset_entity.StatusActive).Pluck("id", &activeIDs).Error; err == nil {
-				invalidatedAssetIDs = append(invalidatedAssetIDs, activeIDs...)
+			if err := tx.Model(&asset_entity.Asset{}).Where("status = ?", asset_entity.StatusActive).Pluck("id", &activeIDs).Error; err != nil {
+				return fmt.Errorf("查询待失效资产失败: %w", err)
 			}
+			invalidatedAssetIDs = append(invalidatedAssetIDs, activeIDs...)
 		}
 
 		return nil
