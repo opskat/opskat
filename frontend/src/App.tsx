@@ -45,11 +45,10 @@ import { EventsEmit, EventsOn, WindowToggleMaximise } from "../wailsjs/runtime/r
 import { ConfirmQuit } from "../wailsjs/go/system/System";
 import { errorMessage } from "@/lib/errorMessage";
 import { installAutoBackupSync } from "@/lib/autoBackupSync";
-import { useAutoBackupHealthSync } from "@/components/settings/autoBackupHealth";
+import { startAutoBackupSync } from "@/stores/autoBackupStore";
 
 function App() {
   const { t } = useTranslation();
-  useAutoBackupHealthSync();
   const [quitActivities, setQuitActivities] = useState<QuitActivity[] | null>(null);
 
   useEffect(() => {
@@ -103,6 +102,8 @@ function App() {
 
   // 自动备份：同步快捷键 / 主题快照，数据改动后请求检查
   useEffect(() => installAutoBackupSync(), []);
+  // 自动备份设置与状态：读取一次并订阅状态事件（侧栏 / 设置页告警红点与备份页共用）
+  useEffect(() => startAutoBackupSync(), []);
 
   // 监听外部数据变更（opsctl 等），自动刷新 UI
   useEffect(() => {

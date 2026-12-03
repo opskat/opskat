@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
-import { AutoBackupCard, type AutoBackupCardProps } from "../AutoBackupCard";
+import { AutoBackupCard } from "../AutoBackupCard";
+import { useAutoBackupStore } from "@/stores/autoBackupStore";
+import { useBackupDestinationsStore } from "@/stores/backupDestinationsStore";
 import { system } from "../../../../wailsjs/go/models";
 import {
   GetAutoBackupSettings,
@@ -8,6 +10,7 @@ import {
   RunAutoBackupNow,
   SaveAutoBackupSettings,
   SelectAutoBackupDirectory,
+  StartGitHubDeviceFlow,
 } from "../../../../wailsjs/go/system/System";
 import { ClipboardSetText } from "../../../../wailsjs/runtime/runtime";
 import { formatLocalDateTime } from "@/lib/formatDateTime";
@@ -63,15 +66,19 @@ function status(targets: system.AutoBackupTargetStatus[], over: Partial<system.A
   });
 }
 
-async function renderCard(props: AutoBackupCardProps = {}) {
+/** 卡片读的是 store：先像备份页 / App 那样读取一次再渲染。 */
+async function renderCard() {
   await act(async () => {
-    render(<AutoBackupCard {...props} />);
+    await useAutoBackupStore.getState().load();
+    render(<AutoBackupCard />);
   });
 }
 
 describe("AutoBackupCard", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    useAutoBackupStore.setState(useAutoBackupStore.getInitialState());
+    useBackupDestinationsStore.setState(useBackupDestinationsStore.getInitialState());
     vi.mocked(GetAutoBackupStatus).mockResolvedValue(status([target("webdav"), target("gist"), target("local")]));
   });
 
@@ -152,22 +159,23 @@ describe("AutoBackupCard", () => {
     expect(toast.error).toHaveBeenCalledWith("action.copyFailed");
   });
 
-  it("disables unavailable locations and invokes direct configure/sign-in callbacks", async () => {
-    const onConfigureWebDAV = vi.fn();
-    const onSignInGitHub = vi.fn();
+  it("disables unavailable locations and opens the WebDAV dialog / GitHub sign-in directly", async () => {
     vi.mocked(GetAutoBackupSettings).mockResolvedValue(settings());
     vi.mocked(GetAutoBackupStatus).mockResolvedValue(
       status([target("webdav", { available: false }), target("gist", { available: false }), target("local")])
     );
-    await renderCard({ onConfigureWebDAV, onSignInGitHub });
+    vi.mocked(StartGitHubDeviceFlow).mockReturnValue(new Promise(() => {}));
+    await renderCard();
 
     const webdav = screen.getByTestId("auto-backup-target-webdav");
     expect(within(webdav).getByRole("checkbox")).toBeDisabled();
     fireEvent.click(screen.getByTestId("auto-backup-configure-webdav"));
-    expect(onConfigureWebDAV).toHaveBeenCalledOnce();
+    expect(useBackupDestinationsStore.getState().webdavDialogOpen).toBe(true);
 
-    fireEvent.click(screen.getByTestId("auto-backup-configure-gist"));
-    expect(onSignInGitHub).toHaveBeenCalledOnce();
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("auto-backup-configure-gist"));
+    });
+    expect(StartGitHubDeviceFlow).toHaveBeenCalledOnce();
   });
 
   it("shows per-location status with full local timestamp, running, and failure with the raw error", async () => {
@@ -257,18 +265,5 @@ describe("AutoBackupCard", () => {
     });
     expect(RunAutoBackupNow).toHaveBeenCalledTimes(1);
     expect(vi.mocked(GetAutoBackupStatus).mock.calls.length).toBeGreaterThan(before);
-  });
-
-  it("reports a failed refresh after the destinations above change instead of keeping stale state silently", async () => {
-    vi.mocked(GetAutoBackupSettings).mockResolvedValue(settings());
-    const { rerender } = render(<AutoBackupCard externalSyncVersion={0} />);
-    await act(async () => {});
-
-    vi.mocked(GetAutoBackupSettings).mockRejectedValueOnce(new Error("cfg boom"));
-    await act(async () => {
-      rerender(<AutoBackupCard externalSyncVersion={1} />);
-    });
-
-    expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("cfg boom"));
   });
 });

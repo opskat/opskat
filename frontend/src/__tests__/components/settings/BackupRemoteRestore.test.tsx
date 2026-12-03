@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useAutoBackupStore } from "@/stores/autoBackupStore";
+import { useBackupDestinationsStore } from "@/stores/backupDestinationsStore";
 import { BackupSection } from "@/components/settings/BackupSection";
 import { backup_svc, system } from "../../../../wailsjs/go/models";
 import {
@@ -43,6 +45,8 @@ const emptyResult = new backup_svc.ImportResult({});
 describe("BackupSection unified destinations & snapshot restore", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    useAutoBackupStore.setState(useAutoBackupStore.getInitialState());
+    useBackupDestinationsStore.setState(useBackupDestinationsStore.getInitialState());
     vi.mocked(GetGitHubToken).mockResolvedValue("");
     vi.mocked(GetStoredGitHubUser).mockResolvedValue("");
     vi.mocked(GetWebDAVConfig).mockResolvedValue(new system.WebDAVStoredConfig());

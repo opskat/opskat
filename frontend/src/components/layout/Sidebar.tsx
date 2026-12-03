@@ -15,7 +15,7 @@ import { useTranslation } from "react-i18next";
 import { cn, Tooltip, TooltipContent, TooltipTrigger } from "@opskat/ui";
 import { ModeToggle } from "@/components/mode-toggle";
 import { useLayoutStore, type SidePanel } from "@/stores/layoutStore";
-import { useAutoBackupHealth } from "@/components/settings/autoBackupHealth";
+import { selectAutoBackupHasError, useAutoBackupStore } from "@/stores/autoBackupStore";
 
 interface SidebarProps {
   activePage: string;
@@ -25,7 +25,7 @@ interface SidebarProps {
 
 export function Sidebar({ activePage, onPageChange, onHideSidebar }: SidebarProps) {
   const { t } = useTranslation();
-  const autoBackupHasError = useAutoBackupHealth((s) => s.hasError);
+  const autoBackupHasError = useAutoBackupStore(selectAutoBackupHasError);
 
   const tabBarLayout = useLayoutStore((s) => s.tabBarLayout);
   const activeSidePanel = useLayoutStore((s) => s.activeSidePanel);

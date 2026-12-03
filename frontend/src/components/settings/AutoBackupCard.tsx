@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import {
@@ -32,35 +32,24 @@ import {
   Switch,
   cn,
 } from "@opskat/ui";
-import { AsyncState, type AsyncStatus } from "@/components/common/AsyncState";
+import { AsyncState } from "@/components/common/AsyncState";
 import { SecretInput } from "@/components/SecretInput";
 import { notifySuccess } from "@/lib/notify";
 import { useCopyText } from "@/hooks/useCopyText";
 import { errorMessage } from "@/lib/errorMessage";
 import { formatRelativeTime } from "@/lib/relativeTime";
 import { formatLocalDateTime } from "@/lib/formatDateTime";
-import {
-  GetAutoBackupSettings,
-  GetAutoBackupStatus,
-  RunAutoBackupNow,
-  SaveAutoBackupSettings,
-  SelectAutoBackupDirectory,
-} from "../../../wailsjs/go/system/System";
+import { useGitHubSignIn } from "@/components/settings/useBackupActions";
+import { useAutoBackupStore } from "@/stores/autoBackupStore";
+import { useBackupDestinationsStore } from "@/stores/backupDestinationsStore";
+import { SelectAutoBackupDirectory } from "../../../wailsjs/go/system/System";
 import { system } from "../../../wailsjs/go/models";
-import { EventsOn } from "../../../wailsjs/runtime/runtime";
 
 const INTERVAL_CHOICES = [5, 30, 60, 1440] as const;
 const KEEP_CHOICES = [5, 10, 30] as const;
 
 type TargetId = "webdav" | "gist" | "local";
 const TARGET_ORDER: TargetId[] = ["webdav", "gist", "local"];
-
-export interface AutoBackupCardProps {
-  onConfigureWebDAV?: () => void;
-  onSignInGitHub?: () => void;
-  onSettingsSaved?: (settings: system.AutoBackupSettings) => void;
-  externalSyncVersion?: number;
-}
 
 interface Form {
   enabled: boolean;
@@ -91,86 +80,66 @@ function formFromSettings(s: system.AutoBackupSettings): Form {
   };
 }
 
+const SETTINGS_FIELDS = ["enabled", "intervalMinutes", "keep", "targets", "localDir"] as const;
+
+function sameValue(a: Form[keyof Form], b: Form[keyof Form]): boolean {
+  return Array.isArray(a) && Array.isArray(b) ? a.join(",") === b.join(",") : a === b;
+}
+
+/**
+ * 已保存的设置在别处被改了（如上方存储位置卡片换了文件夹）时合并进表单：
+ * 别处改过的字段取新值（最近一次明确的选择生效，之后保存表单也不会把它改回去），
+ * 其余字段保留表单里未保存的编辑；密码只存在表单里，原样保留。
+ */
+function rebaseForm(form: Form, from: Form, to: Form): Form {
+  const next = { ...form };
+  for (const key of SETTINGS_FIELDS) {
+    if (!sameValue(from[key], to[key])) Object.assign(next, { [key]: to[key] });
+  }
+  return next;
+}
+
 function formatUnixLocalTime(unixSec: number): string {
   if (!unixSec) return "-";
   return formatLocalDateTime(new Date(unixSec * 1000).toISOString());
 }
 
-export function AutoBackupCard({
-  onConfigureWebDAV,
-  onSignInGitHub,
-  onSettingsSaved,
-  externalSyncVersion = 0,
-}: AutoBackupCardProps = {}) {
+export function AutoBackupCard() {
   const { t, i18n } = useTranslation();
-  const [load, setLoad] = useState<{ status: AsyncStatus; error: string | null }>({ status: "loading", error: null });
-  const [saved, setSaved] = useState<system.AutoBackupSettings | null>(null);
-  const [form, setForm] = useState<Form | null>(null);
-  const [status, setStatus] = useState<system.AutoBackupStatus | null>(null);
+  const load = useAutoBackupStore((s) => s.loadState);
+  const saved = useAutoBackupStore((s) => s.settings);
+  const status = useAutoBackupStore((s) => s.status);
+  const statusAt = useAutoBackupStore((s) => s.statusAt);
+  const runningNow = useAutoBackupStore((s) => s.runningNow);
+  const retryLoad = useAutoBackupStore((s) => s.load);
+  const saveSettings = useAutoBackupStore((s) => s.save);
+  const runNow = useAutoBackupStore((s) => s.runNow);
+  const openWebDAVConfig = useBackupDestinationsStore((s) => s.setWebDAVDialogOpen);
+  const signInGitHub = useGitHubSignIn();
+
+  // 表单是本卡片唯一的本地状态；已保存的设置来自 store，变化时按 rebaseForm 合并进表单。
+  const [form, setForm] = useState<Form | null>(() => (saved ? formFromSettings(saved) : null));
+  const [formBase, setFormBase] = useState(saved);
+  if (saved !== formBase) {
+    setFormBase(saved);
+    setForm((f) => {
+      if (!saved) return null;
+      if (!f || !formBase) return formFromSettings(saved);
+      return rebaseForm(f, formFromSettings(formBase), formFromSettings(saved));
+    });
+  }
+
   const [errors, setErrors] = useState<FieldErrors>({});
   const [passwordVisible, setPasswordVisible] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [runningNow, setRunningNow] = useState(false);
   const [justSaved, setJustSaved] = useState(false);
-  const [now, setNow] = useState(() => Date.now());
+  const [tick, setTick] = useState(() => Date.now());
+  const now = Math.max(tick, statusAt);
   const copyText = useCopyText();
-
-  const loadAll = useCallback(
-    () =>
-      Promise.all([GetAutoBackupSettings(), GetAutoBackupStatus()])
-        .then(([s, st]) => {
-          setSaved(s);
-          setForm(formFromSettings(s));
-          setStatus(st);
-          setLoad({ status: "ready", error: null });
-        })
-        .catch((e: unknown) => setLoad({ status: "error", error: errorMessage(e) })),
-    []
-  );
-
-  const refreshStatus = useCallback(() => {
-    GetAutoBackupStatus()
-      .then((st) => {
-        setStatus(st);
-        setNow(Date.now());
-      })
-      .catch((e) => console.error("load auto backup status failed:", e));
-  }, []);
-
-  useEffect(() => {
-    void loadAll();
-  }, [loadAll]);
-
-  // 上方存储位置卡片改动（WebDAV 保存/清除、GitHub 登录/登出、选择本地文件夹）后静默刷新可用性与已保存目录。
-  // 表单里的目录没被用户改过（仍等于已保存值）时才跟随新的已保存目录，避免覆盖未保存的编辑。
-  const savedLocalDirRef = useRef("");
-  useEffect(() => {
-    savedLocalDirRef.current = saved?.localDir ?? "";
-  }, [saved]);
-  const prevExternalSync = useRef(externalSyncVersion);
-  useEffect(() => {
-    if (externalSyncVersion === prevExternalSync.current) return;
-    prevExternalSync.current = externalSyncVersion;
-    void Promise.all([GetAutoBackupSettings(), GetAutoBackupStatus()])
-      .then(([s, st]) => {
-        const prevSavedLocalDir = savedLocalDirRef.current;
-        setSaved(s);
-        setForm((prevForm) => {
-          if (!prevForm) return formFromSettings(s);
-          const nextLocalDir = prevForm.localDir === prevSavedLocalDir ? s.localDir : prevForm.localDir;
-          return { ...prevForm, localDir: nextLocalDir };
-        });
-        setStatus(st);
-        setNow(Date.now());
-      })
-      .catch((e: unknown) => toast.error(`${t("autoBackup.healthSyncFailed")}: ${errorMessage(e)}`));
-  }, [externalSyncVersion, t]);
-
-  useEffect(() => EventsOn("autobackup:status", refreshStatus), [refreshStatus]);
 
   // 相对时间（「N 分钟后重试」「下次检查…」）每 30 秒刷新一次。
   useEffect(() => {
-    const id = window.setInterval(() => setNow(Date.now()), 30_000);
+    const id = window.setInterval(() => setTick(Date.now()), 30_000);
     return () => window.clearInterval(id);
   }, []);
 
@@ -180,11 +149,7 @@ export function AutoBackupCard({
     return (
       form.password !== "" ||
       form.confirmPassword !== "" ||
-      form.enabled !== base.enabled ||
-      form.intervalMinutes !== base.intervalMinutes ||
-      form.keep !== base.keep ||
-      form.localDir !== base.localDir ||
-      form.targets.join(",") !== base.targets.join(",")
+      SETTINGS_FIELDS.some((key) => !sameValue(form[key], base[key]))
     );
   }, [saved, form]);
 
@@ -244,7 +209,7 @@ export function AutoBackupCard({
     if (Object.values(fieldErrors).some(Boolean)) return;
     setSaving(true);
     try {
-      await SaveAutoBackupSettings(
+      const next = await saveSettings(
         new system.AutoBackupSaveInput({
           enabled: form.enabled,
           password: form.password,
@@ -255,14 +220,9 @@ export function AutoBackupCard({
         })
       );
       notifySuccess(t("autoBackup.saved"));
-      const [s, st] = await Promise.all([GetAutoBackupSettings(), GetAutoBackupStatus()]);
-      setSaved(s);
-      setForm(formFromSettings(s));
+      setForm(formFromSettings(next));
       setPasswordVisible(false);
-      setStatus(st);
-      setNow(Date.now());
       setJustSaved(true);
-      onSettingsSaved?.(s);
     } catch (e) {
       toast.error(`${t("autoBackup.saveFailed")}: ${errorMessage(e)}`);
     } finally {
@@ -271,15 +231,11 @@ export function AutoBackupCard({
   };
 
   const handleRunNow = async () => {
-    setRunningNow(true);
     setJustSaved(false);
     try {
-      await RunAutoBackupNow();
+      await runNow();
     } catch (e) {
       toast.error(errorMessage(e));
-    } finally {
-      setRunningNow(false);
-      refreshStatus();
     }
   };
 
@@ -313,7 +269,7 @@ export function AutoBackupCard({
       </CardHeader>
       {(load.status !== "ready" || form?.enabled || dirty) && (
         <CardContent className="space-y-5">
-          <AsyncState status={load.status} error={load.error} onRetry={() => void loadAll()}>
+          <AsyncState status={load.status} error={load.error} onRetry={() => void retryLoad()}>
             {form && saved && (
               <>
                 {form.enabled && (
@@ -447,8 +403,8 @@ export function AutoBackupCard({
                                 localDir={form.localDir}
                                 localDirError={errors.localDir}
                                 onPickDirectory={pickDirectory}
-                                onConfigureWebDAV={onConfigureWebDAV}
-                                onSignInGitHub={onSignInGitHub}
+                                onConfigureWebDAV={() => openWebDAVConfig(true)}
+                                onSignInGitHub={signInGitHub}
                               />
                             </TargetRow>
                           );
@@ -608,8 +564,8 @@ function TargetDetail({
   localDir: string;
   localDirError?: boolean;
   onPickDirectory: () => void;
-  onConfigureWebDAV?: () => void;
-  onSignInGitHub?: () => void;
+  onConfigureWebDAV: () => void;
+  onSignInGitHub: () => void;
 }) {
   const { t } = useTranslation();
   if (id === "local") {

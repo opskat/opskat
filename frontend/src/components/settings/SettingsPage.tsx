@@ -43,7 +43,7 @@ import { ExtensionSection } from "@/components/settings/ExtensionSection";
 import { NetworkSection } from "@/components/settings/NetworkSection";
 import { ExternalEditSection } from "@/components/settings/ExternalEditSection";
 import { useExtensionUpdates, useExtensionUpdateSync } from "@/components/settings/extensionUpdates";
-import { useAutoBackupHealth } from "@/components/settings/autoBackupHealth";
+import { selectAutoBackupHasError, useAutoBackupStore } from "@/stores/autoBackupStore";
 import { useSettingsUiStore, type SettingsTab } from "@/stores/settingsUiStore";
 
 interface NavItem {
@@ -64,7 +64,7 @@ export function SettingsPage() {
   const setActiveTab = useSettingsUiStore((s) => s.setActiveTab);
   useExtensionUpdateSync();
   const updateCount = useExtensionUpdates((s) => Object.keys(s.updates).length);
-  const autoBackupHasError = useAutoBackupHealth((s) => s.hasError);
+  const autoBackupHasError = useAutoBackupStore(selectAutoBackupHasError);
 
   const groups: { id: string; label: string; items: NavItem[] }[] = [
     {

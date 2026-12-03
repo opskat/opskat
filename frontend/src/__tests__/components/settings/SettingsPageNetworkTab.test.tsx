@@ -3,14 +3,17 @@ import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { TooltipProvider } from "@opskat/ui";
 import { SettingsPage } from "../../../components/settings/SettingsPage";
-import { useAutoBackupHealth } from "@/components/settings/autoBackupHealth";
+import { useAutoBackupStore } from "@/stores/autoBackupStore";
+import { system } from "../../../../wailsjs/go/models";
 import { useSettingsUiStore, type SettingsTab } from "@/stores/settingsUiStore";
 import {
   GetAutoBackupSettings,
   GetAutoBackupStatus,
   GetAvailableMirrors,
   GetDownloadMirror,
+  GetGitHubToken,
   GetNetworkProxySettings,
+  GetWebDAVConfig,
   ListImportSources,
 } from "../../../../wailsjs/go/system/System";
 import { EventsOn } from "../../../../wailsjs/runtime/runtime";
@@ -39,6 +42,8 @@ function renderPage(tab: SettingsTab) {
     localDir: "",
   } as never);
   vi.mocked(GetAutoBackupStatus).mockResolvedValue({ running: false, targets: [] } as never);
+  vi.mocked(GetWebDAVConfig).mockResolvedValue(new system.WebDAVStoredConfig({ url: "", authType: "" }));
+  vi.mocked(GetGitHubToken).mockResolvedValue("");
   vi.mocked(ListImportSources).mockResolvedValue([]);
   useSettingsUiStore.setState({ activeTab: tab });
   render(
@@ -51,10 +56,13 @@ function renderPage(tab: SettingsTab) {
 
 describe("SettingsPage grouped navigation", () => {
   beforeEach(() => {
-    useAutoBackupHealth.getState().reset();
+    useAutoBackupStore.setState(useAutoBackupStore.getInitialState());
   });
   it("marks the import/backup nav item when automatic backup has errors", () => {
-    useAutoBackupHealth.setState({ initialized: true, hasError: true });
+    useAutoBackupStore.setState({
+      settings: system.AutoBackupSettings.createFrom({ enabled: true, targets: ["webdav"] }),
+      status: system.AutoBackupStatus.createFrom({ targets: [{ id: "webdav", available: true, errorCode: "failed" }] }),
+    });
     renderPage("terminal");
     expect(screen.getByTestId("settings-autobackup-error-dot")).toBeInTheDocument();
   });

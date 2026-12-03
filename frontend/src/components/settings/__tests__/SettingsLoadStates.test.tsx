@@ -4,6 +4,8 @@ import { SystemStatusSection } from "../SystemStatusSection";
 import { ExtensionSection } from "../ExtensionSection";
 import { NetworkSection } from "../NetworkSection";
 import { CommandReviewSection } from "../CommandReviewSection";
+import { useAutoBackupStore } from "@/stores/autoBackupStore";
+import { useBackupDestinationsStore } from "@/stores/backupDestinationsStore";
 import { BackupSection } from "../BackupSection";
 import { AISettingsSection } from "../AISettingsSection";
 import { system } from "../../../../wailsjs/go/models";
@@ -112,6 +114,8 @@ describe("settings load states", () => {
 
   describe("backup lists", () => {
     beforeEach(() => {
+      useAutoBackupStore.setState(useAutoBackupStore.getInitialState());
+      useBackupDestinationsStore.setState(useBackupDestinationsStore.getInitialState());
       vi.mocked(GetGitHubToken).mockResolvedValue("tok");
       vi.mocked(GetStoredGitHubUser).mockResolvedValue("u");
       vi.mocked(GetGitHubUser).mockResolvedValue({ login: "u" } as never);

@@ -13,36 +13,14 @@ import {
   Settings2,
   Trash2,
 } from "lucide-react";
+import { toast } from "sonner";
 import { Button, Card, CardContent, CardDescription, CardHeader, CardTitle, ConfirmDialog } from "@opskat/ui";
-import type { AsyncStatus } from "@/components/common/AsyncState";
-import type { WebDAVAuthType } from "@/components/settings/WebDAVConfigDialog";
-
-type LoadState = { status: AsyncStatus; error: string | null };
-
-interface BackupDestinationsCardProps {
-  localDirLoad: LoadState;
-  localDir: string;
-  localDirUpdating: boolean;
-  onRetryLocalDir: () => void;
-  onPickLocalDir: () => void;
-  onOpenLocalDir: () => void;
-
-  webdavLoad: LoadState;
-  webdavConfigured: boolean;
-  webdavURL: string;
-  webdavAuthType: WebDAVAuthType;
-  autoBackupUsesWebDAV: boolean;
-  onRetryWebDAVConfig: () => void;
-  onConfigureWebDAV: () => void;
-  onClearWebDAV: () => Promise<void> | void;
-
-  ghToken: string;
-  ghUser: string;
-  ghLoggingIn: boolean;
-  autoBackupUsesGist: boolean;
-  onGitHubLogin: () => void;
-  onGitHubLogout: () => Promise<void> | void;
-}
+import { selectAutoBackupUsesTarget, useAutoBackupStore, type LoadState } from "@/stores/autoBackupStore";
+import { useBackupDestinationsStore } from "@/stores/backupDestinationsStore";
+import { useGitHubSignIn, usePickLocalBackupDir } from "@/components/settings/useBackupActions";
+import { notifySuccess } from "@/lib/notify";
+import { errorMessage } from "@/lib/errorMessage";
+import { OpenDirectory } from "../../../wailsjs/go/system/System";
 
 /** 行内的读取状态：读取中转圈，读取失败显示原因；读取成功才渲染 children（避免失败被当成「未配置」）。 */
 function RowLoadState({ load, children }: { load: LoadState; children: ReactNode }) {
@@ -78,31 +56,56 @@ function RowRetryButton({ onClick, testId }: { onClick: () => void; testId: stri
   );
 }
 
-export function BackupDestinationsCard({
-  localDirLoad,
-  localDir,
-  localDirUpdating,
-  onRetryLocalDir,
-  onPickLocalDir,
-  onOpenLocalDir,
-  webdavLoad,
-  webdavConfigured,
-  webdavURL,
-  webdavAuthType,
-  autoBackupUsesWebDAV,
-  onRetryWebDAVConfig,
-  onConfigureWebDAV,
-  onClearWebDAV,
-  ghToken,
-  ghUser,
-  ghLoggingIn,
-  autoBackupUsesGist,
-  onGitHubLogin,
-  onGitHubLogout,
-}: BackupDestinationsCardProps) {
+export function BackupDestinationsCard() {
   const { t } = useTranslation();
   const [confirmClearWebDAV, setConfirmClearWebDAV] = useState(false);
   const [confirmLogoutGitHub, setConfirmLogoutGitHub] = useState(false);
+
+  const localDirLoad = useAutoBackupStore((s) => s.loadState);
+  const localDir = useAutoBackupStore((s) => s.settings?.localDir ?? "");
+  const localDirUpdating = useAutoBackupStore((s) => s.pickingLocalDir);
+  const retryLocalDir = useAutoBackupStore((s) => s.load);
+  const autoBackupUsesWebDAV = useAutoBackupStore(selectAutoBackupUsesTarget("webdav"));
+  const autoBackupUsesGist = useAutoBackupStore(selectAutoBackupUsesTarget("gist"));
+  const pickLocalDir = usePickLocalBackupDir();
+
+  const webdavLoad = useBackupDestinationsStore((s) => s.webdavConfigLoad);
+  const webdavConfigured = useBackupDestinationsStore((s) => s.webdavConfigured);
+  const webdavURL = useBackupDestinationsStore((s) => s.webdavForm.url);
+  const webdavAuthType = useBackupDestinationsStore((s) => s.webdavForm.authType);
+  const retryWebDAVConfig = useBackupDestinationsStore((s) => s.loadWebDAVConfig);
+  const setWebDAVDialogOpen = useBackupDestinationsStore((s) => s.setWebDAVDialogOpen);
+  const clearWebDAV = useBackupDestinationsStore((s) => s.clearWebDAV);
+
+  const githubLoad = useBackupDestinationsStore((s) => s.githubLoad);
+  const ghToken = useBackupDestinationsStore((s) => s.githubToken);
+  const ghUser = useBackupDestinationsStore((s) => s.githubUser);
+  const ghLoggingIn = useBackupDestinationsStore((s) => s.githubSigningIn);
+  const retryGitHub = useBackupDestinationsStore((s) => s.loadGitHub);
+  const signOutGitHub = useBackupDestinationsStore((s) => s.signOutGitHub);
+  const signInGitHub = useGitHubSignIn();
+
+  const openLocalDir = () => {
+    OpenDirectory(localDir).catch((e: unknown) => toast.error(errorMessage(e)));
+  };
+
+  const handleClearWebDAV = () => {
+    clearWebDAV()
+      .then(() => notifySuccess(t("backup.webdavCleared")))
+      .catch((e: unknown) => toast.error(errorMessage(e)));
+  };
+
+  const handleSignOutGitHub = () => {
+    signOutGitHub().catch((e: unknown) => toast.error(errorMessage(e)));
+  };
+
+  const handleRetryGitHub = () => {
+    retryGitHub()
+      .then(({ tokenExpired }) => {
+        if (tokenExpired) toast.warning(t("backup.gistTokenExpired"));
+      })
+      .catch((e: unknown) => toast.error(errorMessage(e)));
+  };
 
   const authLabel =
     webdavAuthType === "basic"
@@ -142,7 +145,7 @@ export function BackupDestinationsCard({
               </div>
               <div className="flex shrink-0 items-center gap-1.5">
                 {localDirLoad.status === "error" ? (
-                  <RowRetryButton onClick={onRetryLocalDir} testId="dest-local-retry" />
+                  <RowRetryButton onClick={() => void retryLocalDir()} testId="dest-local-retry" />
                 ) : (
                   <>
                     {localDir && (
@@ -150,7 +153,7 @@ export function BackupDestinationsCard({
                         type="button"
                         variant="ghost"
                         size="icon-sm"
-                        onClick={onOpenLocalDir}
+                        onClick={openLocalDir}
                         aria-label={t("backup.dest.openFolder")}
                         title={t("backup.dest.openFolder")}
                       >
@@ -162,7 +165,7 @@ export function BackupDestinationsCard({
                       variant="outline"
                       size="sm"
                       disabled={localDirUpdating || localDirLoad.status === "loading"}
-                      onClick={onPickLocalDir}
+                      onClick={pickLocalDir}
                       className="gap-1.5"
                       data-testid="dest-local-pick"
                     >
@@ -204,7 +207,7 @@ export function BackupDestinationsCard({
               </div>
               <div className="flex shrink-0 items-center gap-1.5">
                 {webdavLoad.status === "error" ? (
-                  <RowRetryButton onClick={onRetryWebDAVConfig} testId="dest-webdav-retry" />
+                  <RowRetryButton onClick={() => void retryWebDAVConfig()} testId="dest-webdav-retry" />
                 ) : (
                   <>
                     <Button
@@ -212,7 +215,7 @@ export function BackupDestinationsCard({
                       variant="outline"
                       size="sm"
                       disabled={webdavLoad.status === "loading"}
-                      onClick={onConfigureWebDAV}
+                      onClick={() => setWebDAVDialogOpen(true)}
                       className="gap-1.5"
                       data-testid="dest-webdav-configure"
                     >
@@ -243,11 +246,15 @@ export function BackupDestinationsCard({
               <div className="min-w-0 flex-1">
                 <div className="text-sm font-medium text-foreground">{t("backup.gist")}</div>
                 <div className="mt-0.5 truncate text-xs text-muted-foreground">
-                  {ghToken ? t("backup.gistLoggedIn", { user: ghUser }) : t("backup.dest.notSignedIn")}
+                  <RowLoadState load={githubLoad}>
+                    {ghToken ? t("backup.gistLoggedIn", { user: ghUser }) : t("backup.dest.notSignedIn")}
+                  </RowLoadState>
                 </div>
               </div>
               <div className="flex shrink-0 items-center gap-1.5">
-                {ghToken ? (
+                {githubLoad.status === "error" ? (
+                  <RowRetryButton onClick={handleRetryGitHub} testId="dest-github-retry" />
+                ) : ghToken ? (
                   <Button
                     type="button"
                     variant="ghost"
@@ -264,8 +271,8 @@ export function BackupDestinationsCard({
                     type="button"
                     variant="outline"
                     size="sm"
-                    disabled={ghLoggingIn}
-                    onClick={onGitHubLogin}
+                    disabled={ghLoggingIn || githubLoad.status === "loading"}
+                    onClick={signInGitHub}
                     className="gap-1.5"
                     data-testid="dest-github-login"
                   >
@@ -295,7 +302,7 @@ export function BackupDestinationsCard({
         confirmTestId="dest-webdav-clear-confirm"
         onConfirm={() => {
           setConfirmClearWebDAV(false);
-          void onClearWebDAV();
+          handleClearWebDAV();
         }}
       />
 
@@ -311,7 +318,7 @@ export function BackupDestinationsCard({
         confirmTestId="dest-github-logout-confirm"
         onConfirm={() => {
           setConfirmLogoutGitHub(false);
-          void onGitHubLogout();
+          handleSignOutGitHub();
         }}
       />
     </>
