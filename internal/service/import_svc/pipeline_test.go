@@ -482,3 +482,48 @@ func TestRDPOverwriteUnreadableExistingConfig(t *testing.T) {
 		So(existing.Config, ShouldEqual, "{broken")
 	})
 }
+
+func TestRDPOverwriteClipboardOwnedOnlyWhenSourceSpecifiesIt(t *testing.T) {
+	Convey("覆盖 RDP 时剪贴板只在导入源明确给出时才覆盖", t, func() {
+		seed := func(assetRepo *windTermAssetRepo) {
+			existing := &asset_entity.Asset{ID: 5, Name: "old-rdp", Type: asset_entity.AssetTypeRDP, Status: asset_entity.StatusActive}
+			So(existing.SetRDPConfig(&asset_entity.RDPConfig{
+				Host: "10.2.0.1", Port: 3389, Username: "admin", Clipboard: false,
+			}), ShouldBeNil)
+			assetRepo.assets = []*asset_entity.Asset{existing}
+			assetRepo.nextID = 6
+		}
+		clipboardAfter := func(sourceID string, files []SourceFile) bool {
+			assetRepo, _ := setupMemoryRepos(t)
+			seed(assetRepo)
+			res, err := runImport(testTxCtx(), sourceID, files, []int{0}, ImportOptions{ConflictPolicy: ConflictPolicyOverwrite})
+			So(err, ShouldBeNil)
+			So(res.Success, ShouldEqual, 1)
+			cfg, err := assetRepo.assets[0].GetRDPConfig()
+			So(err, ShouldBeNil)
+			return cfg.Clipboard
+		}
+
+		Convey(".rdp 未写 redirectclipboard 时保留已关闭的剪贴板", func() {
+			So(clipboardAfter(SourceIDRDPFile, []SourceFile{{
+				Name: "a.rdp", Content: []byte("full address:s:10.2.0.1\nusername:s:admin\n"),
+			}}), ShouldBeFalse)
+		})
+
+		Convey(".rdp 显式 redirectclipboard:i:1 时开启剪贴板", func() {
+			So(clipboardAfter(SourceIDRDPFile, []SourceFile{{
+				Name: "a.rdp", Content: []byte("full address:s:10.2.0.1\nusername:s:admin\nredirectclipboard:i:1\n"),
+			}}), ShouldBeTrue)
+		})
+
+		Convey("Excel 没有剪贴板列时保留已关闭的剪贴板", func() {
+			data := buildRDPExcel(t, []string{"地址", "用户名"}, [][]interface{}{{"10.2.0.1", "admin"}})
+			So(clipboardAfter(SourceIDRDPExcel, []SourceFile{{Name: "rdp.xlsx", Content: data}}), ShouldBeFalse)
+		})
+
+		Convey("Excel 剪贴板列填「是」时开启剪贴板", func() {
+			data := buildRDPExcel(t, []string{"地址", "用户名", "剪贴板"}, [][]interface{}{{"10.2.0.1", "admin", "是"}})
+			So(clipboardAfter(SourceIDRDPExcel, []SourceFile{{Name: "rdp.xlsx", Content: data}}), ShouldBeTrue)
+		})
+	})
+}

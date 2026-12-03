@@ -150,7 +150,7 @@ type rdpExcelRow struct {
 	Group       string
 	Width       int
 	Height      int
-	Clipboard   bool
+	Clipboard   *bool // nil 表示剪贴板列留空（未指定）
 	HasPassword bool
 	Reason      string // 非空表示该行字段非法或缺失，预览/导入均按失败处理
 }
@@ -290,7 +290,6 @@ func parseRDPExcelRow(cells map[string]string) rdpExcelRow {
 		Domain:      cells["domain"],
 		Group:       cells["group"],
 		HasPassword: cells["password"] != "",
-		Clipboard:   true, // 剪贴板列留空时默认开启
 	}
 	invalid := func(reason string) {
 		if row.Reason == "" {
@@ -337,7 +336,7 @@ func parseRDPExcelRow(cells map[string]string) rdpExcelRow {
 	// 剪贴板：非空时必须是受支持的布尔词
 	if cells["clipboard"] != "" {
 		if v, ok := parseExcelBoolStrict(cells["clipboard"]); ok {
-			row.Clipboard = v
+			row.Clipboard = &v
 		} else {
 			invalid(fmt.Sprintf("剪贴板无效: %s", cells["clipboard"]))
 		}
@@ -430,7 +429,7 @@ func BuildRDPExcelTemplate() ([]byte, error) {
 		"密码：可留空；留空时保留已有资产的原密码",
 		"域：Windows 域，可留空",
 		"宽度/高度：远程桌面分辨率，可留空，默认 1280x720",
-		"剪贴板：是/否，可留空，默认开启",
+		"剪贴板：是/否，可留空；留空时新建默认开启，覆盖已有资产时保留原设置",
 	}
 	for i, note := range notes {
 		cell, err := excelize.CoordinatesToCellName(1, i+1)

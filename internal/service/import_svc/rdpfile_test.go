@@ -36,7 +36,8 @@ func TestParseRDPFile(t *testing.T) {
 			So(entry.Domain, ShouldEqual, "CORP")
 			So(entry.Width, ShouldEqual, 1920)
 			So(entry.Height, ShouldEqual, 1080)
-			So(entry.Clipboard, ShouldBeTrue)
+			So(entry.Clipboard, ShouldNotBeNil)
+			So(*entry.Clipboard, ShouldBeTrue)
 		})
 
 		Convey("full address 携带端口，username 为 DOMAIN\\user", func() {
@@ -76,14 +77,15 @@ func TestParseRDPFile(t *testing.T) {
 			So(entry.Domain, ShouldEqual, "")
 		})
 
-		Convey("redirectclipboard 显式为 0 时关闭，缺省开启", func() {
+		Convey("redirectclipboard 显式为 0 时关闭，缺省视为未指定", func() {
 			entry, err := parseRDPFile([]byte("full address:s:1.2.3.4\nredirectclipboard:i:0\n"))
 			So(err, ShouldBeNil)
-			So(entry.Clipboard, ShouldBeFalse)
+			So(entry.Clipboard, ShouldNotBeNil)
+			So(*entry.Clipboard, ShouldBeFalse)
 
 			entry, err = parseRDPFile([]byte("full address:s:1.2.3.4\n"))
 			So(err, ShouldBeNil)
-			So(entry.Clipboard, ShouldBeTrue)
+			So(entry.Clipboard, ShouldBeNil)
 		})
 
 		Convey("缺 full address 报错", func() {

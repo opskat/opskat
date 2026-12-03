@@ -14,9 +14,9 @@ type rdpImportPayload struct {
 	Port              int
 	Username          string
 	Domain            string
-	Width             int
-	Height            int
-	Clipboard         bool
+	Width             int   // 0 表示导入源未指定
+	Height            int   // 0 表示导入源未指定
+	Clipboard         *bool // nil 表示导入源未指定
 	PlainPassword     string
 	EncryptedPassword string
 }
@@ -79,12 +79,10 @@ func (rdpImportTarget) BuildNewAsset(entry *ParsedEntry, name string, groupID in
 	if !ok || p == nil {
 		return nil, fmt.Errorf("无效的 RDP 导入数据")
 	}
-	width, height := p.Width, p.Height
-	if width == 0 {
-		width = 1280
-	}
-	if height == 0 {
-		height = 720
+	// 导入源未指定剪贴板时与手工新建一致，默认开启
+	clipboard := true
+	if p.Clipboard != nil {
+		clipboard = *p.Clipboard
 	}
 	rdpCfg := &asset_entity.RDPConfig{
 		Host:      p.Host,
@@ -92,10 +90,11 @@ func (rdpImportTarget) BuildNewAsset(entry *ParsedEntry, name string, groupID in
 		Username:  p.Username,
 		Password:  p.EncryptedPassword,
 		Domain:    p.Domain,
-		Width:     width,
-		Height:    height,
-		Clipboard: p.Clipboard,
+		Width:     p.Width,
+		Height:    p.Height,
+		Clipboard: clipboard,
 	}
+	applyRDPDefaultSize(rdpCfg)
 	asset := &asset_entity.Asset{
 		Name:    name,
 		Type:    asset_entity.AssetTypeRDP,
@@ -113,27 +112,11 @@ func (rdpImportTarget) MergeOverwrite(existing *asset_entity.Asset, entry *Parse
 	if !ok || p == nil {
 		return fmt.Errorf("无效的 RDP 导入数据")
 	}
-	rdpCfg := &asset_entity.RDPConfig{
-		Host:      p.Host,
-		Port:      p.Port,
-		Username:  p.Username,
-		Password:  p.EncryptedPassword,
-		Domain:    p.Domain,
-		Width:     p.Width,
-		Height:    p.Height,
-		Clipboard: p.Clipboard,
-	}
-	oldCfg, err := existing.GetRDPConfig()
+	rdpCfg, err := existing.GetRDPConfig()
 	if err != nil {
 		return fmt.Errorf("读取已有配置失败: %w", err)
 	}
-	mergeRDPConfigOnOverwrite(oldCfg, rdpCfg)
-	if rdpCfg.Width == 0 {
-		rdpCfg.Width = 1280
-	}
-	if rdpCfg.Height == 0 {
-		rdpCfg.Height = 720
-	}
+	applyRDPImportOnOverwrite(rdpCfg, p)
 	existing.Name = name
 	if groupID != 0 {
 		existing.GroupID = groupID
@@ -148,30 +131,46 @@ func (rdpImportTarget) ResolveReferences(context.Context, []*asset_entity.Asset,
 	return nil, nil
 }
 
-// mergeRDPConfigOnOverwrite 覆盖导入 RDP 时非破坏性地保留既有认证与扩展字段（Proxy/ProxyChain/SSHAssetID/未指定分辨率）。
-func mergeRDPConfigOnOverwrite(oldCfg, newCfg *asset_entity.RDPConfig) {
-	newHasAuthMaterial := newCfg.Password != "" || newCfg.CredentialID != 0
-	if !newHasAuthMaterial {
-		newCfg.Password = oldCfg.Password
-		newCfg.CredentialID = oldCfg.CredentialID
+// applyRDPImportOnOverwrite 覆盖导入：以已有配置为底，只写入导入源拥有的字段；
+// 不在下列清单里的字段（含以后新增的）一律原样保留，不会被覆盖导入静默擦除。
+//
+// 导入源拥有的字段：
+//   - 连接地址 Host、Port、Username、Domain：总是取导入值（Domain 参与去重键，命中的旧资产归一化后同值）。
+//   - 认证组 Password、CredentialID：仅当导入项带密码时覆盖（写入新密码并清空 CredentialID，
+//     避免旧统一凭证遮蔽新密码）；不带密码时整组保留。
+//   - Width、Height：各自仅在导入源给出（非 0）时覆盖。
+//   - Clipboard：仅在导入源明确给出（.rdp 写了 redirectclipboard、Excel 剪贴板列非空）时覆盖。
+//
+// 其余字段（SSHAssetID、Proxy、ProxyChain 等）导入源不拥有，始终保留。
+// 旧资产没有分辨率时补默认分辨率，与新建一致。
+func applyRDPImportOnOverwrite(cfg *asset_entity.RDPConfig, p *rdpImportPayload) {
+	cfg.Host = p.Host
+	cfg.Port = p.Port
+	cfg.Username = p.Username
+	cfg.Domain = p.Domain
+	if p.EncryptedPassword != "" {
+		cfg.Password = p.EncryptedPassword
+		cfg.CredentialID = 0
 	}
-	if newCfg.Width == 0 && oldCfg.Width > 0 {
-		newCfg.Width = oldCfg.Width
+	if p.Width > 0 {
+		cfg.Width = p.Width
 	}
-	if newCfg.Height == 0 && oldCfg.Height > 0 {
-		newCfg.Height = oldCfg.Height
+	if p.Height > 0 {
+		cfg.Height = p.Height
 	}
-	if newCfg.SSHAssetID == 0 {
-		newCfg.SSHAssetID = oldCfg.SSHAssetID
+	if p.Clipboard != nil {
+		cfg.Clipboard = *p.Clipboard
 	}
-	if newCfg.Proxy == nil && oldCfg.Proxy != nil {
-		proxyCopy := *oldCfg.Proxy
-		newCfg.Proxy = &proxyCopy
+	applyRDPDefaultSize(cfg)
+}
+
+// applyRDPDefaultSize 未指定分辨率时补默认 1280×720。
+func applyRDPDefaultSize(cfg *asset_entity.RDPConfig) {
+	if cfg.Width == 0 {
+		cfg.Width = 1280
 	}
-	if (newCfg.ProxyChain == nil || len(newCfg.ProxyChain.Layers) == 0) &&
-		oldCfg.ProxyChain != nil && len(oldCfg.ProxyChain.Layers) > 0 {
-		layersCopy := append([]asset_entity.ProxyChainLayer(nil), oldCfg.ProxyChain.Layers...)
-		newCfg.ProxyChain = &asset_entity.ProxyChainConfig{Layers: layersCopy}
+	if cfg.Height == 0 {
+		cfg.Height = 720
 	}
 }
 

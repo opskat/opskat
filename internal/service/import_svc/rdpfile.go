@@ -142,10 +142,11 @@ func parseRDPFile(content []byte) (parsedRDPEntry, error) {
 	}
 	entry.Width = parseIntProp(props, "desktopwidth")
 	entry.Height = parseIntProp(props, "desktopheight")
-	// redirectclipboard 缺省视为开启（与 mstsc 默认一致）；仅在显式为 0 时关闭
-	entry.Clipboard = true
-	if v, ok := props["redirectclipboard"]; ok && v == "0" {
-		entry.Clipboard = false
+	// redirectclipboard 只有写明时才算导入源指定了剪贴板（显式 0 关闭，其余开启）；
+	// 缺省留空，新建时按默认开启、覆盖时保留已有设置。
+	if v, ok := props["redirectclipboard"]; ok {
+		on := v != "0"
+		entry.Clipboard = &on
 	}
 	if strings.TrimSpace(props["gatewayhostname"]) != "" {
 		entry.Warning = appendWarning(entry.Warning, "包含 RD 网关配置，暂不支持自动导入")
@@ -160,7 +161,7 @@ type parsedRDPEntry struct {
 	Domain    string
 	Width     int
 	Height    int
-	Clipboard bool
+	Clipboard *bool
 	Warning   string
 }
 

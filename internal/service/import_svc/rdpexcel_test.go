@@ -66,7 +66,8 @@ func TestParseRDPExcel(t *testing.T) {
 			So(r.Domain, ShouldEqual, "CORP")
 			So(r.Width, ShouldEqual, 1920)
 			So(r.Height, ShouldEqual, 1080)
-			So(r.Clipboard, ShouldBeFalse)
+			So(r.Clipboard, ShouldNotBeNil)
+			So(*r.Clipboard, ShouldBeFalse)
 		})
 
 		Convey("英文表头别名 + 缺省值", func() {
@@ -78,7 +79,7 @@ func TestParseRDPExcel(t *testing.T) {
 			rows, err := parseRDPExcel(data)
 			So(err, ShouldBeNil)
 			So(rows[0].Host, ShouldEqual, "10.0.0.2")
-			So(rows[0].Clipboard, ShouldBeTrue) // 缺省开启
+			So(rows[0].Clipboard, ShouldBeNil) // 留空即未指定
 		})
 
 		Convey("地址端口与 DOMAIN\\user 统一规范化，独立端口列优先", func() {
@@ -179,12 +180,13 @@ func TestBuildRDPExcelTemplate(t *testing.T) {
 		So(rows[0].Domain, ShouldEqual, "CORP")
 		So(rows[0].Width, ShouldEqual, 1920)
 		So(rows[0].Height, ShouldEqual, 1080)
-		So(rows[0].Clipboard, ShouldBeTrue)
+		So(rows[0].Clipboard, ShouldNotBeNil)
+		So(*rows[0].Clipboard, ShouldBeTrue)
 
 		// 第二行为留空示例：端口/密码等缺省
 		So(rows[1].Port, ShouldEqual, 0)
 		So(rows[1].HasPassword, ShouldBeFalse)
-		So(rows[1].Clipboard, ShouldBeTrue)
+		So(rows[1].Clipboard, ShouldBeNil)
 	})
 }
 

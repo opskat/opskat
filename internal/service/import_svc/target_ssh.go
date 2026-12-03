@@ -96,21 +96,20 @@ func (sshImportTarget) MergeOverwrite(existing *asset_entity.Asset, entry *Parse
 	if !ok || p == nil {
 		return fmt.Errorf("无效的 SSH 导入数据")
 	}
-	oldCfg, err := existing.GetSSHConfig()
+	cfg, err := existing.GetSSHConfig()
 	if err != nil {
 		return fmt.Errorf("读取已有配置失败: %w", err)
 	}
-	newCfg := buildSSHConfigFromPayload(p)
 	// 跳板机引用要到 ResolveReferences 才解析成资产 ID，这里只凭「导入项是否声明了路由」决定取舍，
 	// 保证旧路由在回填前就已被丢弃。
 	importedRouting := p.Proxy != nil || entry.JumpHostRef != ""
-	mergeSSHConfigOnOverwrite(oldCfg, newCfg, importedRouting)
+	applySSHImportOnOverwrite(cfg, p, importedRouting)
 
 	existing.Name = name
 	if groupID != 0 {
 		existing.GroupID = groupID
 	}
-	if err := existing.SetSSHConfig(newCfg); err != nil {
+	if err := existing.SetSSHConfig(cfg); err != nil {
 		return fmt.Errorf("序列化配置失败: %w", err)
 	}
 	return nil
@@ -201,75 +200,50 @@ func buildSSHAssetMap(assets []*asset_entity.Asset) map[string]*asset_entity.Ass
 	return existingMap
 }
 
-// mergeSSHConfigOnOverwrite 覆盖导入时非破坏性地合并已有 SSH 配置与新导入配置。
+// applySSHImportOnOverwrite 覆盖导入：以已有配置为底，只写入导入源拥有的字段；
+// 不在下列清单里的字段（含以后新增的）一律原样保留，不会被覆盖导入静默擦除。
 //
-// 规则：
-//   - 认证材料：当新导入完全不含任何认证材料（密码/凭证/密钥/Agent）时，完整保留旧资产的
-//     认证方式、统一凭证、内联密码、密钥与 Agent 认证配置；当新导入自带认证材料时，以新
-//     认证方式为准，不复活旧 CredentialID / Agent 认证字段（遵守 validateSSHAgentContract
-//     且避免旧凭证遮蔽新导入凭据），在非 Agent 模式下仍补齐缺失的密码/密钥/passphrase。
-//   - 路由（JumpHostID、Proxy、ProxyChain）作为整体取舍：importedRouting 为 true（导入项声明了
-//     跳板机或代理）时整体采用导入路由、丢弃旧路由——运行时 EffectiveProxyChain 只要代理链有层就
-//     忽略 JumpHostID/Proxy，保留旧链会让导入的路由静默失效；导入项不含路由时整体保留旧路由。
-//   - 其余 OpsKat 高级配置：AgentForwarding、AgentForwardSourceID、KeepAliveIntervalSeconds、
-//     RestoreCwdOnReconnect、StartupCommand、Shell 均按「仅当新配置未提供时保留旧值」策略保留，
-//     绝不静默擦除用户在 OpsKat 中维护的高级设置。
-func mergeSSHConfigOnOverwrite(oldCfg, newCfg *asset_entity.SSHConfig, importedRouting bool) {
-	newHasAuthMaterial := newCfg.Password != "" ||
-		newCfg.CredentialID != 0 ||
-		len(newCfg.PrivateKeys) > 0 ||
-		newCfg.AgentSourceID != 0
+// 导入源拥有的字段：
+//   - 连接地址 Host、Port、Username：总是取导入值。
+//   - 认证组：仅当导入项带认证材料（密码或私钥；导入源不产出 Agent 认证）时覆盖——
+//     AuthType 取导入值；CredentialID、AgentSourceID、AgentKeyFingerprint 清空，旧统一凭证 / Agent
+//     不得遮蔽新导入的凭据（也满足 validateSSHAgentContract）；Password、PrivateKeys、
+//     PrivateKeyPassphrase 只覆盖导入项给出的，未给出的沿用旧值。导入项不带认证材料时整组保留。
+//   - 路由组 JumpHostID、Proxy、ProxyChain：作为整体取舍。importedRouting 为 true（导入项声明了
+//     跳板机或代理）时整组换成导入路由——JumpHostID 先清零、由引用回填写入，ProxyChain 清空：运行时
+//     EffectiveProxyChain 只要代理链有层就忽略 JumpHostID/Proxy，保留旧链会让导入的路由静默失效；
+//     否则整组保留。
+//
+// 其余字段（保活间隔、断线恢复目录、启动命令、Agent 转发、Shell 等）导入源不拥有，始终保留。
+func applySSHImportOnOverwrite(cfg *asset_entity.SSHConfig, p *sshImportPayload, importedRouting bool) {
+	cfg.Host = p.Host
+	cfg.Port = p.Port
+	cfg.Username = p.Username
 
-	if !newHasAuthMaterial {
-		newCfg.AuthType = oldCfg.AuthType
-		newCfg.CredentialID = oldCfg.CredentialID
-		newCfg.Password = oldCfg.Password
-		if len(oldCfg.PrivateKeys) > 0 {
-			newCfg.PrivateKeys = append([]string(nil), oldCfg.PrivateKeys...)
+	if p.EncryptedPassword != "" || len(p.PrivateKeys) > 0 {
+		cfg.AuthType = p.AuthType
+		cfg.CredentialID = 0
+		cfg.AgentSourceID = 0
+		cfg.AgentKeyFingerprint = ""
+		if p.EncryptedPassword != "" {
+			cfg.Password = p.EncryptedPassword
 		}
-		newCfg.PrivateKeyPassphrase = oldCfg.PrivateKeyPassphrase
-		newCfg.AgentSourceID = oldCfg.AgentSourceID
-		newCfg.AgentKeyFingerprint = oldCfg.AgentKeyFingerprint
-	} else if newCfg.AuthType != asset_entity.AuthTypeAgent {
-		if newCfg.Password == "" {
-			newCfg.Password = oldCfg.Password
+		if len(p.PrivateKeys) > 0 {
+			cfg.PrivateKeys = append([]string(nil), p.PrivateKeys...)
 		}
-		if newCfg.PrivateKeyPassphrase == "" {
-			newCfg.PrivateKeyPassphrase = oldCfg.PrivateKeyPassphrase
-		}
-		if len(newCfg.PrivateKeys) == 0 && len(oldCfg.PrivateKeys) > 0 {
-			newCfg.PrivateKeys = append([]string(nil), oldCfg.PrivateKeys...)
+		if p.EncryptedPassphrase != "" {
+			cfg.PrivateKeyPassphrase = p.EncryptedPassphrase
 		}
 	}
 
-	if !importedRouting {
-		newCfg.JumpHostID = oldCfg.JumpHostID
-		if oldCfg.Proxy != nil {
-			proxyCopy := *oldCfg.Proxy
-			newCfg.Proxy = &proxyCopy
+	if importedRouting {
+		cfg.JumpHostID = 0
+		cfg.Proxy = nil
+		if p.Proxy != nil {
+			proxyCopy := *p.Proxy
+			cfg.Proxy = &proxyCopy
 		}
-		if oldCfg.ProxyChain != nil && len(oldCfg.ProxyChain.Layers) > 0 {
-			layersCopy := append([]asset_entity.ProxyChainLayer(nil), oldCfg.ProxyChain.Layers...)
-			newCfg.ProxyChain = &asset_entity.ProxyChainConfig{Layers: layersCopy}
-		}
-	}
-	if newCfg.KeepAliveIntervalSeconds == 0 {
-		newCfg.KeepAliveIntervalSeconds = oldCfg.KeepAliveIntervalSeconds
-	}
-	if !newCfg.RestoreCwdOnReconnect {
-		newCfg.RestoreCwdOnReconnect = oldCfg.RestoreCwdOnReconnect
-	}
-	if newCfg.StartupCommand == "" {
-		newCfg.StartupCommand = oldCfg.StartupCommand
-	}
-	if !newCfg.AgentForwarding && oldCfg.AgentForwarding {
-		newCfg.AgentForwarding = true
-		if newCfg.AgentForwardSourceID == 0 {
-			newCfg.AgentForwardSourceID = oldCfg.AgentForwardSourceID
-		}
-	}
-	if newCfg.Shell == "" {
-		newCfg.Shell = oldCfg.Shell
+		cfg.ProxyChain = nil
 	}
 }
 
