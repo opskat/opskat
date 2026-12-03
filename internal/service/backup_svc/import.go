@@ -27,6 +27,9 @@ import (
 )
 
 // Import 导入备份数据（不原地修改入参 data）。
+//
+// 预检通过后，各模块在同一个事务里按依赖顺序导入：被引用的实体（策略组、Agent 来源、凭据、
+// 自定义类型、分组）先于引用它们的资产，端口转发最后；事务提交后才关闭 / 失效受影响资产的连接。
 func Import(ctx context.Context, input *BackupData, opts *ImportOptions, crypto CredentialCrypto) (*ImportResult, error) {
 	if input == nil {
 		return nil, errors.New("备份数据为空")
@@ -36,9 +39,6 @@ func Import(ctx context.Context, input *BackupData, opts *ImportOptions, crypto 
 	if err != nil {
 		return nil, err
 	}
-	result := &ImportResult{}
-	isReplace := opts.Mode != "merge"
-	importInlineSecrets := data.IncludesCredentials && opts.ImportCredentials
 
 	// Agent 预检在写入前执行：重复来源 ID、缺失来源引用和畸形 Agent 字段
 	// 都在任何写入（含 replace 模式的清空）之前拒绝。
@@ -48,365 +48,367 @@ func Import(ctx context.Context, input *BackupData, opts *ImportOptions, crypto 
 		}
 	}
 
-	var replacedAssetIDs []int64
-	var invalidatedAssetIDs []int64
-
+	ic := newImportContext(ctx, data, opts, crypto, secrets)
 	err = db.Ctx(ctx).Transaction(func(tx *gorm.DB) error {
-		// 1. 策略组
-		pgIDMap := make(map[int64]int64)
-		if opts.ImportPolicyGroups {
-			if isReplace {
-				if err := tx.Exec("DELETE FROM policy_groups").Error; err != nil {
-					return fmt.Errorf("清除策略组失败: %w", err)
-				}
-			}
-			for _, pg := range data.PolicyGroups {
-				oldID := pg.ID
-				pg.ID = 0
-				if err := tx.Create(pg).Error; err != nil {
-					return fmt.Errorf("创建策略组 %s 失败: %w", pg.Name, err)
-				}
-				pgIDMap[oldID] = pg.ID
-				result.PolicyGroupsImported++
-			}
-		}
-
-		// 2. SSH Agent 来源（先建来源，再建 Agent 认证资产）
-		agentSourceIDMap := make(map[int64]int64)
-		if opts.ImportAssets {
-			if isReplace && (len(data.Assets) > 0 || len(data.AgentSources) > 0) {
-				if err := tx.Exec("DELETE FROM ssh_agent_sources").Error; err != nil {
-					return fmt.Errorf("清除 SSH Agent 来源失败: %w", err)
-				}
-			}
-			for _, src := range data.AgentSources {
-				oldID := src.ID
-				src.ID = 0
-				if err := tx.Create(src).Error; err != nil {
-					return fmt.Errorf("创建 SSH Agent 来源 %s 失败: %w", src.Name, err)
-				}
-				agentSourceIDMap[oldID] = src.ID
-				result.AgentSourcesImported++
-			}
-		}
-
-		// 3. 凭据
-		credIDMap := make(map[int64]int64)
-		if opts.ImportCredentials {
-			if isReplace {
-				if err := tx.Exec("DELETE FROM credentials").Error; err != nil {
-					return fmt.Errorf("清除凭据失败: %w", err)
-				}
-			}
-			if len(data.Credentials) > 0 {
-				if crypto == nil {
-					return errors.New("导入凭据失败: 缺少加密服务")
-				}
-				for _, bc := range data.Credentials {
-					oldID := bc.ID
-					cred := bc.Credential
-					cred.ID = 0
-					if bc.PlainPassword != "" {
-						encrypted, err := crypto.Encrypt(bc.PlainPassword)
-						if err != nil {
-							return fmt.Errorf("加密密码失败: %w", err)
-						}
-						cred.Password = encrypted
-					}
-					if bc.PlainPrivateKey != "" {
-						encrypted, err := crypto.Encrypt(bc.PlainPrivateKey)
-						if err != nil {
-							return fmt.Errorf("加密私钥失败: %w", err)
-						}
-						cred.PrivateKey = encrypted
-					}
-					if bc.PlainPassphrase != "" {
-						encrypted, err := crypto.Encrypt(bc.PlainPassphrase)
-						if err != nil {
-							return fmt.Errorf("加密 passphrase 失败: %w", err)
-						}
-						cred.Passphrase = encrypted
-					}
-					if err := tx.Create(&cred).Error; err != nil {
-						return fmt.Errorf("创建凭据 %s 失败: %w", cred.Name, err)
-					}
-					credIDMap[oldID] = cred.ID
-					result.CredentialsImported++
-				}
-			}
-		}
-
-		// 4. 自定义类型。以标识（slug）而非自增 ID 跨库引用（Design decision 13），
-		// 不需要像其他实体那样维护 ID 重映射表：replace 模式用备份替换本地类型，但不删
-		// 导入后仍留在本地的活跃资产（status = 1）在用的类型（Design decision 14：不出现
-		// 没有类型的孤儿资产）——备份里有资产时本地资产全被替换，类型随之全部清掉；备份里
-		// 没有资产时本地活跃资产都留下，它们在用的类型保留本地版本。
-		localTypesBySlug := make(map[string]*custom_type_entity.CustomType)
-		if opts.ImportAssets {
-			localAssetsSurvive := !isReplace || len(data.Assets) == 0
-			if isReplace {
-				var wipe *gorm.DB
-				if localAssetsSurvive {
-					wipe = tx.Exec(`DELETE FROM custom_types WHERE slug NOT IN (
-						SELECT json_extract(config, '$.custom_type') FROM assets WHERE type = ? AND status = ? AND json_extract(config, '$.custom_type') IS NOT NULL)`,
-						asset_entity.AssetTypeGeneric, asset_entity.StatusActive)
-				} else {
-					wipe = tx.Exec("DELETE FROM custom_types")
-				}
-				if err := wipe.Error; err != nil {
-					return fmt.Errorf("清除自定义类型失败: %w", err)
-				}
-			}
-			for _, ct := range data.CustomTypes {
-				if err := ct.Validate(); err != nil {
-					return fmt.Errorf("%s: %w", policy.PolicyFmt(ctx,
-						"custom type %s in the backup is invalid", "备份中的自定义类型 %s 无效", ct.Slug), err)
-				}
-				if localAssetsSurvive {
-					var existing custom_type_entity.CustomType
-					err := tx.Where("slug = ?", ct.Slug).First(&existing).Error
-					switch {
-					case err == nil:
-						localTypesBySlug[ct.Slug] = &existing
-						continue // 标识已存在（合并模式，或替换模式下本地资产在用）：保留本地版本
-					case !errors.Is(err, gorm.ErrRecordNotFound):
-						return fmt.Errorf("检查自定义类型 %s 是否存在失败: %w", ct.Slug, err)
-					}
-				}
-				reserved, taken, err := custom_type_svc.CustomType().ReservedSlug(ct.Slug)
-				if err != nil {
-					return fmt.Errorf("检查自定义类型 %s 的标识是否可用失败: %w", ct.Slug, err)
-				}
-				if taken {
-					if reserved.Extension != "" {
-						return errors.New(policy.PolicyFmt(ctx,
-							"custom type %s in the backup has the same identifier as an asset type of extension %s; uninstall that extension, or rename the type on the source machine and export again",
-							"备份中的自定义类型 %s 的标识与扩展 %s 声明的资产类型重名；请先卸载该扩展，或在来源机器上换一个标识后重新导出",
-							ct.Slug, reserved.Extension))
-					}
-					return errors.New(policy.PolicyFmt(ctx,
-						"custom type %s in the backup has the same identifier as a built-in asset type; rename the type on the source machine and export again",
-						"备份中的自定义类型 %s 的标识与内置类型重名；请在来源机器上换一个标识后重新导出", ct.Slug))
-				}
-				newCT := *ct
-				newCT.ID = 0
-				if err := tx.Create(&newCT).Error; err != nil {
-					return fmt.Errorf("创建自定义类型 %s 失败: %w", ct.Slug, err)
-				}
-				result.CustomTypesImported++
-			}
-		}
-		customTypesBySlug := make(map[string]*custom_type_entity.CustomType, len(data.CustomTypes))
-		for _, ct := range data.CustomTypes {
-			customTypesBySlug[ct.Slug] = ct
-		}
-
-		// 5. 分组
-		groupIDMap := make(map[int64]int64)
-		var pgRefs policyGroupRefResolver
-		if opts.ImportAssets {
-			resolver, err := newPolicyGroupRefResolver(ctx, tx, data.PolicyGroups, pgIDMap)
-			if err != nil {
+		ic.tx = tx
+		for _, step := range []func() error{
+			ic.importPolicyGroups,
+			ic.importAgentSources,
+			ic.importCredentials,
+			ic.importCustomTypes,
+			ic.importGroups,
+			ic.importAssets,
+			ic.importForwards,
+			ic.collectCredentialReplacedAssets,
+		} {
+			if err := step(); err != nil {
 				return err
 			}
-			pgRefs = resolver
-			if isReplace && (len(data.Assets) > 0 || len(data.Groups) > 0) {
-				if err := tx.Exec("DELETE FROM groups").Error; err != nil {
-					return fmt.Errorf("清除分组失败: %w", err)
-				}
-			}
-			sortedGroups := sortGroups(data.Groups)
-			for _, g := range sortedGroups {
-				oldID := g.ID
-				g.ID = 0
-				if g.ParentID > 0 {
-					if newID, ok := groupIDMap[g.ParentID]; ok {
-						g.ParentID = newID
-					} else {
-						g.ParentID = 0
-					}
-				}
-				RemapGroupPolicyGroupIDs(g, pgRefs.resolve)
-				if err := tx.Create(g).Error; err != nil {
-					return fmt.Errorf("创建分组 %s 失败: %w", g.Name, err)
-				}
-				groupIDMap[oldID] = g.ID
-				result.GroupsImported++
-			}
 		}
-
-		// 6. 资产
-		assetIDMap := make(map[int64]int64)
-		if opts.ImportAssets && len(data.Assets) > 0 {
-			if isReplace {
-				if err := tx.Model(&asset_entity.Asset{}).
-					Where("status = ?", asset_entity.StatusActive).
-					Pluck("id", &replacedAssetIDs).Error; err != nil {
-					return fmt.Errorf("查询待替换资产失败: %w", err)
-				}
-				if err := tx.Exec("DELETE FROM assets").Error; err != nil {
-					return fmt.Errorf("清除资产失败: %w", err)
-				}
-			}
-
-			for _, a := range data.Assets {
-				oldID := a.ID
-				a.ID = 0
-				if a.GroupID > 0 {
-					if newID, ok := groupIDMap[a.GroupID]; ok {
-						a.GroupID = newID
-					} else {
-						a.GroupID = 0
-					}
-				}
-				remapAssetPolicyGroupIDs(a, pgRefs.resolve)
-				if err := prepareAssetSecretsAndCredsForImport(
-					ctx, a, oldID, secrets, importInlineSecrets,
-					credIDMap, agentSourceIDMap, customTypesBySlug, localTypesBySlug, crypto,
-				); err != nil {
-					return err
-				}
-
-				if err := tx.Create(a).Error; err != nil {
-					return fmt.Errorf("创建资产 %s 失败: %w", a.Name, err)
-				}
-				assetIDMap[oldID] = a.ID
-				result.AssetsImported++
-			}
-
-			// 回填所有资产的跳板机、SSH 隧道与代理链 SSH 引用（映射不到时显式清零）
-			for _, a := range data.Assets {
-				changed, err := remapAssetRefs(ctx, a, assetIDMap)
-				if err != nil {
-					return fmt.Errorf("重映射资产 %s 引用的资产失败: %w", a.Name, err)
-				}
-				if changed {
-					if err := tx.Save(a).Error; err != nil {
-						return fmt.Errorf("更新资产引用失败: %w", err)
-					}
-				}
-			}
-		}
-
-		// 7. 端口转发
-		if opts.ImportForwards {
-			if isReplace {
-				if len(replacedAssetIDs) == 0 {
-					var fwdAssetIDs []int64
-					if err := tx.Model(&forward_entity.ForwardConfig{}).Distinct("asset_id").Pluck("asset_id", &fwdAssetIDs).Error; err != nil {
-						return fmt.Errorf("查询待失效端口转发资产失败: %w", err)
-					}
-					invalidatedAssetIDs = append(invalidatedAssetIDs, fwdAssetIDs...)
-				}
-				if err := tx.Exec("DELETE FROM forward_rules").Error; err != nil {
-					return fmt.Errorf("清除转发规则失败: %w", err)
-				}
-				if err := tx.Exec("DELETE FROM forward_configs").Error; err != nil {
-					return fmt.Errorf("清除转发配置失败: %w", err)
-				}
-			}
-			for _, bf := range data.Forwards {
-				newAssetID, ok := assetIDMap[bf.AssetID]
-				if !ok {
-					continue
-				}
-				config := bf.ForwardConfig
-				config.ID = 0
-				config.AssetID = newAssetID
-				if err := tx.Create(&config).Error; err != nil {
-					return fmt.Errorf("创建转发配置 %s 失败: %w", config.Name, err)
-				}
-				for _, rule := range bf.Rules {
-					rule.ID = 0
-					rule.ConfigID = config.ID
-					if err := tx.Create(rule).Error; err != nil {
-						return fmt.Errorf("创建转发规则失败: %w", err)
-					}
-				}
-				result.ForwardsImported++
-			}
-		}
-
-		// 若替换了凭据但未替换资产，现有活跃资产可能缓存了旧凭据，提交后失效连接池。
-		if isReplace && opts.ImportCredentials && len(replacedAssetIDs) == 0 {
-			var activeIDs []int64
-			if err := tx.Model(&asset_entity.Asset{}).Where("status = ?", asset_entity.StatusActive).Pluck("id", &activeIDs).Error; err != nil {
-				return fmt.Errorf("查询待失效资产失败: %w", err)
-			}
-			invalidatedAssetIDs = append(invalidatedAssetIDs, activeIDs...)
-		}
-
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
 
-	// 事务提交后清理被替换资产的运行中会话与连接池
-	closedSet := make(map[int64]bool, len(replacedAssetIDs))
-	for _, id := range replacedAssetIDs {
-		if id <= 0 || closedSet[id] {
-			continue
-		}
-		closedSet[id] = true
-		assetconn.CloseAsset(ctx, id)
-	}
-	invalidatedSet := make(map[int64]bool, len(invalidatedAssetIDs))
-	for _, id := range invalidatedAssetIDs {
-		if id <= 0 || closedSet[id] || invalidatedSet[id] {
-			continue
-		}
-		invalidatedSet[id] = true
-		assetconn.InvalidateAsset(ctx, id)
-	}
-
-	// 8. 客户端设置透传
-	if opts.ImportShortcuts && len(data.Shortcuts) > 0 {
-		result.Shortcuts = string(data.Shortcuts)
-	}
-	if opts.ImportThemes && len(data.CustomThemes) > 0 {
-		result.CustomThemes = string(data.CustomThemes)
-	}
-
-	return result, nil
+	ic.releaseAffectedAssets()
+	ic.passThroughClientSettings()
+	return ic.result, nil
 }
 
-// prepareAssetSecretsAndCredsForImport remaps the asset's managed credential and SSH agent
-// source references and strips or re-encrypts its secrets through the asset type's
-// BackupCodec. Only values the secret policy identifies as plaintext are transformed; source
-// ciphertext carried verbatim stays as is. Any encryption failure returns an error so plaintext is never written into
+// importContext 是一次导入里各步骤共享的状态：入参、事务、备份 ID 到新 ID 的映射与导入结果。
+// 每个步骤只读它依赖的前序步骤填好的映射，并填好自己负责的那张。
+type importContext struct {
+	ctx     context.Context
+	tx      *gorm.DB
+	data    *BackupData
+	opts    *ImportOptions
+	crypto  CredentialCrypto
+	secrets secretImportPolicy
+	result  *ImportResult
+
+	isReplace           bool
+	importInlineSecrets bool
+
+	pgIDMap          map[int64]int64
+	agentSourceIDMap map[int64]int64
+	credIDMap        map[int64]int64
+	groupIDMap       map[int64]int64
+	assetIDMap       map[int64]int64
+	pgRefs           policyGroupRefResolver
+	// localTypesBySlug 是导入后资产实际绑定的本地类型（保留本地版本的标识）；
+	// customTypesBySlug 是备份自带的类型定义，备份里的值按它解读。
+	localTypesBySlug  map[string]*custom_type_entity.CustomType
+	customTypesBySlug map[string]*custom_type_entity.CustomType
+
+	// replacedAssetIDs 是 replace 模式被清除的活跃资产，提交后关闭其会话与连接池；
+	// invalidatedAssetIDs 是仍在但依赖被替换（凭据、端口转发）的资产，提交后失效连接池。
+	replacedAssetIDs    []int64
+	invalidatedAssetIDs []int64
+}
+
+func newImportContext(ctx context.Context, data *BackupData, opts *ImportOptions, crypto CredentialCrypto, secrets secretImportPolicy) *importContext {
+	return &importContext{
+		ctx:                 ctx,
+		data:                data,
+		opts:                opts,
+		crypto:              crypto,
+		secrets:             secrets,
+		result:              &ImportResult{},
+		isReplace:           opts.Mode != "merge",
+		importInlineSecrets: data.IncludesCredentials && opts.ImportCredentials,
+		pgIDMap:             make(map[int64]int64),
+		agentSourceIDMap:    make(map[int64]int64),
+		credIDMap:           make(map[int64]int64),
+		groupIDMap:          make(map[int64]int64),
+		assetIDMap:          make(map[int64]int64),
+		localTypesBySlug:    make(map[string]*custom_type_entity.CustomType),
+	}
+}
+
+// importPolicyGroups 导入策略组。
+func (ic *importContext) importPolicyGroups() error {
+	if !ic.opts.ImportPolicyGroups {
+		return nil
+	}
+	if ic.isReplace {
+		if err := ic.tx.Exec("DELETE FROM policy_groups").Error; err != nil {
+			return fmt.Errorf("清除策略组失败: %w", err)
+		}
+	}
+	for _, pg := range ic.data.PolicyGroups {
+		oldID := pg.ID
+		pg.ID = 0
+		if err := ic.tx.Create(pg).Error; err != nil {
+			return fmt.Errorf("创建策略组 %s 失败: %w", pg.Name, err)
+		}
+		ic.pgIDMap[oldID] = pg.ID
+		ic.result.PolicyGroupsImported++
+	}
+	return nil
+}
+
+// importAgentSources 导入 SSH Agent 来源（先建来源，再建 Agent 认证资产）。
+func (ic *importContext) importAgentSources() error {
+	if !ic.opts.ImportAssets {
+		return nil
+	}
+	if ic.isReplace && (len(ic.data.Assets) > 0 || len(ic.data.AgentSources) > 0) {
+		if err := ic.tx.Exec("DELETE FROM ssh_agent_sources").Error; err != nil {
+			return fmt.Errorf("清除 SSH Agent 来源失败: %w", err)
+		}
+	}
+	for _, src := range ic.data.AgentSources {
+		oldID := src.ID
+		src.ID = 0
+		if err := ic.tx.Create(src).Error; err != nil {
+			return fmt.Errorf("创建 SSH Agent 来源 %s 失败: %w", src.Name, err)
+		}
+		ic.agentSourceIDMap[oldID] = src.ID
+		ic.result.AgentSourcesImported++
+	}
+	return nil
+}
+
+// importCredentials 导入托管凭据，明文字段用本机加密服务重新加密。
+func (ic *importContext) importCredentials() error {
+	if !ic.opts.ImportCredentials {
+		return nil
+	}
+	if ic.isReplace {
+		if err := ic.tx.Exec("DELETE FROM credentials").Error; err != nil {
+			return fmt.Errorf("清除凭据失败: %w", err)
+		}
+	}
+	if len(ic.data.Credentials) == 0 {
+		return nil
+	}
+	if ic.crypto == nil {
+		return errors.New("导入凭据失败: 缺少加密服务")
+	}
+	for _, bc := range ic.data.Credentials {
+		oldID := bc.ID
+		cred := bc.Credential
+		cred.ID = 0
+		if bc.PlainPassword != "" {
+			encrypted, err := ic.crypto.Encrypt(bc.PlainPassword)
+			if err != nil {
+				return fmt.Errorf("加密密码失败: %w", err)
+			}
+			cred.Password = encrypted
+		}
+		if bc.PlainPrivateKey != "" {
+			encrypted, err := ic.crypto.Encrypt(bc.PlainPrivateKey)
+			if err != nil {
+				return fmt.Errorf("加密私钥失败: %w", err)
+			}
+			cred.PrivateKey = encrypted
+		}
+		if bc.PlainPassphrase != "" {
+			encrypted, err := ic.crypto.Encrypt(bc.PlainPassphrase)
+			if err != nil {
+				return fmt.Errorf("加密 passphrase 失败: %w", err)
+			}
+			cred.Passphrase = encrypted
+		}
+		if err := ic.tx.Create(&cred).Error; err != nil {
+			return fmt.Errorf("创建凭据 %s 失败: %w", cred.Name, err)
+		}
+		ic.credIDMap[oldID] = cred.ID
+		ic.result.CredentialsImported++
+	}
+	return nil
+}
+
+// importCustomTypes 导入自定义类型。以标识（slug）而非自增 ID 跨库引用（Design decision 13），
+// 不需要像其他实体那样维护 ID 重映射表：replace 模式用备份替换本地类型，但不删导入后仍留在
+// 本地的活跃资产（status = 1）在用的类型（Design decision 14：不出现没有类型的孤儿资产）——
+// 备份里有资产时本地资产全被替换，类型随之全部清掉；备份里没有资产时本地活跃资产都留下，
+// 它们在用的类型保留本地版本。
+func (ic *importContext) importCustomTypes() error {
+	if ic.opts.ImportAssets {
+		if err := ic.storeCustomTypes(); err != nil {
+			return err
+		}
+	}
+	ic.customTypesBySlug = make(map[string]*custom_type_entity.CustomType, len(ic.data.CustomTypes))
+	for _, ct := range ic.data.CustomTypes {
+		ic.customTypesBySlug[ct.Slug] = ct
+	}
+	return nil
+}
+
+func (ic *importContext) storeCustomTypes() error {
+	ctx, tx := ic.ctx, ic.tx
+	localAssetsSurvive := !ic.isReplace || len(ic.data.Assets) == 0
+	if ic.isReplace {
+		var wipe *gorm.DB
+		if localAssetsSurvive {
+			wipe = tx.Exec(`DELETE FROM custom_types WHERE slug NOT IN (
+				SELECT json_extract(config, '$.custom_type') FROM assets WHERE type = ? AND status = ? AND json_extract(config, '$.custom_type') IS NOT NULL)`,
+				asset_entity.AssetTypeGeneric, asset_entity.StatusActive)
+		} else {
+			wipe = tx.Exec("DELETE FROM custom_types")
+		}
+		if err := wipe.Error; err != nil {
+			return fmt.Errorf("清除自定义类型失败: %w", err)
+		}
+	}
+	for _, ct := range ic.data.CustomTypes {
+		if err := ct.Validate(); err != nil {
+			return fmt.Errorf("%s: %w", policy.PolicyFmt(ctx,
+				"custom type %s in the backup is invalid", "备份中的自定义类型 %s 无效", ct.Slug), err)
+		}
+		if localAssetsSurvive {
+			var existing custom_type_entity.CustomType
+			err := tx.Where("slug = ?", ct.Slug).First(&existing).Error
+			switch {
+			case err == nil:
+				ic.localTypesBySlug[ct.Slug] = &existing
+				continue // 标识已存在（合并模式，或替换模式下本地资产在用）：保留本地版本
+			case !errors.Is(err, gorm.ErrRecordNotFound):
+				return fmt.Errorf("检查自定义类型 %s 是否存在失败: %w", ct.Slug, err)
+			}
+		}
+		reserved, taken, err := custom_type_svc.CustomType().ReservedSlug(ct.Slug)
+		if err != nil {
+			return fmt.Errorf("检查自定义类型 %s 的标识是否可用失败: %w", ct.Slug, err)
+		}
+		if taken {
+			if reserved.Extension != "" {
+				return errors.New(policy.PolicyFmt(ctx,
+					"custom type %s in the backup has the same identifier as an asset type of extension %s; uninstall that extension, or rename the type on the source machine and export again",
+					"备份中的自定义类型 %s 的标识与扩展 %s 声明的资产类型重名；请先卸载该扩展，或在来源机器上换一个标识后重新导出",
+					ct.Slug, reserved.Extension))
+			}
+			return errors.New(policy.PolicyFmt(ctx,
+				"custom type %s in the backup has the same identifier as a built-in asset type; rename the type on the source machine and export again",
+				"备份中的自定义类型 %s 的标识与内置类型重名；请在来源机器上换一个标识后重新导出", ct.Slug))
+		}
+		newCT := *ct
+		newCT.ID = 0
+		if err := tx.Create(&newCT).Error; err != nil {
+			return fmt.Errorf("创建自定义类型 %s 失败: %w", ct.Slug, err)
+		}
+		ic.result.CustomTypesImported++
+	}
+	return nil
+}
+
+// importGroups 导入分组（父分组先于子分组），并准备资产与分组共用的策略组引用解析。
+func (ic *importContext) importGroups() error {
+	if !ic.opts.ImportAssets {
+		return nil
+	}
+	resolver, err := newPolicyGroupRefResolver(ic.ctx, ic.tx, ic.data.PolicyGroups, ic.pgIDMap)
+	if err != nil {
+		return err
+	}
+	ic.pgRefs = resolver
+	if ic.isReplace && (len(ic.data.Assets) > 0 || len(ic.data.Groups) > 0) {
+		if err := ic.tx.Exec("DELETE FROM groups").Error; err != nil {
+			return fmt.Errorf("清除分组失败: %w", err)
+		}
+	}
+	for _, g := range sortGroups(ic.data.Groups) {
+		oldID := g.ID
+		g.ID = 0
+		if g.ParentID > 0 {
+			if newID, ok := ic.groupIDMap[g.ParentID]; ok {
+				g.ParentID = newID
+			} else {
+				g.ParentID = 0
+			}
+		}
+		RemapGroupPolicyGroupIDs(g, ic.pgRefs.resolve)
+		if err := ic.tx.Create(g).Error; err != nil {
+			return fmt.Errorf("创建分组 %s 失败: %w", g.Name, err)
+		}
+		ic.groupIDMap[oldID] = g.ID
+		ic.result.GroupsImported++
+	}
+	return nil
+}
+
+// importAssets 导入资产：先逐个建好（分组、策略组、凭据与 Agent 来源引用已能映射），
+// 全部建好后再回填资产之间的引用。
+func (ic *importContext) importAssets() error {
+	if !ic.opts.ImportAssets || len(ic.data.Assets) == 0 {
+		return nil
+	}
+	if ic.isReplace {
+		if err := ic.tx.Model(&asset_entity.Asset{}).
+			Where("status = ?", asset_entity.StatusActive).
+			Pluck("id", &ic.replacedAssetIDs).Error; err != nil {
+			return fmt.Errorf("查询待替换资产失败: %w", err)
+		}
+		if err := ic.tx.Exec("DELETE FROM assets").Error; err != nil {
+			return fmt.Errorf("清除资产失败: %w", err)
+		}
+	}
+
+	for _, a := range ic.data.Assets {
+		oldID := a.ID
+		a.ID = 0
+		if a.GroupID > 0 {
+			if newID, ok := ic.groupIDMap[a.GroupID]; ok {
+				a.GroupID = newID
+			} else {
+				a.GroupID = 0
+			}
+		}
+		remapAssetPolicyGroupIDs(a, ic.pgRefs.resolve)
+		if err := ic.prepareAssetForStore(a, oldID); err != nil {
+			return err
+		}
+		if err := ic.tx.Create(a).Error; err != nil {
+			return fmt.Errorf("创建资产 %s 失败: %w", a.Name, err)
+		}
+		ic.assetIDMap[oldID] = a.ID
+		ic.result.AssetsImported++
+	}
+
+	// 回填所有资产的跳板机、SSH 隧道与代理链 SSH 引用（映射不到时显式清零）
+	for _, a := range ic.data.Assets {
+		changed, err := remapAssetRefs(ic.ctx, a, ic.assetIDMap)
+		if err != nil {
+			return fmt.Errorf("重映射资产 %s 引用的资产失败: %w", a.Name, err)
+		}
+		if changed {
+			if err := ic.tx.Save(a).Error; err != nil {
+				return fmt.Errorf("更新资产引用失败: %w", err)
+			}
+		}
+	}
+	return nil
+}
+
+// prepareAssetForStore remaps the asset's managed credential and SSH agent source references
+// and strips or re-encrypts its secrets through the asset type's BackupCodec. Only values the
+// secret policy identifies as plaintext are transformed; source ciphertext carried verbatim
+// stays as is. Any encryption failure returns an error so plaintext is never written into
 // SQLite.
 //
 // Values in the backup are read against the backup's own custom types; the asset is stored
 // against the type it ends up bound to (the surviving local version in merge mode, otherwise
 // the one imported from the backup).
-func prepareAssetSecretsAndCredsForImport(
-	ctx context.Context,
-	a *asset_entity.Asset,
-	oldID int64,
-	secrets secretImportPolicy,
-	importInlineSecrets bool,
-	credIDMap map[int64]int64,
-	agentSourceIDMap map[int64]int64,
-	customTypesBySlug map[string]*custom_type_entity.CustomType,
-	localTypesBySlug map[string]*custom_type_entity.CustomType,
-	crypto CredentialCrypto,
-) error {
+func (ic *importContext) prepareAssetForStore(a *asset_entity.Asset, oldID int64) error {
+	ctx, secrets := ic.ctx, ic.secrets
 	backupOpts := assettype.BackupCodecOptions{
 		CustomType: func(slug string) (*custom_type_entity.CustomType, error) {
-			return customTypesBySlug[slug], nil
+			return ic.customTypesBySlug[slug], nil
 		},
 	}
 	storeOpts := assettype.BackupCodecOptions{
 		CustomType: func(slug string) (*custom_type_entity.CustomType, error) {
-			if local, ok := localTypesBySlug[slug]; ok {
+			if local, ok := ic.localTypesBySlug[slug]; ok {
 				return local, nil
 			}
-			return customTypesBySlug[slug], nil
+			return ic.customTypesBySlug[slug], nil
 		},
 	}
 
-	if !importInlineSecrets {
+	if !ic.importInlineSecrets {
 		stripOpts := backupOpts
 		stripOpts.Strip = true
 		strip := func(assettype.BackupSecret, string) (string, error) { return "", nil }
@@ -421,7 +423,7 @@ func prepareAssetSecretsAndCredsForImport(
 	if err := visitAssetRefs(a, func(ref assettype.BackupRef) int64 {
 		switch ref.Kind {
 		case assettype.BackupRefCredential:
-			if newID, ok := credIDMap[ref.ID]; ok {
+			if newID, ok := ic.credIDMap[ref.ID]; ok {
 				return newID
 			}
 			if secrets.keepsCredentialRef(a.Type) {
@@ -430,7 +432,7 @@ func prepareAssetSecretsAndCredsForImport(
 			return 0
 		case assettype.BackupRefAgentSource:
 			// precheckAgentSources 已保证引用的来源都在备份里。
-			return agentSourceIDMap[ref.ID]
+			return ic.agentSourceIDMap[ref.ID]
 		default:
 			return ref.ID
 		}
@@ -438,15 +440,103 @@ func prepareAssetSecretsAndCredsForImport(
 		return fmt.Errorf("重映射资产 %s 的凭据与 SSH Agent 来源引用失败: %w", a.Name, err)
 	}
 	encrypt := func(_ assettype.BackupSecret, plain string) (string, error) {
-		if crypto == nil {
+		if ic.crypto == nil {
 			return "", errors.New("缺少加密服务")
 		}
-		return crypto.Encrypt(plain)
+		return ic.crypto.Encrypt(plain)
 	}
 	if err := visitAssetSecrets(ctx, a, storeOpts, secrets.visitor(a.Type, oldID, encrypt)); err != nil {
 		return fmt.Errorf("重新加密资产 %s 的密钥字段失败: %w", a.Name, err)
 	}
 	return nil
+}
+
+// importForwards 导入端口转发；只导入所属资产也随本次导入的配置。
+func (ic *importContext) importForwards() error {
+	if !ic.opts.ImportForwards {
+		return nil
+	}
+	tx := ic.tx
+	if ic.isReplace {
+		if len(ic.replacedAssetIDs) == 0 {
+			var fwdAssetIDs []int64
+			if err := tx.Model(&forward_entity.ForwardConfig{}).Distinct("asset_id").Pluck("asset_id", &fwdAssetIDs).Error; err != nil {
+				return fmt.Errorf("查询待失效端口转发资产失败: %w", err)
+			}
+			ic.invalidatedAssetIDs = append(ic.invalidatedAssetIDs, fwdAssetIDs...)
+		}
+		if err := tx.Exec("DELETE FROM forward_rules").Error; err != nil {
+			return fmt.Errorf("清除转发规则失败: %w", err)
+		}
+		if err := tx.Exec("DELETE FROM forward_configs").Error; err != nil {
+			return fmt.Errorf("清除转发配置失败: %w", err)
+		}
+	}
+	for _, bf := range ic.data.Forwards {
+		newAssetID, ok := ic.assetIDMap[bf.AssetID]
+		if !ok {
+			continue
+		}
+		config := bf.ForwardConfig
+		config.ID = 0
+		config.AssetID = newAssetID
+		if err := tx.Create(&config).Error; err != nil {
+			return fmt.Errorf("创建转发配置 %s 失败: %w", config.Name, err)
+		}
+		for _, rule := range bf.Rules {
+			rule.ID = 0
+			rule.ConfigID = config.ID
+			if err := tx.Create(rule).Error; err != nil {
+				return fmt.Errorf("创建转发规则失败: %w", err)
+			}
+		}
+		ic.result.ForwardsImported++
+	}
+	return nil
+}
+
+// collectCredentialReplacedAssets 在替换了凭据但未替换资产时，记下现有活跃资产：它们可能
+// 缓存了旧凭据，提交后要失效连接池。
+func (ic *importContext) collectCredentialReplacedAssets() error {
+	if !ic.isReplace || !ic.opts.ImportCredentials || len(ic.replacedAssetIDs) > 0 {
+		return nil
+	}
+	var activeIDs []int64
+	if err := ic.tx.Model(&asset_entity.Asset{}).Where("status = ?", asset_entity.StatusActive).Pluck("id", &activeIDs).Error; err != nil {
+		return fmt.Errorf("查询待失效资产失败: %w", err)
+	}
+	ic.invalidatedAssetIDs = append(ic.invalidatedAssetIDs, activeIDs...)
+	return nil
+}
+
+// releaseAffectedAssets 在事务提交后关闭被替换资产的运行中会话与连接池，并失效依赖被替换的资产。
+func (ic *importContext) releaseAffectedAssets() {
+	closedSet := make(map[int64]bool, len(ic.replacedAssetIDs))
+	for _, id := range ic.replacedAssetIDs {
+		if id <= 0 || closedSet[id] {
+			continue
+		}
+		closedSet[id] = true
+		assetconn.CloseAsset(ic.ctx, id)
+	}
+	invalidatedSet := make(map[int64]bool, len(ic.invalidatedAssetIDs))
+	for _, id := range ic.invalidatedAssetIDs {
+		if id <= 0 || closedSet[id] || invalidatedSet[id] {
+			continue
+		}
+		invalidatedSet[id] = true
+		assetconn.InvalidateAsset(ic.ctx, id)
+	}
+}
+
+// passThroughClientSettings 把客户端设置（快捷键、自定义主题）原样交回前端应用。
+func (ic *importContext) passThroughClientSettings() {
+	if ic.opts.ImportShortcuts && len(ic.data.Shortcuts) > 0 {
+		ic.result.Shortcuts = string(ic.data.Shortcuts)
+	}
+	if ic.opts.ImportThemes && len(ic.data.CustomThemes) > 0 {
+		ic.result.CustomThemes = string(ic.data.CustomThemes)
+	}
 }
 
 func cloneBackupData(src *BackupData) *BackupData {
