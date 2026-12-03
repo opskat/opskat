@@ -409,3 +409,41 @@ func TestExistingRDPAssetMapLegacyDomainUser(t *testing.T) {
 		So(result.Success, ShouldEqual, 0)
 	})
 }
+
+func TestRDPFilePreviewItems(t *testing.T) {
+	Convey(".rdp 预览条目的连接摘要与资产类型", t, func() {
+		assetRepo, _ := setupMemoryRepos(t)
+		existing := &asset_entity.Asset{ID: 1, Name: "old", Type: asset_entity.AssetTypeRDP, Status: asset_entity.StatusActive}
+		So(existing.SetRDPConfig(&asset_entity.RDPConfig{Host: "10.1.1.1", Port: 3389, Domain: "CORP", Username: "ops"}), ShouldBeNil)
+		assetRepo.assets = []*asset_entity.Asset{existing}
+		assetRepo.nextID = 2
+
+		preview, err := runPreview(context.Background(), SourceIDRDPFile, []SourceFile{
+			{Name: "known.rdp", Content: []byte("full address:s:10.1.1.1\nusername:s:CORP\\ops\n")},
+			{Name: "new.rdp", Content: []byte("full address:s:10.1.1.2:3390\nusername:s:admin\n")},
+			{Name: "broken.rdp", Content: []byte("username:s:admin\n")},
+		})
+		So(err, ShouldBeNil)
+		So(preview.Items, ShouldHaveLength, 3)
+
+		known := preview.Items[0]
+		So(known.AssetType, ShouldEqual, asset_entity.AssetTypeRDP)
+		So(known.Host, ShouldEqual, "10.1.1.1")
+		So(known.Port, ShouldEqual, 3389)
+		So(known.Username, ShouldEqual, "ops")
+		So(known.AuthType, ShouldEqual, asset_entity.AuthTypePassword)
+		So(known.Exists, ShouldBeTrue)
+
+		fresh := preview.Items[1]
+		So(fresh.Host, ShouldEqual, "10.1.1.2")
+		So(fresh.Port, ShouldEqual, 3390)
+		So(fresh.Exists, ShouldBeFalse)
+
+		broken := preview.Items[2]
+		So(broken.AssetType, ShouldEqual, asset_entity.AssetTypeRDP)
+		So(broken.Reason, ShouldNotBeEmpty)
+		So(broken.Host, ShouldEqual, "")
+		So(broken.AuthType, ShouldEqual, "")
+		So(broken.Exists, ShouldBeFalse)
+	})
+}
