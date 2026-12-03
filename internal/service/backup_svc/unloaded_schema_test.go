@@ -64,12 +64,25 @@ func TestBackup_DatabaseDriverNotLoaded(t *testing.T) {
 		ctx := setupFullBackupTest(t)
 		seedWalletDB(t, ctx, local)
 
-		data, err := Export(ctx, &ExportOptions{IncludeCredentials: false}, nil)
+		data, err := Export(ctx, &ExportOptions{IncludeCredentials: false}, local)
 		require.NoError(t, err)
 		cfg, err := data.Assets[0].GetDatabaseConfig()
 		require.NoError(t, err)
 		assert.Empty(t, cfg.Password)
+		assert.NotContains(t, cfg.DriverOptions, "wallet_secret", "local ciphertext must not leave the machine")
 		assert.Equal(t, "ORCL", cfg.DriverOptions["service_name"])
+	})
+
+	t.Run("export cannot classify driver options without the local key", func(t *testing.T) {
+		ctx := setupFullBackupTest(t)
+		seedWalletDB(t, ctx, local)
+
+		_, err := Export(ctx, &ExportOptions{IncludeCredentials: false}, nil)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "ora")
+
+		_, err = Export(ctx, &ExportOptions{IncludeCredentials: false}, failingEncryptCrypto{})
+		require.Error(t, err, "an unusable local key must not make local ciphertext look like plain config")
 	})
 
 	t.Run("restoring a plaintext backup without the driver never persists plaintext", func(t *testing.T) {

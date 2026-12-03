@@ -247,3 +247,30 @@ func TestBackupConfigWritersPreserveConcurrentUnrelatedFields(t *testing.T) {
 		t.Fatalf("ClearWebDAVConfig clobbered unrelated fields: %+v", cfg)
 	}
 }
+
+// A backup without credentials still needs the local key: Export uses it to tell this
+// machine's ciphertext from plain config in values it cannot classify.
+func TestExportToFileWithoutCredentialsPassesLocalKey(t *testing.T) {
+	initBootstrapForSystemTest(t)
+	s := New(t.Context(), SkillContent{})
+
+	prevDialog := saveBackupFileDialog
+	prevExport := exportBackupData
+	t.Cleanup(func() {
+		saveBackupFileDialog = prevDialog
+		exportBackupData = prevExport
+	})
+	saveBackupFileDialog = func(context.Context, wailsRuntime.SaveDialogOptions) (string, error) { return "", nil }
+
+	var got backup_svc.CredentialCrypto
+	exportBackupData = func(_ context.Context, _ *backup_svc.ExportOptions, crypto backup_svc.CredentialCrypto) (*backup_svc.BackupData, error) {
+		got = crypto
+		return &backup_svc.BackupData{Version: backup_svc.BackupFormatVersion}, nil
+	}
+	if _, err := s.ExportToFile("", backup_svc.ExportOptions{IncludeCredentials: false}); err != nil {
+		t.Fatalf("ExportToFile: %v", err)
+	}
+	if got == nil {
+		t.Fatalf("Export must receive the local credential crypto even without credentials")
+	}
+}

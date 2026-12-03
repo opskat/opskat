@@ -383,24 +383,30 @@ func (h *genericHandler) VisitBackupSecrets(ctx context.Context, a *asset_entity
 	if err != nil {
 		return err
 	}
-	if ct != nil && len(cfg.Values) > 0 {
-		for _, f := range ct.Fields {
-			if !f.Secret {
-				continue
-			}
-			v, ok := cfg.Values[f.Name]
-			if !ok || v.CredentialID > 0 || v.Value == "" {
-				continue
-			}
-			next, visitErr := fn(BackupSecret{Field: "values." + f.Name, V1Plaintext: true}, v.Value)
-			if visitErr != nil {
-				return fmt.Errorf("field values.%s: %w", f.Name, visitErr)
-			}
-			if next != v.Value {
-				v.Value = next
-				cfg.Values[f.Name] = v
-				changed = true
-			}
+	// Without the custom type the secret fields are unknown, so every value is visited as
+	// Unclassified; otherwise only the fields the type declares secret are visited.
+	names := make([]string, 0, len(cfg.Values))
+	for name := range cfg.Values {
+		if ct == nil {
+			names = append(names, name)
+		} else if f, ok := ct.FieldByName(name); ok && f.Secret {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	for _, name := range names {
+		v := cfg.Values[name]
+		if v.CredentialID > 0 || v.Value == "" {
+			continue
+		}
+		next, visitErr := fn(BackupSecret{Field: "values." + name, V1Plaintext: true, Unclassified: ct == nil}, v.Value)
+		if visitErr != nil {
+			return fmt.Errorf("field values.%s: %w", name, visitErr)
+		}
+		if next != v.Value {
+			v.Value = next
+			cfg.Values[name] = v
+			changed = true
 		}
 	}
 	if !changed {

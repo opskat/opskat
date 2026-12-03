@@ -87,12 +87,7 @@ func (s *System) ExportToFile(password string, opts backup_svc.ExportOptions) (s
 		return "", fmt.Errorf("包含凭据时必须设置备份密码")
 	}
 
-	var crypto backup_svc.CredentialCrypto
-	if opts.IncludeCredentials {
-		crypto = credential_svc.Default()
-	}
-
-	data, err := exportBackupData(i18n.Ctx(s.requestCtx(), s.Lang()), &opts, crypto)
+	data, err := exportBackupData(i18n.Ctx(s.requestCtx(), s.Lang()), &opts, credential_svc.Default())
 	if err != nil {
 		return "", err
 	}
@@ -320,13 +315,8 @@ func (s *System) ExportToGist(password, token, gistID string, opts backup_svc.Ex
 	if password == "" {
 		return nil, fmt.Errorf("备份到 Gist 必须设置备份密码")
 	}
-	var crypto backup_svc.CredentialCrypto
-	if opts.IncludeCredentials {
-		crypto = credential_svc.Default()
-	}
-
 	reqCtx := s.requestCtx()
-	data, err := exportBackupData(i18n.Ctx(reqCtx, s.Lang()), &opts, crypto)
+	data, err := exportBackupData(i18n.Ctx(reqCtx, s.Lang()), &opts, credential_svc.Default())
 	if err != nil {
 		return nil, err
 	}
@@ -532,13 +522,8 @@ func (s *System) ExportToWebDAV(password string, opts backup_svc.ExportOptions) 
 		return nil, err
 	}
 
-	var crypto backup_svc.CredentialCrypto
-	if opts.IncludeCredentials {
-		crypto = credential_svc.Default()
-	}
-
 	reqCtx := s.requestCtx()
-	data, err := exportBackupData(i18n.Ctx(reqCtx, s.Lang()), &opts, crypto)
+	data, err := exportBackupData(i18n.Ctx(reqCtx, s.Lang()), &opts, credential_svc.Default())
 	if err != nil {
 		return nil, err
 	}

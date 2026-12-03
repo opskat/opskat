@@ -547,14 +547,9 @@ func cloneBackupData(src *BackupData) *BackupData {
 		}
 	}
 	if src.SecretLayouts != nil {
-		out.SecretLayouts = make(map[int64]*BackupSecretLayout, len(src.SecretLayouts))
-		for id, l := range src.SecretLayouts {
-			if l != nil {
-				out.SecretLayouts[id] = &BackupSecretLayout{
-					Plaintext: slices.Clone(l.Plaintext),
-					Opaque:    slices.Clone(l.Opaque),
-				}
-			}
+		out.SecretLayouts = make(map[int64][]string, len(src.SecretLayouts))
+		for id, fields := range src.SecretLayouts {
+			out.SecretLayouts[id] = slices.Clone(fields)
 		}
 	}
 	if src.CustomTypes != nil {
