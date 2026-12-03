@@ -503,6 +503,7 @@ func (s *System) ClearWebDAVConfig() error {
 		cfg.WebDAVUsername = ""
 		cfg.WebDAVPassword = ""
 		cfg.WebDAVToken = ""
+		cfg.WebDAVMoveUnsupportedURL = ""
 		clearWebDAVExportDefaults(cfg)
 	}); err != nil {
 		return err
@@ -511,14 +512,31 @@ func (s *System) ClearWebDAVConfig() error {
 	return nil
 }
 
-// TestWebDAVConfig 用入参里的字段测试 WebDAV 目录连通性与写权限。
+// TestWebDAVConfig 用入参里的字段测试 WebDAV 目录连通性与写权限，并探测是否支持 MOVE。
 // 完全使用入参字段，不再回退到已存配置——前端已回填明文凭据。
-func (s *System) TestWebDAVConfig(in WebDAVSaveInput) error {
+// MOVE 的明确答复按地址记进配置：自动备份设置据此拒绝勾选不支持 MOVE 的服务器（见 webdavTarget.Validate）。
+func (s *System) TestWebDAVConfig(in WebDAVSaveInput) (*backup_svc.WebDAVTestResult, error) {
 	svcCfg := in.toServiceConfig()
 	if err := backup_svc.ValidateWebDAVConfig(svcCfg); err != nil {
-		return err
+		return nil, err
 	}
-	return backup_svc.TestWebDAVConnectionContext(s.requestCtx(), svcCfg)
+	ctx := s.requestCtx()
+	res, err := backup_svc.TestWebDAVConnectionContext(ctx, svcCfg)
+	if err != nil {
+		logger.Ctx(ctx).Warn("WebDAV connection test failed", zap.Error(err))
+		return nil, err
+	}
+	logger.Ctx(ctx).Info("WebDAV connection test passed", zap.Bool("moveSupported", res.MoveSupported))
+	if err := bootstrap.UpdateConfig(func(cfg *bootstrap.AppConfig) {
+		if !res.MoveSupported {
+			cfg.WebDAVMoveUnsupportedURL = svcCfg.URL
+		} else if cfg.WebDAVMoveUnsupportedURL == svcCfg.URL {
+			cfg.WebDAVMoveUnsupportedURL = ""
+		}
+	}); err != nil {
+		return nil, err
+	}
+	return res, nil
 }
 
 // ListWebDAVBackups 列出 WebDAV 目录中的 OpsKat 备份。

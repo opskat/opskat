@@ -381,8 +381,9 @@ func TestTestWebDAVConnectionVerifiesWriteCapability(t *testing.T) {
 			defer srv.Close()
 
 			cfg := WebDAVConfig{URL: srv.URL + "/dav/opskat/"}
-			err := TestWebDAVConnectionContext(context.Background(), cfg)
+			res, err := TestWebDAVConnectionContext(context.Background(), cfg)
 			So(err, ShouldBeNil)
+			So(res.MoveSupported, ShouldBeTrue)
 			So(mkcolHits, ShouldEqual, 1)
 			So(putHits, ShouldEqual, 1)
 			So(moveHits, ShouldEqual, 1)
@@ -414,10 +415,57 @@ func TestTestWebDAVConnectionVerifiesWriteCapability(t *testing.T) {
 			defer srv.Close()
 
 			cfg := WebDAVConfig{URL: srv.URL + "/dav/opskat/"}
-			err := TestWebDAVConnectionContext(context.Background(), cfg)
+			_, err := TestWebDAVConnectionContext(context.Background(), cfg)
 			So(err, ShouldNotBeNil)
 			So(err.Error(), ShouldContainSubstring, "MOVE")
 			So(deletedPaths, ShouldResemble, []string{putPath})
+		})
+
+		Convey("passes but reports MOVE unsupported when the server answers MOVE with 405 or 501, and removes the probe", func() {
+			for _, moveStatus := range []int{http.StatusMethodNotAllowed, http.StatusNotImplemented} {
+				var deletedPaths []string
+				var putPath string
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					switch r.Method {
+					case "MKCOL":
+						w.WriteHeader(http.StatusCreated)
+					case "PUT":
+						putPath = r.URL.Path
+						w.WriteHeader(http.StatusCreated)
+					case "MOVE":
+						w.WriteHeader(moveStatus)
+					case "DELETE":
+						deletedPaths = append(deletedPaths, r.URL.Path)
+						w.WriteHeader(http.StatusNoContent)
+					default:
+						w.WriteHeader(http.StatusMethodNotAllowed)
+					}
+				}))
+
+				cfg := WebDAVConfig{URL: srv.URL + "/dav/opskat/"}
+				res, err := TestWebDAVConnectionContext(context.Background(), cfg)
+				srv.Close()
+				So(err, ShouldBeNil)
+				So(res.MoveSupported, ShouldBeFalse)
+				So(deletedPaths, ShouldResemble, []string{putPath})
+			}
+		})
+
+		Convey("still fails when MOVE is unsupported and the probe can't be deleted", func() {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.Method {
+				case "MKCOL", "PUT":
+					w.WriteHeader(http.StatusCreated)
+				default: // MOVE 与 DELETE 都不支持
+					w.WriteHeader(http.StatusMethodNotAllowed)
+				}
+			}))
+			defer srv.Close()
+
+			cfg := WebDAVConfig{URL: srv.URL + "/dav/opskat/"}
+			_, err := TestWebDAVConnectionContext(context.Background(), cfg)
+			So(err, ShouldNotBeNil)
+			So(err.Error(), ShouldContainSubstring, "cleanup failed")
 		})
 
 		Convey("reports failure when PUT is rejected (e.g. read-only server)", func() {
@@ -436,7 +484,7 @@ func TestTestWebDAVConnectionVerifiesWriteCapability(t *testing.T) {
 			defer srv.Close()
 
 			cfg := WebDAVConfig{URL: srv.URL + "/dav/opskat/"}
-			err := TestWebDAVConnectionContext(context.Background(), cfg)
+			_, err := TestWebDAVConnectionContext(context.Background(), cfg)
 			So(err, ShouldNotBeNil)
 			So(err.Error(), ShouldContainSubstring, fmt.Sprintf("HTTP %d", http.StatusForbidden))
 		})
@@ -448,7 +496,7 @@ func TestTestWebDAVConnectionVerifiesWriteCapability(t *testing.T) {
 			defer srv.Close()
 
 			cfg := WebDAVConfig{URL: srv.URL + "/dav/opskat/"}
-			err := TestWebDAVConnectionContext(context.Background(), cfg)
+			_, err := TestWebDAVConnectionContext(context.Background(), cfg)
 			So(err, ShouldNotBeNil)
 			So(err.Error(), ShouldContainSubstring, "create directory failed")
 		})
@@ -472,7 +520,7 @@ func TestTestWebDAVConnectionVerifiesWriteCapability(t *testing.T) {
 			defer srv.Close()
 
 			cfg := WebDAVConfig{URL: srv.URL + "/dav/opskat/"}
-			err := TestWebDAVConnectionContext(context.Background(), cfg)
+			_, err := TestWebDAVConnectionContext(context.Background(), cfg)
 			So(err, ShouldNotBeNil)
 			So(err.Error(), ShouldContainSubstring, "cleanup failed")
 		})

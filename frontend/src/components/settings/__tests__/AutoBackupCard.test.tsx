@@ -255,6 +255,28 @@ describe("AutoBackupCard", () => {
     );
   });
 
+  it("surfaces the backend's reason when it rejects the settings, keeping the edits", async () => {
+    const reason =
+      "This WebDAV server doesn't support MOVE, which automatic backup needs (manual backup and restore still work).";
+    vi.mocked(GetAutoBackupSettings).mockResolvedValue(settings({ enabled: false, targets: ["webdav"], localDir: "" }));
+    vi.mocked(SaveAutoBackupSettings).mockRejectedValue(reason);
+    await renderCard();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("switch", { name: "autoBackup.enable" }));
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /autoBackup.save/ }));
+    });
+
+    expect(SaveAutoBackupSettings).toHaveBeenCalledWith(
+      expect.objectContaining({ enabled: true, targets: ["webdav"] })
+    );
+    expect(toast.error).toHaveBeenCalledWith(`autoBackup.saveFailed: ${reason}`);
+    expect(notifySuccessMock).not.toHaveBeenCalled();
+    expect(screen.getByRole("switch", { name: "autoBackup.enable" })).toBeChecked();
+  });
+
   it("runs a backup now and refreshes the status", async () => {
     vi.mocked(GetAutoBackupSettings).mockResolvedValue(settings());
     vi.mocked(RunAutoBackupNow).mockResolvedValue(undefined);

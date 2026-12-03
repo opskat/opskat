@@ -222,7 +222,7 @@ describe("BackupSection unified destinations & snapshot restore", () => {
 
   it("configures WebDAV via modal dialog and confirms before clearing", async () => {
     const user = userEvent.setup();
-    vi.mocked(TestWebDAVConfig).mockResolvedValue(undefined);
+    vi.mocked(TestWebDAVConfig).mockResolvedValue(new backup_svc.WebDAVTestResult({ moveSupported: true }));
     vi.mocked(SaveWebDAVConfig).mockResolvedValue(undefined);
     vi.mocked(ClearWebDAVConfig).mockResolvedValue(undefined);
 

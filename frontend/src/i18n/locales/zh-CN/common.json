@@ -1654,6 +1654,7 @@
       "export_failed": "生成备份失败",
       "encrypt_failed": "加密备份失败",
       "disabled": "自动备份未开启",
+      "webdav_move_unsupported": "WebDAV 服务器不支持 MOVE，没法用来自动备份",
       "credential_undecryptable": "这个凭据无法解密（请到「密钥管理」中删除它，或重新填写密码/私钥）"
     }
   },
@@ -1768,6 +1769,7 @@
     "webdavSaved": "WebDAV 配置已保存",
     "webdavTest": "测试连接",
     "webdavTestSuccess": "WebDAV 连接成功",
+    "webdavMoveUnsupported": "连接成功，但这台服务器不支持 MOVE：手动备份和恢复照常可用，自动备份用不了。",
     "webdavClear": "清除",
     "webdavCleared": "WebDAV 配置已清除",
     "webdavPull": "从 WebDAV 恢复",

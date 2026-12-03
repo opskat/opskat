@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
-import { Cloud, Loader2, RefreshCw, Save } from "lucide-react";
+import { AlertTriangle, Cloud, Loader2, RefreshCw, Save } from "lucide-react";
 import {
   Button,
   Dialog,
@@ -49,6 +49,8 @@ export function WebDAVConfigDialog({ open, onOpenChange, initial, onSaved }: Web
   const [urlError, setUrlError] = useState(false);
   const [testing, setTesting] = useState(false);
   const [saving, setSaving] = useState(false);
+  // 连接测试通过但服务器不支持 MOVE：手动备份 / 恢复可用，自动备份不可用。地址一改就不再适用。
+  const [moveUnsupported, setMoveUnsupported] = useState(false);
 
   const [prevSync, setPrevSync] = useState<{ open: boolean; initial: WebDAVFormValues }>({ open, initial });
   if (open !== prevSync.open || initial !== prevSync.initial) {
@@ -60,6 +62,7 @@ export function WebDAVConfigDialog({ open, onOpenChange, initial, onSaved }: Web
       setPassword(initial.password);
       setToken(initial.token);
       setUrlError(false);
+      setMoveUnsupported(false);
     }
   }
 
@@ -96,8 +99,9 @@ export function WebDAVConfigDialog({ open, onOpenChange, initial, onSaved }: Web
     if (!validateUrl() || busy) return;
     setTesting(true);
     try {
-      await TestWebDAVConfig(buildInput());
-      notifySuccess(t("backup.webdavTestSuccess"));
+      const result = await TestWebDAVConfig(buildInput());
+      setMoveUnsupported(!result.moveSupported);
+      if (result.moveSupported) notifySuccess(t("backup.webdavTestSuccess"));
     } catch (e: unknown) {
       toast.error(errorMessage(e));
     } finally {
@@ -159,6 +163,7 @@ export function WebDAVConfigDialog({ open, onOpenChange, initial, onSaved }: Web
               onChange={(e) => {
                 setUrl(e.target.value);
                 setUrlError(false);
+                setMoveUnsupported(false);
               }}
               placeholder={t("backup.webdavURLPlaceholder")}
               aria-invalid={urlError || undefined}
@@ -218,6 +223,17 @@ export function WebDAVConfigDialog({ open, onOpenChange, initial, onSaved }: Web
                 disabled={busy}
                 onChange={(e) => setToken(e.target.value)}
               />
+            </div>
+          )}
+
+          {moveUnsupported && (
+            <div
+              role="status"
+              data-testid="webdav-move-unsupported"
+              className="flex items-start gap-2 rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-xs text-warning"
+            >
+              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden />
+              <span>{t("backup.webdavMoveUnsupported")}</span>
             </div>
           )}
         </div>

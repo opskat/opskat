@@ -138,7 +138,7 @@ func (s *System) SaveAutoBackupSettings(in AutoBackupSaveInput) error {
 	for _, t := range auto_backup_svc.Targets() {
 		byID[t.ID()] = t
 	}
-	settings := auto_backup_svc.Settings{LocalDir: in.LocalDir}
+	settings := auto_backup_svc.Settings{Enabled: in.Enabled, LocalDir: in.LocalDir}
 	for _, id := range in.Targets {
 		t, ok := byID[id]
 		if !ok {
@@ -364,6 +364,10 @@ func (s *System) localizeAutoBackupErr(err error) error {
 		return fmt.Errorf("%s", i18n.Pick(s.Lang(), "请选择备份文件夹", "choose a folder"))
 	case auto_backup_svc.ErrCodeDisabled:
 		return fmt.Errorf("%s", i18n.Pick(s.Lang(), "自动备份未开启", "automatic backup is off"))
+	case auto_backup_svc.ErrCodeWebDAVMoveUnsupported:
+		return fmt.Errorf("%s", i18n.Pick(s.Lang(),
+			"这个 WebDAV 服务器不支持 MOVE，没法用来自动备份（手动备份和恢复不受影响）。请取消勾选 WebDAV，或换一个支持 MOVE 的服务器并重新测试连接。",
+			"This WebDAV server doesn't support MOVE, which automatic backup needs (manual backup and restore still work). Untick WebDAV, or switch to a server that supports MOVE and test the connection again."))
 	}
 	return err
 }

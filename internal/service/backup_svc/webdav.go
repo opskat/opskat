@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -22,6 +23,10 @@ const (
 	webDAVDefaultDirectory = "opskat"
 	maxWebDAVMkcolDepth    = 16
 )
+
+// ErrWebDAVMoveUnsupported 表示服务器明确答复不支持 MOVE（见 webDAVMoveUnsupported）。
+// 自动备份先 PUT 临时文件再 MOVE 成正式文件名，这样的服务器只能用于手动备份 / 恢复。
+var ErrWebDAVMoveUnsupported = errors.New("WebDAV server does not support MOVE")
 
 // WebDAVAuthType 描述 WebDAV 服务器接受的鉴权方式。
 type WebDAVAuthType string
@@ -168,7 +173,9 @@ func UploadWebDAVAutoBackupContext(ctx context.Context, cfg WebDAVConfig, conten
 		"Destination": fileURL,
 		"Overwrite":   "T",
 	})
-	if err == nil && status != http.StatusCreated && status != http.StatusNoContent && status != http.StatusOK {
+	if err == nil && webDAVMoveUnsupported(status) {
+		err = fmt.Errorf("%w: HTTP %d: %s", ErrWebDAVMoveUnsupported, status, string(body))
+	} else if err == nil && status != http.StatusCreated && status != http.StatusNoContent && status != http.StatusOK {
 		err = fmt.Errorf("WebDAV rename failed: HTTP %d: %s", status, string(body))
 	}
 	if err != nil {
@@ -249,15 +256,30 @@ func GetWebDAVBackupContentContext(ctx context.Context, cfg WebDAVConfig, name s
 	return body, nil
 }
 
-// TestWebDAVConnectionContext verifies that the configured WebDAV directory is reachable, writable,
-// and supports MOVE (matching UploadWebDAVAutoBackupContext's atomic PUT -> MOVE workflow).
-func TestWebDAVConnectionContext(ctx context.Context, cfg WebDAVConfig) error {
+// WebDAVTestResult 是连接测试探到的服务器能力。
+type WebDAVTestResult struct {
+	// MoveSupported 为 false 表示服务器明确不支持 MOVE：手动备份 / 恢复可用，自动备份不可用。
+	MoveSupported bool `json:"moveSupported"`
+}
+
+// webDAVMoveUnsupported 报告 MOVE 的答复是否明确表示服务器不支持这个方法：405 Method Not Allowed
+// （如 nginx dav 模块未开 MOVE）与 501 Not Implemented（服务器不认识这个方法）。其他失败——403 权限、
+// 409/412 冲突、5xx 网关、网络错误——不是能力答复，按普通失败处理。
+func webDAVMoveUnsupported(status int) bool {
+	return status == http.StatusMethodNotAllowed || status == http.StatusNotImplemented
+}
+
+// TestWebDAVConnectionContext verifies that the configured WebDAV directory is reachable and that
+// PUT / DELETE work (what manual backup and pruning need), and probes MOVE (what auto backup's
+// PUT -> MOVE workflow needs). A server that answers MOVE with 405/501 passes with
+// MoveSupported=false; any other MOVE failure fails the test.
+func TestWebDAVConnectionContext(ctx context.Context, cfg WebDAVConfig) (*WebDAVTestResult, error) {
 	dirURL, err := webDAVDirectoryURL(cfg.URL)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := ensureWebDAVDirectoryContext(ctx, cfg, dirURL); err != nil {
-		return err
+		return nil, err
 	}
 
 	stamp := strconv.FormatInt(time.Now().UnixNano(), 10)
@@ -265,19 +287,19 @@ func TestWebDAVConnectionContext(ctx context.Context, cfg WebDAVConfig) error {
 	probeDestName := ".opskat-webdav-connection-test-" + stamp
 	probeTempURL, err := webDAVFileURL(cfg.URL, probeTempName)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	probeDestURL, err := webDAVFileURL(cfg.URL, probeDestName)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	status, body, err := webDAVRequestContext(ctx, cfg, http.MethodPut, probeTempURL, []byte("ok"), nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if status != http.StatusOK && status != http.StatusCreated && status != http.StatusNoContent {
-		return fmt.Errorf("WebDAV connection test upload failed: HTTP %d: %s", status, string(body))
+		return nil, fmt.Errorf("WebDAV connection test upload failed: HTTP %d: %s", status, string(body))
 	}
 
 	status, body, err = webDAVRequestContext(ctx, cfg, "MOVE", probeTempURL, nil, map[string]string{
@@ -286,25 +308,32 @@ func TestWebDAVConnectionContext(ctx context.Context, cfg WebDAVConfig) error {
 	})
 	if err != nil {
 		_, _, _ = webDAVRequestContext(ctx, cfg, http.MethodDelete, probeTempURL, nil, nil)
-		return fmt.Errorf("WebDAV connection test MOVE failed: %w", err)
+		return nil, fmt.Errorf("WebDAV connection test MOVE failed: %w", err)
 	}
-	if status != http.StatusOK && status != http.StatusCreated && status != http.StatusNoContent {
+	result := &WebDAVTestResult{MoveSupported: true}
+	probeURL := probeDestURL
+	switch {
+	case webDAVMoveUnsupported(status):
+		// 不支持 MOVE 只影响自动备份；探针还在临时名下，删掉它同时验证 DELETE。
+		result.MoveSupported = false
+		probeURL = probeTempURL
+	case status != http.StatusOK && status != http.StatusCreated && status != http.StatusNoContent:
 		_, _, _ = webDAVRequestContext(ctx, cfg, http.MethodDelete, probeTempURL, nil, nil)
-		return fmt.Errorf("WebDAV connection test MOVE failed: HTTP %d: %s", status, string(body))
+		return nil, fmt.Errorf("WebDAV connection test MOVE failed: HTTP %d: %s", status, string(body))
 	}
 
-	status, body, err = webDAVRequestContext(ctx, cfg, http.MethodDelete, probeDestURL, nil, nil)
+	status, body, err = webDAVRequestContext(ctx, cfg, http.MethodDelete, probeURL, nil, nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if status != http.StatusOK &&
 		status != http.StatusAccepted &&
 		status != http.StatusNoContent &&
 		status != http.StatusNotFound {
-		return fmt.Errorf("WebDAV connection test cleanup failed: HTTP %d: %s", status, string(body))
+		return nil, fmt.Errorf("WebDAV connection test cleanup failed: HTTP %d: %s", status, string(body))
 	}
 
-	return nil
+	return result, nil
 }
 
 func ensureWebDAVDirectoryContext(ctx context.Context, cfg WebDAVConfig, dirURL string) error {

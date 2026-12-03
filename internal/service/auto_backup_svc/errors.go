@@ -22,6 +22,8 @@ const (
 	ErrCodeDisabled        = "disabled"       // 自动备份未开启
 	// 有凭据无法用本机密钥解密（多为别的机器导入或主密钥变了）。Detail：凭据名与 ID
 	ErrCodeCredentialUndecryptable = "credential_undecryptable"
+	// WebDAV 服务器不支持 MOVE，不能用于自动备份（手动备份 / 恢复不受影响）。Detail：服务器答复
+	ErrCodeWebDAVMoveUnsupported = "webdav_move_unsupported"
 )
 
 // Error 是带失败码的错误。

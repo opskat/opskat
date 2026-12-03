@@ -24,10 +24,12 @@ type fakeWebDAV struct {
 	mu       sync.Mutex
 	files    map[string][]byte // 目录内文件名 → 内容
 	failMove bool
-	failPut  bool // 收下部分内容后返回 507，模拟上传中途失败
-	methods  []string
-	moveDest string
-	moveOver string
+	// moveStatus 非 0 时 MOVE 直接以这个状态码拒绝（如 405 / 501 表示服务器不支持 MOVE）。
+	moveStatus int
+	failPut    bool // 收下部分内容后返回 507，模拟上传中途失败
+	methods    []string
+	moveDest   string
+	moveOver   string
 }
 
 func newFakeWebDAV() *fakeWebDAV { return &fakeWebDAV{files: map[string][]byte{}} }
@@ -65,6 +67,10 @@ func (f *fakeWebDAV) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.moveOver = r.Header.Get("Overwrite")
 		if f.failMove {
 			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		if f.moveStatus != 0 {
+			w.WriteHeader(f.moveStatus)
 			return
 		}
 		dst, err := url.Parse(f.moveDest)
@@ -175,6 +181,23 @@ func TestUploadWebDAVAutoBackup(t *testing.T) {
 				"opskat-backup.encrypted.json",
 			})
 			So(string(dav.files["opskat-backup-auto-20261116T000000Z.encrypted.json"]), ShouldEqual, "old")
+		})
+
+		Convey("服务器明确不支持 MOVE（405 / 501）时返回 ErrWebDAVMoveUnsupported 并删掉临时文件", func() {
+			for _, st := range []int{http.StatusMethodNotAllowed, http.StatusNotImplemented} {
+				dav.moveStatus = st
+				_, err := UploadWebDAVAutoBackupContext(context.Background(), cfg, []byte("v2"), at)
+				So(errors.Is(err, ErrWebDAVMoveUnsupported), ShouldBeTrue)
+				So(err.Error(), ShouldContainSubstring, fmt.Sprintf("HTTP %d", st))
+				So(dav.names(), ShouldResemble, []string{"opskat-backup.encrypted.json"})
+			}
+		})
+
+		Convey("MOVE 的其他失败（如网关 502）不算不支持 MOVE", func() {
+			dav.failMove = true
+			_, err := UploadWebDAVAutoBackupContext(context.Background(), cfg, []byte("v2"), at)
+			So(err, ShouldNotBeNil)
+			So(errors.Is(err, ErrWebDAVMoveUnsupported), ShouldBeFalse)
 		})
 
 		Convey("上传临时文件失败时同样删掉服务器上留下的部分临时文件", func() {

@@ -1654,6 +1654,7 @@
       "export_failed": "Couldn't build the backup",
       "encrypt_failed": "Couldn't encrypt the backup",
       "disabled": "Automatic backup is off",
+      "webdav_move_unsupported": "The WebDAV server doesn't support MOVE, so it can't be used for automatic backup",
       "credential_undecryptable": "Couldn't decrypt this credential (delete it or re-enter its password/key in Credentials)"
     }
   },
@@ -1768,6 +1769,7 @@
     "webdavSaved": "WebDAV settings saved",
     "webdavTest": "Test connection",
     "webdavTestSuccess": "WebDAV connection successful",
+    "webdavMoveUnsupported": "Connected, but this server doesn't support MOVE. Manual backup and restore work; it can't be used for automatic backup.",
     "webdavClear": "Clear",
     "webdavCleared": "WebDAV settings cleared",
     "webdavPull": "Restore from WebDAV",

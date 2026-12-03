@@ -27,6 +27,7 @@ type AppConfig struct {
 	WebDAVUsername                  string `json:"webdav_username,omitempty"`                   // WebDAV 用户名（非敏感，仅 basic）
 	WebDAVPassword                  string `json:"webdav_password,omitempty"`                   // 加密后的 WebDAV 密码（仅 basic）
 	WebDAVToken                     string `json:"webdav_token,omitempty"`                      // 加密后的 Bearer token（仅 bearer）
+	WebDAVMoveUnsupportedURL        string `json:"webdav_move_unsupported_url,omitempty"`       // 连接测试明确答复不支持 MOVE 的地址；等于 WebDAVURL 时不能用于自动备份
 	WebDAVExportDefaultsConfigured  bool   `json:"webdav_export_defaults_configured,omitempty"` // 是否已保存 WebDAV 导出默认项
 	WebDAVExportPassword            string `json:"webdav_export_password,omitempty"`            // 加密后的 WebDAV 备份密码
 	WebDAVExportIncludeCredentials  bool   `json:"webdav_export_include_credentials,omitempty"`
