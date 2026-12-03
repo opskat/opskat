@@ -28,6 +28,28 @@ func setupMemoryRepos(t *testing.T) (*windTermAssetRepo, *windTermGroupRepo) {
 	return assetRepo, groupRepo
 }
 
+// runImport 经注册表取导入源后走统一落库管道，供不关心预览会话的用例直接验证导入行为。
+func runImport(ctx context.Context, sourceID string, files []SourceFile, selected []int, opts ImportOptions) (*ImportResult, error) {
+	imp, ok := GetImporter(sourceID)
+	if !ok {
+		return nil, fmt.Errorf("未知的导入源: %s", sourceID)
+	}
+	return executeImporter(ctx, imp, files, selected, opts)
+}
+
+// runPreview 经注册表取导入源后走统一预览管道（不写会话）。
+func runPreview(ctx context.Context, sourceID string, files []SourceFile) (*PreviewResult, error) {
+	imp, ok := GetImporter(sourceID)
+	if !ok {
+		return nil, fmt.Errorf("未知的导入源: %s", sourceID)
+	}
+	return previewImporter(ctx, imp, files)
+}
+
+func sshConfigFile(content string) []SourceFile {
+	return []SourceFile{{Name: "config", Content: []byte(content)}}
+}
+
 func TestUnifiedImportSessionFlow(t *testing.T) {
 	Convey("统一单槽预览会话覆盖全部 5 个导入源", t, func() {
 		Convey("SSH Config 经 PreviewSource → ExecuteSession 无需二次读盘，成功后释放会话", func() {

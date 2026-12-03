@@ -105,7 +105,10 @@ func (sshImportTarget) MergeOverwrite(existing *asset_entity.Asset, entry *Parse
 		return fmt.Errorf("读取已有配置失败: %w", err)
 	}
 	newCfg := buildSSHConfigFromPayload(p)
-	mergeSSHConfigOnOverwrite(oldCfg, newCfg)
+	// 跳板机引用要到 ResolveReferences 才解析成资产 ID，这里只凭「导入项是否声明了路由」决定取舍，
+	// 保证旧路由在回填前就已被丢弃。
+	importedRouting := p.Proxy != nil || entry.JumpHostRef != ""
+	mergeSSHConfigOnOverwrite(oldCfg, newCfg, importedRouting)
 
 	existing.Name = name
 	if groupID != 0 {
@@ -219,14 +222,13 @@ func buildSSHAssetMap(assets []*asset_entity.Asset) map[string]*asset_entity.Ass
 //     认证方式、统一凭证、内联密码、密钥与 Agent 认证配置；当新导入自带认证材料时，以新
 //     认证方式为准，不复活旧 CredentialID / Agent 认证字段（遵守 validateSSHAgentContract
 //     且避免旧凭证遮蔽新导入凭据），在非 Agent 模式下仍补齐缺失的密码/密钥/passphrase。
-//   - OpsKat 高级配置：JumpHostID、Proxy、ProxyChain、AgentForwarding、AgentForwardSourceID、
-//     KeepAliveIntervalSeconds、RestoreCwdOnReconnect、StartupCommand、Shell 均按「仅当新配置
-//     未提供时保留旧值」策略保留，绝不静默擦除用户在 OpsKat 中维护的高级设置。
-func mergeSSHConfigOnOverwrite(oldCfg, newCfg *asset_entity.SSHConfig) {
-	if oldCfg == nil || newCfg == nil {
-		return
-	}
-
+//   - 路由（JumpHostID、Proxy、ProxyChain）作为整体取舍：importedRouting 为 true（导入项声明了
+//     跳板机或代理）时整体采用导入路由、丢弃旧路由——运行时 EffectiveProxyChain 只要代理链有层就
+//     忽略 JumpHostID/Proxy，保留旧链会让导入的路由静默失效；导入项不含路由时整体保留旧路由。
+//   - 其余 OpsKat 高级配置：AgentForwarding、AgentForwardSourceID、KeepAliveIntervalSeconds、
+//     RestoreCwdOnReconnect、StartupCommand、Shell 均按「仅当新配置未提供时保留旧值」策略保留，
+//     绝不静默擦除用户在 OpsKat 中维护的高级设置。
+func mergeSSHConfigOnOverwrite(oldCfg, newCfg *asset_entity.SSHConfig, importedRouting bool) {
 	newHasAuthMaterial := newCfg.Password != "" ||
 		newCfg.CredentialID != 0 ||
 		len(newCfg.PrivateKeys) > 0 ||
@@ -254,17 +256,16 @@ func mergeSSHConfigOnOverwrite(oldCfg, newCfg *asset_entity.SSHConfig) {
 		}
 	}
 
-	if newCfg.JumpHostID == 0 {
+	if !importedRouting {
 		newCfg.JumpHostID = oldCfg.JumpHostID
-	}
-	if newCfg.Proxy == nil && oldCfg.Proxy != nil {
-		proxyCopy := *oldCfg.Proxy
-		newCfg.Proxy = &proxyCopy
-	}
-	if (newCfg.ProxyChain == nil || len(newCfg.ProxyChain.Layers) == 0) &&
-		oldCfg.ProxyChain != nil && len(oldCfg.ProxyChain.Layers) > 0 {
-		layersCopy := append([]asset_entity.ProxyChainLayer(nil), oldCfg.ProxyChain.Layers...)
-		newCfg.ProxyChain = &asset_entity.ProxyChainConfig{Layers: layersCopy}
+		if oldCfg.Proxy != nil {
+			proxyCopy := *oldCfg.Proxy
+			newCfg.Proxy = &proxyCopy
+		}
+		if oldCfg.ProxyChain != nil && len(oldCfg.ProxyChain.Layers) > 0 {
+			layersCopy := append([]asset_entity.ProxyChainLayer(nil), oldCfg.ProxyChain.Layers...)
+			newCfg.ProxyChain = &asset_entity.ProxyChainConfig{Layers: layersCopy}
+		}
 	}
 	if newCfg.KeepAliveIntervalSeconds == 0 {
 		newCfg.KeepAliveIntervalSeconds = oldCfg.KeepAliveIntervalSeconds
@@ -288,7 +289,7 @@ func mergeSSHConfigOnOverwrite(oldCfg, newCfg *asset_entity.SSHConfig) {
 
 // preserveSSHSecretsOnOverwrite 兼容内部调用与既有测试名称，委托给 mergeSSHConfigOnOverwrite。
 func preserveSSHSecretsOnOverwrite(oldCfg, newCfg *asset_entity.SSHConfig) {
-	mergeSSHConfigOnOverwrite(oldCfg, newCfg)
+	mergeSSHConfigOnOverwrite(oldCfg, newCfg, false)
 }
 
 // encryptPassword 使用 credential_svc 加密密码

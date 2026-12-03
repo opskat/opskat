@@ -318,3 +318,84 @@ func TestWindTermCrossPlatformKeyAndUserWarnings(t *testing.T) {
 		})
 	})
 }
+
+func effectiveSSHRoute(t *testing.T, asset *asset_entity.Asset) *asset_entity.ProxyChainConfig {
+	t.Helper()
+	cfg, err := asset.GetSSHConfig()
+	So(err, ShouldBeNil)
+	return asset_entity.EffectiveProxyChain(cfg.ProxyChain, cfg.JumpHostID, cfg.Proxy)
+}
+
+func TestOverwriteImportedRoutingTakesEffect(t *testing.T) {
+	Convey("覆盖导入：导入项自带路由时以导入路由生效，不被旧代理链遮蔽", t, func() {
+		assetRepo, _ := setupMemoryRepos(t)
+		oldChain := &asset_entity.ProxyChainConfig{Layers: []asset_entity.ProxyChainLayer{{
+			ID: "old-proxy", Type: asset_entity.ProxyChainLayerSOCKS5, Host: "old-proxy.example", Port: 1080,
+		}}}
+		bastion2 := newWindTermAsset(20, "bastion2", 0, &asset_entity.SSHConfig{
+			Host: "10.0.0.20", Port: 22, Username: "ops", AuthType: asset_entity.AuthTypePassword,
+		})
+		web1 := newWindTermAsset(21, "web1", 0, &asset_entity.SSHConfig{
+			Host: "10.0.0.21", Port: 22, Username: "ops", AuthType: asset_entity.AuthTypePassword,
+			ProxyChain: oldChain,
+		})
+		assetRepo.assets = []*asset_entity.Asset{bastion2, web1}
+		assetRepo.nextID = 22
+
+		Convey("ssh_config 新 ProxyJump 生效（跳板机在第二轮回填）", func() {
+			res, err := runImport(testTxCtx(), SourceIDSSHConfig, sshConfigFile(`
+Host web1
+  HostName 10.0.0.21
+  User ops
+  ProxyJump bastion2
+
+Host bastion2
+  HostName 10.0.0.20
+  User ops
+`), []int{0, 1}, ImportOptions{ConflictPolicy: ConflictPolicyOverwrite})
+			So(err, ShouldBeNil)
+			So(res.Success, ShouldEqual, 2)
+
+			route := effectiveSSHRoute(t, assetRepo.assets[1])
+			So(route, ShouldNotBeNil)
+			So(route.Layers, ShouldHaveLength, 1)
+			So(route.Layers[0].Type, ShouldEqual, asset_entity.ProxyChainLayerSSH)
+			So(route.Layers[0].SSHAssetID, ShouldEqual, 20)
+		})
+
+		Convey("Tabby SOCKS 代理生效", func() {
+			res, err := runImport(testTxCtx(), SourceIDTabby, []SourceFile{{Name: "config.yaml", Content: []byte(`
+profiles:
+  - type: ssh
+    name: web1
+    options:
+      host: 10.0.0.21
+      user: ops
+      socksProxyHost: new-proxy.example
+      socksProxyPort: 1081
+`)}}, []int{0}, ImportOptions{ConflictPolicy: ConflictPolicyOverwrite})
+			So(err, ShouldBeNil)
+			So(res.Success, ShouldEqual, 1)
+
+			route := effectiveSSHRoute(t, assetRepo.assets[1])
+			So(route, ShouldNotBeNil)
+			So(route.Layers, ShouldHaveLength, 1)
+			So(route.Layers[0].Type, ShouldEqual, asset_entity.ProxyChainLayerSOCKS5)
+			So(route.Layers[0].Host, ShouldEqual, "new-proxy.example")
+			So(route.Layers[0].Port, ShouldEqual, 1081)
+		})
+
+		Convey("导入项不含路由时保留 OpsKat 中配置的代理链", func() {
+			res, err := runImport(testTxCtx(), SourceIDSSHConfig, sshConfigFile(
+				"Host web1\n  HostName 10.0.0.21\n  User ops\n",
+			), []int{0}, ImportOptions{ConflictPolicy: ConflictPolicyOverwrite})
+			So(err, ShouldBeNil)
+			So(res.Success, ShouldEqual, 1)
+
+			route := effectiveSSHRoute(t, assetRepo.assets[1])
+			So(route, ShouldNotBeNil)
+			So(route.Layers, ShouldHaveLength, 1)
+			So(route.Layers[0].Host, ShouldEqual, "old-proxy.example")
+		})
+	})
+}
