@@ -2745,8 +2745,7 @@
     "nextPage": "Next page",
     "lastPage": "Last page",
     "reloading": "Refreshing",
-    "poolDeletedAsset": "Deleted asset",
-    "copyFailed": "Couldn't copy"
+    "poolDeletedAsset": "Deleted asset"
   },
   "zmodem": {
     "downloadComplete": "Received {{name}}",
