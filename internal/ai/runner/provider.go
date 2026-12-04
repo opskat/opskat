@@ -12,14 +12,28 @@ const (
 	RoleTool      Role = "tool"
 )
 
+// Attachment 描述随用户消息携带的本地附件（图片 / 小文本 / 大文件）。
+// Data 与 InlineText 由后端发送前按磁盘附件回填，不经 IPC 传输。
+type Attachment struct {
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	MimeType   string `json:"mimeType"`
+	Kind       string `json:"kind"` // "image" | "text" | "file"
+	Size       int64  `json:"size"`
+	Path       string `json:"path,omitempty"`
+	Data       []byte `json:"-"`
+	InlineText string `json:"-"`
+}
+
 // Message 对话消息
 type Message struct {
-	Role             Role       `json:"role"`
-	Content          string     `json:"content"`
-	Thinking         string     `json:"thinking,omitempty"`          // Anthropic 格式
-	ReasoningContent string     `json:"reasoning_content,omitempty"` // DeepSeek/OpenAI 格式
-	ToolCalls        []ToolCall `json:"tool_calls,omitempty"`
-	ToolCallID       string     `json:"tool_call_id,omitempty"` // role=tool 时标识调用
+	Role             Role         `json:"role"`
+	Content          string       `json:"content"`
+	Thinking         string       `json:"thinking,omitempty"`          // Anthropic 格式
+	ReasoningContent string       `json:"reasoning_content,omitempty"` // DeepSeek/OpenAI 格式
+	ToolCalls        []ToolCall   `json:"tool_calls,omitempty"`
+	ToolCallID       string       `json:"tool_call_id,omitempty"` // role=tool 时标识调用
+	Attachments      []Attachment `json:"attachments,omitempty"`
 }
 
 // ToolCall AI 发起的工具调用

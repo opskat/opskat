@@ -1,4 +1,14 @@
-import { useState, useRef, useEffect, useMemo, memo, useCallback } from "react";
+import {
+  useState,
+  useRef,
+  useEffect,
+  useMemo,
+  memo,
+  useCallback,
+  type ChangeEvent,
+  type CSSProperties,
+  type DragEvent,
+} from "react";
 import { useShallow } from "zustand/shallow";
 import {
   Loader2,
@@ -12,6 +22,7 @@ import {
   ArrowUp,
   ArrowDown,
   Database,
+  Paperclip,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
@@ -49,12 +60,25 @@ import { ApprovalBlock } from "@/components/approval/ApprovalBlock";
 import { AISetupWizard } from "@/components/ai/AISetupWizard";
 import { CompactContext, useCompact } from "@/components/ai/AIChatContentContext";
 import { MarkdownContent } from "@/components/ai/MarkdownContent";
+import { ComposerAttachmentBar } from "@/components/ai/AttachmentDisplay";
+import { registerFileDropTarget } from "@/components/terminal/terminalFileDropCoordinator";
+import {
+  extractAttachmentsFromBlocks,
+  fileToDataURL,
+  fromAttachmentMeta,
+  MAX_ATTACHMENT_BYTES,
+  MAX_ATTACHMENTS_PER_MESSAGE,
+  setCachedAttachmentDataURL,
+  type ChatAttachment,
+} from "@/lib/aiAttachments";
+import { DeleteAIAttachment, ImportAIAttachmentPaths, UploadAIAttachment } from "../../../wailsjs/go/ai/AI";
 
 // 统一助手消息选中态样式，避免不同气泡的选区反馈不一致。
 const messageSelectionClass = "select-text selection:bg-primary/25 selection:text-foreground";
 
 // 稳定引用的默认值，避免 zustand selector 每次返回新对象导致无限渲染
 const EMPTY_MESSAGES: ChatMessage[] = [];
+const EMPTY_ATTACHMENTS: ChatAttachment[] = [];
 const DEFAULT_STREAMING = { sending: false, pendingQueue: [] as PendingQueueItem[] };
 
 interface AIChatContentProps {
@@ -63,7 +87,7 @@ interface AIChatContentProps {
   conversationId?: number | null;
   compact?: boolean;
   /** Optional: if provided, replaces the default sendToTab-based send path. */
-  onSendOverride?: (content: string) => Promise<void>;
+  onSendOverride?: (content: string, attachments?: ChatAttachment[]) => Promise<void>;
   /** Optional: if provided, replaces the default stopGeneration-based stop path. */
   onStopOverride?: () => Promise<void>;
 }
@@ -141,6 +165,10 @@ export function AIChatContent({
     setSidebarTabInputDraft,
     setSidebarTabEditTarget,
     setSidebarTabScrollTop,
+    addPendingAttachments,
+    removePendingAttachment,
+    setPendingAttachments,
+    clearPendingAttachments,
   } = useAIStore(
     useShallow((s) => ({
       sendToTab: s.sendToTab,
@@ -154,6 +182,10 @@ export function AIChatContent({
       setSidebarTabInputDraft: s.setSidebarTabInputDraft,
       setSidebarTabEditTarget: s.setSidebarTabEditTarget,
       setSidebarTabScrollTop: s.setSidebarTabScrollTop,
+      addPendingAttachments: s.addPendingAttachments,
+      removePendingAttachment: s.removePendingAttachment,
+      setPendingAttachments: s.setPendingAttachments,
+      clearPendingAttachments: s.clearPendingAttachments,
     }))
   );
   const derivedConvId = useTabStore((s) => {
@@ -172,6 +204,13 @@ export function AIChatContent({
   );
   const conversationId = propConvId ?? derivedConvId;
   const hostTabId = tabId ?? sideTabId;
+  const attachmentScopeKey = hostTabId ?? (conversationId != null ? `conv:${conversationId}` : "local");
+  const pendingAttachments = useAIStore((s) => s.pendingAttachmentsByTab[attachmentScopeKey] ?? EMPTY_ATTACHMENTS);
+  const [attaching, setAttaching] = useState(false);
+  const [nativeDragOver, setNativeDragOver] = useState(false);
+  const [domDragOver, setDomDragOver] = useState(false);
+  const composerDropRef = useRef<HTMLDivElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   const messages = useAIStore((s) =>
     conversationId != null ? s.conversationMessages[conversationId] || EMPTY_MESSAGES : EMPTY_MESSAGES
@@ -312,12 +351,20 @@ export function AIChatContent({
       }
       if (hadEditTarget && options?.clearDraft) {
         inputRef.current?.clear();
+        clearPendingAttachments(attachmentScopeKey);
         if (sideTabId) {
           setSidebarTabInputDraft(sideTabId, { content: "" });
         }
       }
     },
-    [localEditTarget, setSidebarTabEditTarget, setSidebarTabInputDraft, sideTabId]
+    [
+      attachmentScopeKey,
+      clearPendingAttachments,
+      localEditTarget,
+      setSidebarTabEditTarget,
+      setSidebarTabInputDraft,
+      sideTabId,
+    ]
   );
 
   useEffect(() => {
@@ -390,14 +437,176 @@ export function AIChatContent({
     return () => viewport.removeEventListener("scroll", handleScroll);
   }, [conversationId, getViewport, setSidebarTabScrollTop, sideTabId]);
 
+  const handleAddFiles = useCallback(
+    async (files: File[]) => {
+      if (files.length === 0) return;
+      const current = useAIStore.getState().pendingAttachmentsByTab[attachmentScopeKey] ?? EMPTY_ATTACHMENTS;
+      const remaining = MAX_ATTACHMENTS_PER_MESSAGE - current.length;
+      if (remaining <= 0) {
+        toast.error(t("ai.attachments.tooMany", { max: MAX_ATTACHMENTS_PER_MESSAGE }));
+        return;
+      }
+      const batch = files.slice(0, remaining);
+      if (files.length > remaining) {
+        toast.error(t("ai.attachments.tooMany", { max: MAX_ATTACHMENTS_PER_MESSAGE }));
+      }
+      setAttaching(true);
+      try {
+        const added: ChatAttachment[] = [];
+        for (const file of batch) {
+          if (file.size > MAX_ATTACHMENT_BYTES) {
+            toast.error(
+              t("ai.attachments.tooLarge", { name: file.name || "file", maxMB: MAX_ATTACHMENT_BYTES / (1024 * 1024) })
+            );
+            continue;
+          }
+          const dataURL = await fileToDataURL(file);
+          const fallbackName = file.name || (file.type.startsWith("image/") ? "pasted-image.png" : "attachment");
+          const meta = await UploadAIAttachment(conversationId ?? 0, fallbackName, file.type || "", dataURL);
+          if (!meta) continue;
+          const previewUrl = meta.kind === "image" ? dataURL : undefined;
+          if (previewUrl) {
+            setCachedAttachmentDataURL(meta.id, previewUrl);
+          }
+          added.push(fromAttachmentMeta(meta, previewUrl));
+        }
+        if (added.length > 0) {
+          addPendingAttachments(attachmentScopeKey, added);
+        }
+      } catch (err) {
+        toast.error(err instanceof Error && err.message ? err.message : t("ai.attachments.uploadFailed"));
+      } finally {
+        setAttaching(false);
+      }
+    },
+    [addPendingAttachments, attachmentScopeKey, conversationId, t]
+  );
+
+  const handleImportPaths = useCallback(
+    async (paths: string[]) => {
+      if (paths.length === 0) return;
+      const current = useAIStore.getState().pendingAttachmentsByTab[attachmentScopeKey] ?? EMPTY_ATTACHMENTS;
+      const remaining = MAX_ATTACHMENTS_PER_MESSAGE - current.length;
+      if (remaining <= 0) {
+        toast.error(t("ai.attachments.tooMany", { max: MAX_ATTACHMENTS_PER_MESSAGE }));
+        return;
+      }
+      const batch = paths.slice(0, remaining);
+      if (paths.length > remaining) {
+        toast.error(t("ai.attachments.tooMany", { max: MAX_ATTACHMENTS_PER_MESSAGE }));
+      }
+      setAttaching(true);
+      try {
+        const metas = await ImportAIAttachmentPaths(conversationId ?? 0, batch);
+        if (metas && metas.length > 0) {
+          addPendingAttachments(
+            attachmentScopeKey,
+            metas.map((meta) => fromAttachmentMeta(meta))
+          );
+        }
+      } catch (err) {
+        toast.error(err instanceof Error && err.message ? err.message : t("ai.attachments.uploadFailed"));
+      } finally {
+        setAttaching(false);
+      }
+    },
+    [addPendingAttachments, attachmentScopeKey, conversationId, t]
+  );
+
+  const handlePickAttachments = useCallback(() => {
+    const current = useAIStore.getState().pendingAttachmentsByTab[attachmentScopeKey] ?? EMPTY_ATTACHMENTS;
+    if (current.length >= MAX_ATTACHMENTS_PER_MESSAGE) {
+      toast.error(t("ai.attachments.tooMany", { max: MAX_ATTACHMENTS_PER_MESSAGE }));
+      return;
+    }
+    fileInputRef.current?.click();
+  }, [attachmentScopeKey, t]);
+
+  const handleFileInputChange = useCallback(
+    (event: ChangeEvent<HTMLInputElement>) => {
+      const files = Array.from(event.target.files ?? []);
+      // 清空 value 保证连续两次选择同一个文件仍会触发 onChange。
+      event.target.value = "";
+      if (files.length === 0) return;
+      void handleAddFiles(files);
+    },
+    [handleAddFiles]
+  );
+
+  const handleRemoveAttachment = useCallback(
+    (attachmentId: string) => {
+      removePendingAttachment(attachmentScopeKey, attachmentId);
+      // 编辑已有消息时保留原消息磁盘附件，仅在非编辑态（新建草稿附件）时立即清理磁盘文件。
+      if (!editTarget) {
+        void DeleteAIAttachment(conversationId ?? 0, attachmentId).catch(() => {});
+      }
+    },
+    [attachmentScopeKey, conversationId, editTarget, removePendingAttachment]
+  );
+
+  // 注册到全窗唯一的 Wails 原生文件拖拽协调器，避免与终端/SFTP 文件管理器冲突。
+  useEffect(() => {
+    if (!configured) return;
+    const unregister = registerFileDropTarget({
+      getRect: () => composerDropRef.current?.getBoundingClientRect(),
+      onDrop: (paths) => {
+        setNativeDragOver(false);
+        void handleImportPaths(paths);
+      },
+    });
+    return unregister;
+  }, [configured, handleImportPaths]);
+
+  useEffect(() => {
+    const el = composerDropRef.current;
+    if (!el || !configured) return;
+    const observer = new MutationObserver(() => {
+      setNativeDragOver(el.classList.contains("wails-drop-target-active"));
+    });
+    observer.observe(el, { attributes: true, attributeFilter: ["class"] });
+    return () => observer.disconnect();
+  }, [configured]);
+
+  const handleDomDragOver = useCallback((event: DragEvent<HTMLDivElement>) => {
+    if (!event.dataTransfer?.types?.includes("Files")) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "copy";
+    setDomDragOver(true);
+  }, []);
+
+  const handleDomDragLeave = useCallback((event: DragEvent<HTMLDivElement>) => {
+    if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+      setDomDragOver(false);
+    }
+  }, []);
+
+  const handleDomDrop = useCallback(
+    (event: DragEvent<HTMLDivElement>) => {
+      setDomDragOver(false);
+      const files = Array.from(event.dataTransfer?.files ?? []);
+      if (files.length === 0) return;
+      event.preventDefault();
+      void handleAddFiles(files);
+    },
+    [handleAddFiles]
+  );
+
   const handleSend = useCallback(
     (content: string) => {
-      if (!content.trim()) return;
+      const stagedAttachments = useAIStore.getState().pendingAttachmentsByTab[attachmentScopeKey] ?? EMPTY_ATTACHMENTS;
+      const hasAttachments = stagedAttachments.length > 0;
+      if (!content.trim() && !hasAttachments) return;
+      if (hasAttachments) {
+        clearPendingAttachments(attachmentScopeKey);
+      }
       if (editTarget && conversationId != null) {
         const activeTarget = editTarget;
         enableScrollFollow();
         // 编辑模式改走 conversation 级 replay，提交成功后只在目标仍未变化时退出编辑态。
-        void editAndResendConversation(conversationId, activeTarget.messageIndex, content).then(() => {
+        const resendPromise = hasAttachments
+          ? editAndResendConversation(conversationId, activeTarget.messageIndex, content, stagedAttachments)
+          : editAndResendConversation(conversationId, activeTarget.messageIndex, content);
+        void resendPromise.then(() => {
           if (sideTabId) {
             const currentEditTarget = useAIStore.getState().sidebarTabs.find((tab) => tab.id === sideTabId)
               ?.uiState.editTarget;
@@ -426,12 +635,18 @@ export function AIChatContent({
         enableScrollFollow();
       }
       if (onSendOverride) {
-        void onSendOverride(content);
+        void (hasAttachments ? onSendOverride(content, stagedAttachments) : onSendOverride(content));
       } else if (tabId) {
-        sendToTab(tabId, content);
+        if (hasAttachments) {
+          void sendToTab(tabId, content, stagedAttachments);
+        } else {
+          void sendToTab(tabId, content);
+        }
       }
     },
     [
+      attachmentScopeKey,
+      clearPendingAttachments,
       conversationId,
       editAndResendConversation,
       editTarget,
@@ -461,15 +676,16 @@ export function AIChatContent({
     (index: number, msg: ChatMessage) => {
       if (conversationId == null || msg.role !== "user") return;
       const draft: AIChatInputDraft = { content: msg.content };
-      // 进入编辑态时直接把原消息回填到输入框，保证 mention 和多段文本都按原样重发。
+      // 进入编辑态时直接把原消息回填到输入框，同时还原原消息附带的附件。
       inputRef.current?.loadDraft(draft);
+      setPendingAttachments(attachmentScopeKey, extractAttachmentsFromBlocks(msg.blocks));
       if (sideTabId) {
         setSidebarTabEditTarget(sideTabId, { conversationId, messageIndex: index, draft });
       } else {
         setLocalEditTarget({ conversationId, messageIndex: index, draft });
       }
     },
-    [conversationId, setSidebarTabEditTarget, sideTabId]
+    [attachmentScopeKey, conversationId, setPendingAttachments, setSidebarTabEditTarget, sideTabId]
   );
 
   const executeResend = useCallback(
@@ -562,7 +778,13 @@ export function AIChatContent({
               return (
                 <div key={key} className="text-sm" style={cvStyle}>
                   {msg.role === "user" ? (
-                    <UserMessage msg={msg} index={i} onEdit={handleEditMessage} onResend={handleResendMessage} />
+                    <UserMessage
+                      msg={msg}
+                      convId={conversationId ?? 0}
+                      index={i}
+                      onEdit={handleEditMessage}
+                      onResend={handleResendMessage}
+                    />
                   ) : (
                     <AssistantMessage msg={msg} index={i} sending={sending} onRegenerate={handleRegenerate} />
                   )}
@@ -639,7 +861,25 @@ export function AIChatContent({
         {/* Input */}
         <div className="border-t p-3">
           <div className="max-w-3xl mx-auto">
-            <div className="rounded-xl border border-input bg-background transition-colors duration-150 focus-within:border-ring focus-within:ring-1 focus-within:ring-ring/50">
+            <div
+              ref={composerDropRef}
+              data-testid="ai-composer"
+              style={{ "--wails-drop-target": "drop" } as CSSProperties}
+              onDragOver={handleDomDragOver}
+              onDragLeave={handleDomDragLeave}
+              onDrop={handleDomDrop}
+              className={`relative rounded-xl border bg-background transition-colors duration-150 focus-within:border-ring focus-within:ring-1 focus-within:ring-ring/50 ${
+                nativeDragOver || domDragOver ? "border-primary border-dashed ring-2 ring-primary/30" : "border-input"
+              }`}
+            >
+              {(nativeDragOver || domDragOver) && (
+                <div
+                  data-testid="ai-composer-drop-overlay"
+                  className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-xl bg-primary/10 text-xs font-medium text-primary"
+                >
+                  {t("ai.attachments.dropHint")}
+                </div>
+              )}
               {editTarget && (
                 <div className="flex items-start justify-between gap-3 border-b px-3 py-2">
                   <div className="min-w-0">
@@ -657,32 +897,64 @@ export function AIChatContent({
                   </Button>
                 </div>
               )}
+              <ComposerAttachmentBar
+                convId={conversationId ?? 0}
+                attachments={pendingAttachments}
+                onRemove={handleRemoveAttachment}
+              />
               <AIChatInput
                 ref={inputRef}
                 onSubmit={handleSend}
                 onEmptyChange={setEmpty}
                 onDraftChange={handleDraftChange}
                 onCyclePermissionMode={hostTabId ? handleCyclePermissionMode : undefined}
+                onPasteFiles={handleAddFiles}
+                canSubmitWhenEmpty={pendingAttachments.length > 0}
                 sendOnEnter={sendOnEnter}
                 userMessageHistory={userMessageHistory}
                 placeholder={t("ai.sendPlaceholder")}
               />
               {/* @container：这一行窄时各选择器收起供应商名、下拉箭头与「受限」文字，把宽度让给模型名 */}
               <div className="@container flex items-center justify-between gap-1.5 px-2.5 pb-2">
-                {hostTabId ? (
-                  <div className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden">
-                    <ModelSwitcher conversationId={conversationId} hostTabId={hostTabId} />
-                    <ReasoningEffortPicker conversationId={conversationId} hostTabId={hostTabId} />
-                    <PermissionModePicker
-                      ref={permissionPickerRef}
-                      conversationId={conversationId}
-                      hostTabId={hostTabId}
-                      linkedAssetId={linkedAssetId}
-                    />
-                  </div>
-                ) : (
-                  <span />
-                )}
+                <div className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden">
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    multiple
+                    className="hidden"
+                    data-testid="ai-attach-input"
+                    onChange={handleFileInputChange}
+                  />
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    data-testid="ai-attach-button"
+                    className="h-7 w-7 shrink-0 rounded-md text-muted-foreground hover:text-foreground"
+                    title={t("ai.attachments.add")}
+                    aria-label={t("ai.attachments.add")}
+                    disabled={attaching}
+                    onClick={handlePickAttachments}
+                  >
+                    {attaching ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Paperclip className="h-3.5 w-3.5" />
+                    )}
+                  </Button>
+                  {hostTabId && (
+                    <>
+                      <ModelSwitcher conversationId={conversationId} hostTabId={hostTabId} />
+                      <ReasoningEffortPicker conversationId={conversationId} hostTabId={hostTabId} />
+                      <PermissionModePicker
+                        ref={permissionPickerRef}
+                        conversationId={conversationId}
+                        hostTabId={hostTabId}
+                        linkedAssetId={linkedAssetId}
+                      />
+                    </>
+                  )}
+                </div>
                 <div className="flex shrink-0 items-center gap-2">
                   {!compact && (
                     <span className="text-xs text-muted-foreground/40 select-none">
@@ -707,7 +979,7 @@ export function AIChatContent({
                       data-testid="ai-send-button"
                       className="h-7 w-7 shrink-0 rounded-lg"
                       onClick={() => inputRef.current?.submit()}
-                      disabled={empty}
+                      disabled={empty && pendingAttachments.length === 0}
                     >
                       <CornerDownLeft className="h-3.5 w-3.5" />
                     </Button>

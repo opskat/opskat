@@ -1,6 +1,7 @@
 import { lazy, Suspense, useRef, useState, useEffect } from "react";
 import { cn, useResizeHandle } from "@opskat/ui";
 import { useShallow } from "zustand/shallow";
+import type { ChatAttachment } from "@/lib/aiAttachments";
 import { useAIStore } from "@/stores/aiStore";
 import { useFullscreen } from "@/hooks/useFullscreen";
 import { useTrailingSpace } from "@/hooks/useTrailingSpace";
@@ -170,11 +171,11 @@ export function SideAssistantPanel({ collapsed, onToggle, topBarHidden = false }
     setHistoryOpen(false);
   };
 
-  const handleSendOverride = async (content: string) => {
+  const handleSendOverride = async (content: string, attachments?: ChatAttachment[]) => {
     if (!activeSidebarTabId) {
       return;
     }
-    await sendFromSidebarTab(activeSidebarTabId, content);
+    await sendFromSidebarTab(activeSidebarTabId, content, attachments);
   };
 
   const handleStopOverride = async () => {

@@ -20,6 +20,7 @@ import (
 	"github.com/opskat/opskat/internal/model/entity/ai_provider_entity"
 	"github.com/opskat/opskat/internal/model/entity/conversation_entity"
 	"github.com/opskat/opskat/internal/model/entity/policy"
+	"github.com/opskat/opskat/internal/service/ai_attachment_svc"
 	"github.com/opskat/opskat/internal/service/ai_provider_svc"
 	"github.com/opskat/opskat/internal/service/conversation_svc"
 
@@ -620,6 +621,7 @@ func (a *AI) DeleteConversation(id int64) error {
 	if err != nil {
 		return err
 	}
+	_ = ai_attachment_svc.Attachment().DeleteConversationDir(i18n.Ctx(a.ctx, a.lang.Lang()), id)
 	a.docGate.Reset(id)
 	if a.currentConversationID == id {
 		a.currentConversationID = 0
@@ -650,11 +652,15 @@ func (a *AI) SendAIMessage(convID int64, messages []runner.Message, aiCtx runner
 		logger.Default().Warn("加载会话失败，将回退全局激活 Provider", zap.Int64("conv_id", convID), zap.Error(convErr))
 	}
 
-	// 更新会话标题（如果仍是默认标题"新对话"）
+	// 更新会话标题（如果仍是默认标题"新对话"；纯附件消息回退首个附件文件名）
 	if conv != nil && conv.Title == "新对话" {
 		for _, msg := range messages {
 			if msg.Role == runner.RoleUser {
-				title := normalizeConversationTitle(string(msg.Content))
+				rawTitle := strings.TrimSpace(msg.Content)
+				if rawTitle == "" && len(msg.Attachments) > 0 {
+					rawTitle = msg.Attachments[0].Name
+				}
+				title := normalizeConversationTitle(rawTitle)
 				if err := conversation_svc.Conversation().UpdateTitle(ctx, convID, title); err != nil {
 					logger.Default().Error("update conversation title", zap.Error(err))
 				}
@@ -759,7 +765,15 @@ func (a *AI) SendAIMessage(convID int64, messages []runner.Message, aiCtx runner
 		return outwardErr
 	}
 
-	history, lastUserText := runner.SplitForReplay(messages)
+	hydratedMessages, err := hydrateMessageAttachments(chatCtx, convID, messages)
+	if err != nil {
+		message, outwardErr := outwardFailure("prepare attachments", err)
+		onEvent(runner.StreamEvent{Type: "error", Error: message})
+		_ = sys.Close(context.Background())
+		return outwardErr
+	}
+
+	history, lastUserText, lastUserImages := runner.SplitForReplayTurn(hydratedMessages)
 	agentConv := agent.LoadConversation(fmt.Sprintf("opskat-conv-%d", convID), runner.ToAgentMessages(history))
 	aiRunner := sys.Agent().Runner(agentConv)
 
@@ -776,7 +790,11 @@ func (a *AI) SendAIMessage(convID int64, messages []runner.Message, aiCtx runner
 	}
 	a.runners.Store(convID, entry)
 
-	events, err := aiRunner.Send(chatCtx, lastUserText)
+	sendOpts := make([]agent.SendOption, 0, len(lastUserImages))
+	for _, img := range lastUserImages {
+		sendOpts = append(sendOpts, agent.WithImage(img))
+	}
+	events, err := aiRunner.Send(chatCtx, lastUserText, sendOpts...)
 	if err != nil {
 		close(entry.done)
 		a.runners.Delete(convID)
