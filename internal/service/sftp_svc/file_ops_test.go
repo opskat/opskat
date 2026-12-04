@@ -75,22 +75,29 @@ func readFile(t *testing.T, path string) string {
 	return string(data)
 }
 
-func TestPasteCopyOverwritesWhenTargetNameIsTheExistingName(t *testing.T) {
-	service, session, root := pasteFixture(t)
-	err := service.Paste(context.Background(), PasteRequest{
-		TargetSessionID: session,
-		TargetDir:       sftpiotest.RemotePath(filepath.Join(root, "dst")),
-		Mode:            "copy",
-		Items: []PasteItem{{
-			SessionID:  session,
-			Path:       sftpiotest.RemotePath(filepath.Join(root, "src", "a.txt")),
-			TargetName: "a.txt",
-		}},
-	})
-	require.NoError(t, err)
-	assert.Equal(t, "new", readFile(t, filepath.Join(root, "dst", "a.txt")))
-	_, statErr := os.Stat(filepath.Join(root, "dst", "a_copy.txt"))
-	assert.True(t, os.IsNotExist(statErr), "覆盖不得再静默改名")
+// 目标名就是已有文件名时必须覆盖它，不得静默改名成 _copy；cut 还要把源文件删掉。
+func TestPasteOverwritesExistingTargetInsteadOfRenaming(t *testing.T) {
+	for _, mode := range []string{"copy", "cut"} {
+		t.Run(mode, func(t *testing.T) {
+			service, session, root := pasteFixture(t)
+			err := service.Paste(context.Background(), PasteRequest{
+				TargetSessionID: session,
+				TargetDir:       sftpiotest.RemotePath(filepath.Join(root, "dst")),
+				Mode:            mode,
+				Items: []PasteItem{{
+					SessionID:  session,
+					Path:       sftpiotest.RemotePath(filepath.Join(root, "src", "a.txt")),
+					TargetName: "a.txt",
+				}},
+			})
+			require.NoError(t, err)
+			assert.Equal(t, "new", readFile(t, filepath.Join(root, "dst", "a.txt")))
+			_, statErr := os.Stat(filepath.Join(root, "dst", "a_copy.txt"))
+			assert.True(t, os.IsNotExist(statErr), "覆盖不得再静默改名")
+			_, statErr = os.Stat(filepath.Join(root, "src", "a.txt"))
+			assert.Equal(t, mode == "cut", os.IsNotExist(statErr), "只有 cut 才移除源文件")
+		})
+	}
 }
 
 func TestPasteCopyWritesToTheChosenKeepBothName(t *testing.T) {
@@ -108,24 +115,6 @@ func TestPasteCopyWritesToTheChosenKeepBothName(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "old", readFile(t, filepath.Join(root, "dst", "a.txt")))
 	assert.Equal(t, "new", readFile(t, filepath.Join(root, "dst", "a_copy.txt")))
-}
-
-func TestPasteCutOverwritesExistingTarget(t *testing.T) {
-	service, session, root := pasteFixture(t)
-	err := service.Paste(context.Background(), PasteRequest{
-		TargetSessionID: session,
-		TargetDir:       sftpiotest.RemotePath(filepath.Join(root, "dst")),
-		Mode:            "cut",
-		Items: []PasteItem{{
-			SessionID:  session,
-			Path:       sftpiotest.RemotePath(filepath.Join(root, "src", "a.txt")),
-			TargetName: "a.txt",
-		}},
-	})
-	require.NoError(t, err)
-	assert.Equal(t, "new", readFile(t, filepath.Join(root, "dst", "a.txt")))
-	_, statErr := os.Stat(filepath.Join(root, "src", "a.txt"))
-	assert.True(t, os.IsNotExist(statErr))
 }
 
 func TestPasteCopyRejectsCopyingAFileOntoItself(t *testing.T) {

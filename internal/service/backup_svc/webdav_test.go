@@ -806,41 +806,43 @@ func TestApplyWebDAVAuth(t *testing.T) {
 	})
 }
 
-func TestWebDAVRequestWritesBearerHeader(t *testing.T) {
-	Convey("webDAVRequest 写 bearer token 到 Authorization 头", t, func() {
-		var gotAuth string
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			gotAuth = r.Header.Get("Authorization")
-			w.WriteHeader(http.StatusOK)
-		}))
-		defer srv.Close()
+func TestWebDAVRequestWritesAuthorizationHeaderPerAuthType(t *testing.T) {
+	cases := []struct {
+		name string
+		cfg  func(url string) WebDAVConfig
+		want string
+	}{
+		{
+			name: "bearer writes the token",
+			cfg: func(url string) WebDAVConfig {
+				return WebDAVConfig{URL: url + "/dav/opskat/", AuthType: WebDAVAuthBearer, Token: "tok-xyz"}
+			},
+			want: "Bearer tok-xyz",
+		},
+		{
+			name: "none writes no header",
+			cfg: func(url string) WebDAVConfig {
+				return WebDAVConfig{URL: url + "/dav/opskat/", AuthType: WebDAVAuthNone}
+			},
+			want: "",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var gotAuth string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				gotAuth = r.Header.Get("Authorization")
+				w.WriteHeader(http.StatusOK)
+			}))
+			defer srv.Close()
 
-		cfg := WebDAVConfig{
-			URL:      srv.URL + "/dav/opskat/",
-			AuthType: WebDAVAuthBearer,
-			Token:    "tok-xyz",
-		}
-		_, _, err := webDAVRequestContext(context.Background(), cfg, http.MethodGet, srv.URL+"/probe", nil, nil)
-		So(err, ShouldBeNil)
-		So(gotAuth, ShouldEqual, "Bearer tok-xyz")
-	})
-}
-
-func TestWebDAVRequestWritesNoAuthForNone(t *testing.T) {
-	Convey("webDAVRequest 在 AuthType=none 时不写 Authorization", t, func() {
-		var gotAuth string
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			gotAuth = r.Header.Get("Authorization")
-			w.WriteHeader(http.StatusOK)
-		}))
-		defer srv.Close()
-
-		cfg := WebDAVConfig{
-			URL:      srv.URL + "/dav/opskat/",
-			AuthType: WebDAVAuthNone,
-		}
-		_, _, err := webDAVRequestContext(context.Background(), cfg, http.MethodGet, srv.URL+"/probe", nil, nil)
-		So(err, ShouldBeNil)
-		So(gotAuth, ShouldEqual, "")
-	})
+			_, _, err := webDAVRequestContext(context.Background(), tc.cfg(srv.URL), http.MethodGet, srv.URL+"/probe", nil, nil)
+			if err != nil {
+				t.Fatalf("webDAVRequestContext: %v", err)
+			}
+			if gotAuth != tc.want {
+				t.Fatalf("Authorization = %q, want %q", gotAuth, tc.want)
+			}
+		})
+	}
 }

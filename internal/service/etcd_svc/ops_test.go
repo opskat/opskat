@@ -64,17 +64,45 @@ func TestDispatchGet_PrefixAndLimit(t *testing.T) {
 	require.NoError(t, err)
 }
 
-func TestDispatchPut(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	kv := mock_kv.NewMockKV(ctrl)
-	kv.EXPECT().
-		Put(gomock.Any(), "/foo", "bar", gomock.Any()).
-		Return(&clientv3.PutResponse{Header: &etcdserverpb.ResponseHeader{Revision: 10}}, nil)
+// put/del 都要把 etcd 返回的 revision 和影响条数透出到 exec 结果里（Count 是 CLI 输出的一部分）。
+func TestDispatchWriteOpsReportRevisionAndCount(t *testing.T) {
+	cases := []struct {
+		name     string
+		op       string
+		key      string
+		value    string
+		revision int64
+		expect   func(*mock_kv.MockKV, int64)
+		call     func(context.Context, clientv3.KV, *ExecRequest) (*ExecResult, error)
+	}{
+		{
+			name: "put", op: "put", key: "/foo", value: "bar", revision: 10,
+			expect: func(kv *mock_kv.MockKV, revision int64) {
+				kv.EXPECT().Put(gomock.Any(), "/foo", "bar", gomock.Any()).
+					Return(&clientv3.PutResponse{Header: &etcdserverpb.ResponseHeader{Revision: revision}}, nil)
+			},
+			call: dispatchPut,
+		},
+		{
+			name: "del", op: "del", key: "/locks/a", revision: 12,
+			expect: func(kv *mock_kv.MockKV, revision int64) {
+				kv.EXPECT().Delete(gomock.Any(), "/locks/a", gomock.Any()).
+					Return(&clientv3.DeleteResponse{Header: &etcdserverpb.ResponseHeader{Revision: revision}, Deleted: 1}, nil)
+			},
+			call: dispatchDel,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			kv := mock_kv.NewMockKV(gomock.NewController(t))
+			tc.expect(kv, tc.revision)
 
-	res, err := dispatchPut(context.Background(), kv, &ExecRequest{Op: "put", Key: "/foo", Value: "bar"})
-	require.NoError(t, err)
-	assert.Equal(t, int64(10), res.Revision)
-	assert.Equal(t, int64(1), res.Count)
+			res, err := tc.call(context.Background(), kv, &ExecRequest{Op: tc.op, Key: tc.key, Value: tc.value})
+			require.NoError(t, err)
+			assert.Equal(t, tc.revision, res.Revision)
+			assert.Equal(t, int64(1), res.Count)
+		})
+	}
 }
 
 func TestDispatchPut_WithLease(t *testing.T) {
@@ -89,19 +117,6 @@ func TestDispatchPut_WithLease(t *testing.T) {
 
 	_, err := dispatchPut(context.Background(), kv, &ExecRequest{Op: "put", Key: "/k", Value: "v", LeaseID: 0xabc})
 	require.NoError(t, err)
-}
-
-func TestDispatchDel(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	kv := mock_kv.NewMockKV(ctrl)
-	kv.EXPECT().
-		Delete(gomock.Any(), "/locks/a", gomock.Any()).
-		Return(&clientv3.DeleteResponse{Header: &etcdserverpb.ResponseHeader{Revision: 12}, Deleted: 1}, nil)
-
-	res, err := dispatchDel(context.Background(), kv, &ExecRequest{Op: "del", Key: "/locks/a"})
-	require.NoError(t, err)
-	assert.Equal(t, int64(1), res.Count)
-	assert.Equal(t, int64(12), res.Revision)
 }
 
 func TestDispatchDel_WithPrefix(t *testing.T) {

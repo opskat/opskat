@@ -335,12 +335,48 @@ func TestScaleResourceAllowsZeroAndRejectsNegative(t *testing.T) {
 	assert.Len(t, f.requests(deployPath+"/scale"), 1, "a negative target never reaches the cluster")
 }
 
-func TestScaleResourcePassesThroughClusterError(t *testing.T) {
-	f := newFakeAPIServer(t)
-	f.handle(deployPath+"/scale", func(w http.ResponseWriter, _ *http.Request) {
-		writeStatus(w, http.StatusForbidden, "Forbidden", `deployments.apps "web" is forbidden: cannot patch resource "deployments/scale"`)
-	})
-	require.ErrorContains(t, ScaleResource(context.Background(), f.conn(), deployRef, 2), `deployments/scale`)
+// 集群返回的 Status 原因必须原样透出给调用方，不能被改写成通用错误。
+func TestMutationsPassThroughClusterError(t *testing.T) {
+	cases := []struct {
+		name   string
+		path   string
+		status string
+		want   string
+		call   func(*Conn) error
+	}{
+		{
+			name:   "scale",
+			path:   deployPath + "/scale",
+			status: `deployments.apps "web" is forbidden: cannot patch resource "deployments/scale"`,
+			want:   `deployments/scale`,
+			call:   func(c *Conn) error { return ScaleResource(context.Background(), c, deployRef, 2) },
+		},
+		{
+			name:   "cronjob suspend",
+			path:   cronPath,
+			status: `cronjobs.batch "nightly" is forbidden: cannot patch resource`,
+			want:   "cannot patch resource",
+			call: func(c *Conn) error {
+				return SetCronJobSuspend(context.Background(), c, "default", "nightly", true)
+			},
+		},
+		{
+			name:   "node unschedulable",
+			path:   "/api/v1/nodes/n1",
+			status: `nodes "n1" is forbidden: cannot patch resource "nodes"`,
+			want:   `cannot patch resource "nodes"`,
+			call:   func(c *Conn) error { return SetNodeUnschedulable(context.Background(), c, "n1", true) },
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeAPIServer(t)
+			f.handle(tc.path, func(w http.ResponseWriter, _ *http.Request) {
+				writeStatus(w, http.StatusForbidden, "Forbidden", tc.status)
+			})
+			require.ErrorContains(t, tc.call(f.conn()), tc.want)
+		})
+	}
 }
 
 func TestRestartWorkloadPatchesRestartedAtAnnotation(t *testing.T) {
@@ -471,14 +507,6 @@ func TestSetCronJobSuspendMergePatchesOnlySuspend(t *testing.T) {
 	}
 }
 
-func TestSetCronJobSuspendPassesThroughClusterError(t *testing.T) {
-	f := newFakeAPIServer(t)
-	f.handle(cronPath, func(w http.ResponseWriter, _ *http.Request) {
-		writeStatus(w, http.StatusForbidden, "Forbidden", `cronjobs.batch "nightly" is forbidden: cannot patch resource`)
-	})
-	require.ErrorContains(t, SetCronJobSuspend(context.Background(), f.conn(), "default", "nightly", true), "cannot patch resource")
-}
-
 func TestSetNodeUnschedulableMergePatchesOnlyThatField(t *testing.T) {
 	for _, unschedulable := range []bool{true, false} {
 		f := newFakeAPIServer(t)
@@ -496,12 +524,4 @@ func TestSetNodeUnschedulableMergePatchesOnlyThatField(t *testing.T) {
 		assert.Equal(t, "application/merge-patch+json", contentType)
 		assert.Equal(t, map[string]any{"spec": map[string]any{"unschedulable": unschedulable}}, body)
 	}
-}
-
-func TestSetNodeUnschedulablePassesThroughClusterError(t *testing.T) {
-	f := newFakeAPIServer(t)
-	f.handle("/api/v1/nodes/n1", func(w http.ResponseWriter, _ *http.Request) {
-		writeStatus(w, http.StatusForbidden, "Forbidden", `nodes "n1" is forbidden: cannot patch resource "nodes"`)
-	})
-	require.ErrorContains(t, SetNodeUnschedulable(context.Background(), f.conn(), "n1", true), `cannot patch resource "nodes"`)
 }

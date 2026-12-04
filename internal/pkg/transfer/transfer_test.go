@@ -157,13 +157,34 @@ func TestTrackerWriterReportsAgainstTransferTotal(t *testing.T) {
 	assert.Equal(t, 1, got[0].FilesCompleted)
 }
 
-func TestTrackerWriterAbortsOnCancelledContext(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	w := NewTracker("sftp-2", 1, 4, func(Progress) {}).Writer(ctx, io.Discard, "b.bin")
-
-	_, err := w.Write([]byte("data"))
-	assert.ErrorIs(t, err, context.Canceled)
+// Writer 与 ReaderAt 两个包装都在每次读写前看 ctx：取消后必须立刻返回 context.Canceled。
+func TestTrackersAbortOnCancelledContext(t *testing.T) {
+	cases := []struct {
+		name string
+		op   func(ctx context.Context) error
+	}{
+		{
+			name: "writer",
+			op: func(ctx context.Context) error {
+				_, err := NewTracker("sftp-2", 1, 4, func(Progress) {}).Writer(ctx, io.Discard, "b.bin").Write([]byte("data"))
+				return err
+			},
+		},
+		{
+			name: "reader at",
+			op: func(ctx context.Context) error {
+				_, err := NewTracker("t", 1, 4, func(Progress) {}).File("a", 4).ReaderAt(ctx, bytes.NewReader([]byte("data"))).ReadAt(make([]byte, 4), 0)
+				return err
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			assert.ErrorIs(t, tc.op(ctx), context.Canceled)
+		})
+	}
 }
 
 func TestTrackerConcurrentFilesKeepExactTotals(t *testing.T) {
@@ -245,15 +266,6 @@ func TestTrackedReaderAtCountsConcurrentReadsWithoutOvershooting(t *testing.T) {
 	last := got[len(got)-1]
 	assert.Equal(t, 1, last.FilesCompleted)
 	assert.EqualValues(t, 100, last.BytesDone)
-}
-
-func TestTrackedReaderAtAbortsOnCancelledContext(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	ra := NewTracker("t", 1, 4, func(Progress) {}).File("a", 4).ReaderAt(ctx, bytes.NewReader([]byte("data")))
-
-	_, err := ra.ReadAt(make([]byte, 4), 0)
-	assert.ErrorIs(t, err, context.Canceled)
 }
 
 func TestCopyStreamsAllBytesAndReports(t *testing.T) {
