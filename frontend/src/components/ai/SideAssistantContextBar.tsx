@@ -1,9 +1,8 @@
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import { Button, Input } from "@opskat/ui";
 import { Check, Pencil, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useAIStore } from "@/stores/aiStore";
-import { deriveReferences } from "@/lib/aiReferences";
 import { LinkedAssetControl } from "./LinkedAssetControl";
 import { ReferencesRow } from "./ReferencesRow";
 
@@ -26,11 +25,6 @@ export function SideAssistantContextBar({ conversationId, sidebarTabId }: SideAs
   const renameConversation = useAIStore((s) => s.renameConversation);
   const conv = conversationId != null ? conversations.find((c) => c.ID === conversationId) : null;
   const linkedAssetId = useAIStore((s) => s.sidebarTabs.find((tb) => tb.id === sidebarTabId)?.linkedAssetId ?? null);
-  const messages = useAIStore((s) => (conversationId != null ? s.conversationMessages[conversationId] : undefined));
-  const refs = useMemo(
-    () => (conversationId != null ? deriveReferences(messages ?? [], { excludeAssetId: linkedAssetId }) : []),
-    [conversationId, messages, linkedAssetId]
-  );
   const conversationTitle = conv?.Title || "";
   const initialRenameState: RenameState = {
     conversationId,
@@ -163,11 +157,9 @@ export function SideAssistantContextBar({ conversationId, sidebarTabId }: SideAs
         )}
         <LinkedAssetControl sidebarTabId={sidebarTabId} />
       </div>
-      {refs.length > 0 && (
-        <div className="px-3 pb-1.5">
-          <ReferencesRow conversationId={conversationId} boundAssetId={linkedAssetId} />
-        </div>
-      )}
+      {/* ReferencesRow decides on its own whether there is anything to show, so this bar
+          never subscribes to conversationMessages (a streaming reply would re-render it). */}
+      <ReferencesRow conversationId={conversationId} boundAssetId={linkedAssetId} />
     </div>
   );
 }

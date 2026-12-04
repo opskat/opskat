@@ -1848,8 +1848,6 @@
         "done": "已完成",
         "error": "出错"
       },
-      "contextExpand": "展开关联标签页",
-      "contextCollapse": "收起关联标签页",
       "linkedAsset": {
         "pickPlaceholder": "关联标签页",
         "openTabs": "已打开的标签页",

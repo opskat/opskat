@@ -1848,8 +1848,6 @@
         "done": "Done",
         "error": "Error"
       },
-      "contextExpand": "Show linked tabs",
-      "contextCollapse": "Hide linked tabs",
       "linkedAsset": {
         "pickPlaceholder": "Link tab",
         "openTabs": "Open tabs",

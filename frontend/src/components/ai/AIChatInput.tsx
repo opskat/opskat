@@ -49,7 +49,7 @@ function AIChatInputComponent({
   const onDraftChangeRef = useRef(onDraftChange);
   const historyRef = useRef(userMessageHistory);
   const historyIndexRef = useRef(-1);
-  const applyingHistoryRef = useRef(false);
+  const applyingHistoryRef = useRef(false); // 由 onUpdate 消费：只清历史游标，不在别处复位
   const lastIsEmptyRef = useRef<boolean | null>(null);
   const triggerSubmitRef = useRef<() => void>(() => {});
   const mentionActiveRef = useRef(false);
@@ -128,11 +128,7 @@ function AIChatInputComponent({
             event.preventDefault();
             historyIndexRef.current = nextHistoryState.nextHistoryIndex;
             applyingHistoryRef.current = true;
-            try {
-              applyInputHistoryMessage(editor, nextHistoryState.nextMessage);
-            } finally {
-              applyingHistoryRef.current = false;
-            }
+            applyInputHistoryMessage(editor, nextHistoryState.nextMessage);
             return true;
           }
         }
