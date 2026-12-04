@@ -55,7 +55,6 @@ import (
 	"github.com/opskat/opskat/internal/service/custom_type_svc"
 	"github.com/opskat/opskat/internal/service/serial_svc"
 	"github.com/opskat/opskat/internal/sshagent"
-	"github.com/opskat/opskat/migrations"
 	"github.com/opskat/opskat/pkg/extension"
 	"github.com/opskat/opskat/pkg/extension/extensiontest"
 )
@@ -387,64 +386,54 @@ func TestCmdExec_ApprovalTypeMatchesAssetType(t *testing.T) {
 	}
 }
 
-// I2: an asset type with no executor at all (rdp is doc-only — put_asset/help work, exec
-// does not) must fail before the user is ever shown a desktop approval dialog. Before this
-// fix, opsctl only asserted --type before requireApproval; the executor lookup lived
-// inside the handler, which requireApproval's approval popup gated.
-func TestCmdExec_UnsupportedTypeFailsBeforeApproval(t *testing.T) {
-	env := setupOpsctlExec(t) // desktop-1 是 rdp；approvalCalls 计数
+// I2: 审批前就该失败的前置检查（资产的类型根本没有 exec 执行器 — rdp 只有文档，
+// put_asset/help 能用而 exec 不能；串口资产没有活会话；etcd 命令语法错误）都必须在
+// 桌面审批弹窗之前返回：否则用户批准了一条无论如何都会失败的命令。三条检查各自短路，
+// 断言的是同一组行为：非零退出、审批未被触达、统一 handler 未运行。
+func TestCmdExec_PrechecksFailBeforeApproval(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		asset string
+		cmd   string
+		setup func(*opsctlExecTestEnv)
+	}{
+		{
+			// desktop-1 是 rdp：类型没有执行器。修复前执行器查找躺在 handler 里，
+			// 先被审批弹窗挡住，用户白白批了一条不可能执行的命令。
+			name: "no-executor type", asset: "desktop-1", cmd: "foo",
+		},
+		{
+			// serial-1 没有活会话：命令无论用户答什么都不可能成功。
+			name: "serial asset without a session", asset: "serial-1", cmd: "ls",
+			setup: func(env *opsctlExecTestEnv) {
+				env.ctx = helper.WithSerialManager(env.ctx, noSessionSerialManager{})
+			},
+		},
+		{
+			// "put /only-key" 不是完整的 etcd 命令，canonicalize 的 ParseCommand 直接拒。
+			name: "malformed etcd command", asset: "etcd-1", cmd: "put /only-key",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := setupOpsctlExec(t)
+			if tc.setup != nil {
+				tc.setup(env)
+			}
 
-	// Buffer stderr isn't captured here — the assertion is on exit code + approvalCalls,
-	// matching the sibling ordering test (TestCmdExec_TypeAssertionFailsBeforeApproval).
-	code := cmdExec(env.ctx, env.handlers, []string{"desktop-1", "--", "foo"}, "")
+			// 不抓 stderr：契约是退出码 + 审批/handler 都没被触达（与
+			// TestCmdExec_TypeAssertionFailsBeforeApproval 一致）。
+			code := cmdExec(env.ctx, env.handlers, []string{tc.asset, "--", tc.cmd}, "")
 
-	if code == 0 {
-		t.Fatal("an asset type with no executor must fail")
-	}
-	if env.approvalCalls != 0 {
-		t.Errorf("approval ran %d times; the executor lookup must short-circuit first", env.approvalCalls)
-	}
-	if env.handlerCalls["exec"] != 0 {
-		t.Errorf("the unified handler must never run for a type with no executor (%d calls)", env.handlerCalls["exec"])
-	}
-}
-
-// I2: a serial asset with no active session must fail its precheck before requireApproval
-// — otherwise the user approves a command that was always going to fail with "no active
-// serial session" regardless of the answer.
-func TestCmdExec_SerialPrecheckFailsBeforeApproval(t *testing.T) {
-	env := setupOpsctlExec(t)
-	env.ctx = helper.WithSerialManager(env.ctx, noSessionSerialManager{})
-
-	code := cmdExec(env.ctx, env.handlers, []string{"serial-1", "--", "ls"}, "")
-
-	if code == 0 {
-		t.Fatal("a serial asset with no active session must fail")
-	}
-	if env.approvalCalls != 0 {
-		t.Errorf("approval ran %d times; the precheck must short-circuit first", env.approvalCalls)
-	}
-	if env.handlerCalls["exec"] != 0 {
-		t.Errorf("the unified handler must never run when the precheck fails (%d calls)", env.handlerCalls["exec"])
-	}
-}
-
-// I2: a syntactically malformed etcd command (canonicalize's ParseCommand rejects it)
-// must fail before requireApproval — the command was never going to execute regardless
-// of what the user answers.
-func TestCmdExec_EtcdMalformedCommandFailsBeforeApproval(t *testing.T) {
-	env := setupOpsctlExec(t)
-
-	code := cmdExec(env.ctx, env.handlers, []string{"etcd-1", "--", "put /only-key"}, "")
-
-	if code == 0 {
-		t.Fatal("a malformed etcd command must fail")
-	}
-	if env.approvalCalls != 0 {
-		t.Errorf("approval ran %d times; canonicalize must short-circuit first", env.approvalCalls)
-	}
-	if env.handlerCalls["exec"] != 0 {
-		t.Errorf("the unified handler must never run for a malformed command (%d calls)", env.handlerCalls["exec"])
+			if code == 0 {
+				t.Fatal("must fail before approval")
+			}
+			if env.approvalCalls != 0 {
+				t.Errorf("approval ran %d times; the precheck must short-circuit first", env.approvalCalls)
+			}
+			if env.handlerCalls["exec"] != 0 {
+				t.Errorf("the unified handler ran %d times; the precheck must short-circuit first", env.handlerCalls["exec"])
+			}
+		})
 	}
 }
 
@@ -999,9 +988,11 @@ func setupLocalExtExec(t *testing.T, states ...*extension_state_entity.Extension
 	t.Helper()
 	ctx := context.Background()
 	dataDir := t.TempDir()
+	// 迁移链整包只跑一次（main_test.go 的 TestMain），每个用例拿一份已建好表的库：
+	// 每次重跑 40+ 条迁移要 1.4s，而用例之间只差数据。
+	copyMigratedDB(t, filepath.Join(dataDir, "opskat.db"))
 	gdb, err := gorm.Open(sqlite.Open(filepath.Join(dataDir, "opskat.db")), &gorm.Config{})
 	require.NoError(t, err)
-	require.NoError(t, migrations.RunMigrations(gdb, dataDir))
 	sqlDB, err := gdb.DB()
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = sqlDB.Close() })
@@ -1039,7 +1030,7 @@ func setupLocalExtExec(t *testing.T, states ...*extension_state_entity.Extension
 	extDir := extensiontest.InstallFixture(t, root)
 	// The desktop app has loaded it once on this machine: that is what leaves the
 	// describe() answer in the cache opsctl's boot registration reads.
-	mgr := extension.NewManager(root, func(string) extension.HostProvider {
+	mgr := extensiontest.NewManager(t, root, func(string) extension.HostProvider {
 		return extension.NewDefaultHostProvider(extension.DefaultHostConfig{})
 	}, extensionContributions, zap.NewNop())
 	_, err = mgr.LoadExtension(ctx, extDir)

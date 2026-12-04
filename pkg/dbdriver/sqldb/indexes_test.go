@@ -270,49 +270,55 @@ func TestCreateTableHandsTheWholeRequestToTheDialect(t *testing.T) {
 	assert.Equal(t, "the id", dialect.createRequests[0].Columns[0].Comment, "列注释由方言自己写")
 }
 
-// 方言不能整条写建表语句时用共用的写法：CREATE TABLE，随后按请求的次序建索引，再写注释（表注释在前，
-// 列注释按列的次序）。
-func TestCreateTableWritesIndexesAndCommentsAfterTheTable(t *testing.T) {
-	session, mock := newTablesSession(t)
-	session.dialect = &indexerDialect{designerDialect: designerDialect{tablesDialect{}}}
-	statements, err := session.CreateTableStatements(context.Background(), "db", dbdriver.CreateTableRequest{
-		Name: "t", Comment: "people",
-		Columns: []dbdriver.NewColumn{{Name: "id", Type: "int", Comment: "the id"}, {Name: "name", Type: "text", Nullable: true}},
-		Indexes: []dbdriver.IndexDefinition{
-			{Name: "pk_t", Type: dbdriver.IndexTypePrimary, Columns: []dbdriver.IndexColumn{{Name: "id"}}},
-			{Name: "ux_t_name", Type: dbdriver.IndexTypeUnique, Columns: []dbdriver.IndexColumn{{Name: "name", PrefixLength: 8}}},
+// 方言不能整条写建表语句时用共用的写法：CREATE TABLE，随后按请求的次序建索引；方言能写注释时再写注释
+// （表注释在前，列注释按列的次序），不能写注释的方言语句到建索引为止。
+func TestCreateTableWritesIndexesAfterTheTable(t *testing.T) {
+	for name, tc := range map[string]struct {
+		dialect Dialect
+		comment bool // 方言能写注释时请求里才带注释
+		want    []string
+	}{
+		"comments after the indexes": {
+			dialect: &indexerDialect{designerDialect: designerDialect{tablesDialect{}}},
+			comment: true,
+			want: []string{
+				"CREATE TABLE <db>.<t> (\n  <id> int NOT NULL,\n  <name> text\n)",
+				"CREATE PRIMARY INDEX <pk_t> ON <db>.<t> (<id>)",
+				"CREATE UNIQUE INDEX <ux_t_name> ON <db>.<t> (<name>(8))",
+				"COMMENT TABLE <db>.<t> = people",
+				"COMMENT COLUMN <db>.<t>.<id> = the id",
+			},
 		},
-	})
-	require.NoError(t, err)
-	assert.Equal(t, []string{
-		"CREATE TABLE <db>.<t> (\n  <id> int NOT NULL,\n  <name> text\n)",
-		"CREATE PRIMARY INDEX <pk_t> ON <db>.<t> (<id>)",
-		"CREATE UNIQUE INDEX <ux_t_name> ON <db>.<t> (<name>(8))",
-		"COMMENT TABLE <db>.<t> = people",
-		"COMMENT COLUMN <db>.<t>.<id> = the id",
-	}, statements)
-	require.NoError(t, mock.ExpectationsWereMet())
-}
-
-// 只开索引编辑、没有注释能力的方言：语句到建索引为止。
-func TestCreateTableWritesIndexesWithoutComments(t *testing.T) {
-	session, mock := newTablesSession(t)
-	session.dialect = plainIndexDialect{}
-	statements, err := session.CreateTableStatements(context.Background(), "db", dbdriver.CreateTableRequest{
-		Name:    "t",
-		Columns: []dbdriver.NewColumn{{Name: "id", Type: "int"}, {Name: "name", Type: "text", Nullable: true}},
-		Indexes: []dbdriver.IndexDefinition{
-			{Name: "pk_t", Type: dbdriver.IndexTypePrimary, Columns: []dbdriver.IndexColumn{{Name: "id"}}},
-			{Name: "ux_t_name", Type: dbdriver.IndexTypeUnique, Columns: []dbdriver.IndexColumn{{Name: "name", PrefixLength: 8}}},
+		"no comment capability": {
+			dialect: plainIndexDialect{},
+			want: []string{
+				"CREATE TABLE <db>.<t> (\n  <id> int NOT NULL,\n  <name> text\n)",
+				"CREATE PRIMARY INDEX <pk_t> ON <db>.<t> (<id>)",
+				"CREATE UNIQUE INDEX <ux_t_name> ON <db>.<t> (<name>(8))",
+			},
 		},
-	})
-	require.NoError(t, err)
-	assert.Equal(t, []string{
-		"CREATE TABLE <db>.<t> (\n  <id> int NOT NULL,\n  <name> text\n)",
-		"CREATE PRIMARY INDEX <pk_t> ON <db>.<t> (<id>)",
-		"CREATE UNIQUE INDEX <ux_t_name> ON <db>.<t> (<name>(8))",
-	}, statements)
-	require.NoError(t, mock.ExpectationsWereMet())
+	} {
+		t.Run(name, func(t *testing.T) {
+			session, mock := newTablesSession(t)
+			session.dialect = tc.dialect
+			request := dbdriver.CreateTableRequest{
+				Name:    "t",
+				Columns: []dbdriver.NewColumn{{Name: "id", Type: "int", Nullable: false}, {Name: "name", Type: "text", Nullable: true}},
+				Indexes: []dbdriver.IndexDefinition{
+					{Name: "pk_t", Type: dbdriver.IndexTypePrimary, Columns: []dbdriver.IndexColumn{{Name: "id"}}},
+					{Name: "ux_t_name", Type: dbdriver.IndexTypeUnique, Columns: []dbdriver.IndexColumn{{Name: "name", PrefixLength: 8}}},
+				},
+			}
+			if tc.comment {
+				request.Comment = "people"
+				request.Columns[0].Comment = "the id"
+			}
+			statements, err := session.CreateTableStatements(context.Background(), "db", request)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, statements)
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
 }
 
 // 改表读出的模型：声明了索引编辑的方言给出索引与范围内其他表的索引名，没声明的一个都不带。

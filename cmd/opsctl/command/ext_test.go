@@ -740,7 +740,7 @@ func setupDriverExt(t *testing.T, states ...*extension_state_entity.ExtensionSta
 	ctx := context.Background()
 	root := extensionsDirFn()
 	dir := extensiontest.InstallDBDriverFixture(t, root)
-	mgr := extension.NewManager(root, func(string) extension.HostProvider {
+	mgr := extensiontest.NewManager(t, root, func(string) extension.HostProvider {
 		return extension.NewDefaultHostProvider(extension.DefaultHostConfig{})
 	}, extensionContributions, zap.NewNop())
 	_, err := mgr.LoadExtension(ctx, dir)

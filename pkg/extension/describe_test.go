@@ -44,7 +44,7 @@ func newFixtureManager(t *testing.T, root string) *Manager {
 func newFixtureManagerWith(t *testing.T, root string, contributions *ContributionRegistry) *Manager {
 	t.Helper()
 	logger := zap.NewNop()
-	mgr := NewManager(root, func(string) HostProvider {
+	mgr := newTestManager(root, func(string) HostProvider {
 		return NewDefaultHostProvider(DefaultHostConfig{Logger: logger})
 	}, contributions, logger)
 	t.Cleanup(func() { mgr.Shutdown(context.Background()) })

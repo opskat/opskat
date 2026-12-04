@@ -13,26 +13,28 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// TestPermissionTypeRegistry 钉住每个类型/别名到 handler 的接线。approvalType 那一列
+// 不在这里重复断言：ApprovalTypeFor（下一个用例）读的就是同一个字段，而且额外地钉住
+// 了未注册类型的回退行为。
 func TestPermissionTypeRegistry(t *testing.T) {
 	tests := []struct {
-		input        string
-		canonical    string
-		approvalType string
+		input     string
+		canonical string
 		// splitsGrant 是"该类型注册了 grant 归一化函数"——nil 表示整串存一条。
 		splitsGrant bool
 	}{
-		{asset_entity.AssetTypeSSH, asset_entity.AssetTypeSSH, "exec", true},
-		{"exec", asset_entity.AssetTypeSSH, "exec", true},
-		{asset_entity.AssetTypeSerial, asset_entity.AssetTypeSerial, "serial", false},
-		{asset_entity.AssetTypeDatabase, asset_entity.AssetTypeDatabase, "sql", false},
-		{"sql", asset_entity.AssetTypeDatabase, "sql", false},
-		{asset_entity.AssetTypeRedis, asset_entity.AssetTypeRedis, "redis", false},
-		{asset_entity.AssetTypeEtcd, asset_entity.AssetTypeEtcd, "etcd", false},
-		{asset_entity.AssetTypeMongoDB, asset_entity.AssetTypeMongoDB, "mongo", false},
-		{"mongo", asset_entity.AssetTypeMongoDB, "mongo", false},
-		{asset_entity.AssetTypeKafka, asset_entity.AssetTypeKafka, "kafka", false},
-		{asset_entity.AssetTypeK8s, asset_entity.AssetTypeK8s, "k8s", true},
-		{asset_entity.AssetTypeOSS, asset_entity.AssetTypeOSS, "oss", true},
+		{asset_entity.AssetTypeSSH, asset_entity.AssetTypeSSH, true},
+		{"exec", asset_entity.AssetTypeSSH, true},
+		{asset_entity.AssetTypeSerial, asset_entity.AssetTypeSerial, false},
+		{asset_entity.AssetTypeDatabase, asset_entity.AssetTypeDatabase, false},
+		{"sql", asset_entity.AssetTypeDatabase, false},
+		{asset_entity.AssetTypeRedis, asset_entity.AssetTypeRedis, false},
+		{asset_entity.AssetTypeEtcd, asset_entity.AssetTypeEtcd, false},
+		{asset_entity.AssetTypeMongoDB, asset_entity.AssetTypeMongoDB, false},
+		{"mongo", asset_entity.AssetTypeMongoDB, false},
+		{asset_entity.AssetTypeKafka, asset_entity.AssetTypeKafka, false},
+		{asset_entity.AssetTypeK8s, asset_entity.AssetTypeK8s, true},
+		{asset_entity.AssetTypeOSS, asset_entity.AssetTypeOSS, true},
 	}
 
 	for _, tt := range tests {
@@ -40,7 +42,6 @@ func TestPermissionTypeRegistry(t *testing.T) {
 			handler, ok := permissionTypeFor(tt.input)
 			require.True(t, ok)
 			assert.Equal(t, tt.canonical, handler.canonical)
-			assert.Equal(t, tt.approvalType, handler.approvalType)
 			assert.Equal(t, tt.splitsGrant, handler.grantPatterns != nil)
 			require.NotNil(t, handler.check)
 		})

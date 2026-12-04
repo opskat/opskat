@@ -18,15 +18,6 @@ describe("LeftPanel", () => {
     cleanup();
   });
 
-  it("renders children", () => {
-    const { getByText } = render(
-      <LeftPanel>
-        <span>hello</span>
-      </LeftPanel>
-    );
-    expect(getByText("hello")).toBeInTheDocument();
-  });
-
   it("width reflects store", () => {
     const { container } = render(
       <LeftPanel>

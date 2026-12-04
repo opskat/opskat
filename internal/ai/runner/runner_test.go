@@ -134,11 +134,15 @@ func TestRunner_SystemPromptHasOpsKatIntro(t *testing.T) {
 // TestRunner_RetriesOn503ProviderError 验证 BuildSystem 注入的 agent.RetryPolicy
 // 在面对 503 时确实走 cago retry 路径：第一次 ChatStream chunk.Err 命中
 // defaultShouldRetry 的 408/425/429/500/502/503/504 白名单 → handleRetry 发出
-// EventRetry（被翻译为前端 type:"retry" StreamEvent）+ sleep InitialDelay →
+// EventRetry（被翻译为前端 type:"retry" StreamEvent）+ 等待退避 →
 // 第二次 ChatStream 正常吐出 content + finish_reason → 整轮成功。
 //
 // 这是 OpsKat 端到端的回归 —— 当 cago 升级 / 配置漂移导致 RetryPolicy 失效时
 // 该测试会先于线上挂掉。
+//
+// ProviderError 里带上 RetryAfter="1"（一秒）而不是让 cago 用 BuildSystem 写死的
+// InitialDelay=5s：退避时长是 cago 自己的实现细节，这里要的是"退避到点后会重试"，
+// 真等 5s 只会把白等算进测试耗时（两个 503 用例各等 5s）。
 func TestRunner_RetriesOn503ProviderError(t *testing.T) {
 	Convey("503 ProviderError 触发 cago retry → 收到 retry 事件 + 续传完成", t, func() {
 		// 两个 QueueStream entry：FIFO 消费，第一次 503 触发 retry，第二次正常返回。
@@ -146,13 +150,14 @@ func TestRunner_RetriesOn503ProviderError(t *testing.T) {
 			QueueStream(provider.StreamChunk{Err: &provider.ProviderError{
 				Err:        errors.New("503 service unavailable"),
 				StatusCode: 503,
+				RetryAfter: "1",
 			}}).
 			QueueStream(
 				provider.StreamChunk{ContentDelta: "recovered"},
 				provider.StreamChunk{FinishReason: provider.FinishStop},
 			)
 
-		// timeout 大于 InitialDelay(1s) 即可。
+		// timeout 远大于退避 1s 即可。
 		out := runOneTurn(t, mock, "", []Message{
 			{Role: RoleUser, Content: "hello"},
 		}, 8*time.Second)
@@ -277,7 +282,10 @@ func TestRunner_EndToEnd_RealOpenAIProvider_503TriggersRetry(t *testing.T) {
 
 		// 第一次 503 必须命中 cago retry：
 		//   - 后端 emit 一次 EventRetry → 前端 type:"retry" StreamEvent
-		//   - RetryDelayMs 应该 > 0 (cago InitialDelay=1s)
+		//   - RetryDelayMs 应该 > 0 (真实退避时长；本用例走 BuildSystem 的
+		//     InitialDelay=5s，所以整条用例的墙钟下限就是它——cago 的 openai provider
+		//     不透传 Retry-After（只有 anthropics/openai_response 两个 provider 透传），
+		//     测试侧无法把这个等待降下来。
 		//   - Error 文本包含 503 状态码
 		So(retryCount, ShouldEqual, 1)
 		So(retryEv, ShouldNotBeNil)

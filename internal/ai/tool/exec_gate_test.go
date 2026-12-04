@@ -5,43 +5,41 @@ import (
 	"testing"
 )
 
-func TestDocGate_UnmarkedTypeIsNotDocumented(t *testing.T) {
-	g := NewDocGate()
-	if g.IsDocumented(1, "redis") {
-		t.Fatal("unmarked type reported as documented")
+// DocGate 只有一条契约：某个会话是否已经看过某个类型的帮助文档。未标记、标记后
+// 可见、按类型隔离、按会话隔离、Reset 清空，都落在这同一条契约上，只是参数不同，
+// 合成一张表。
+func TestDocGateTracksDocumentedTypesPerConversation(t *testing.T) {
+	type mark struct {
+		conv int64
+		typ  string
 	}
-}
-
-func TestDocGate_MarkThenDocumented(t *testing.T) {
-	g := NewDocGate()
-	g.MarkDocumented(1, "redis")
-	if !g.IsDocumented(1, "redis") {
-		t.Fatal("marked type reported as undocumented")
+	cases := []struct {
+		name   string
+		marks  []mark
+		reset  []int64
+		conv   int64
+		typ    string
+		expect bool
+	}{
+		{"unmarked type is not documented", nil, nil, 1, "redis", false},
+		{"marked type is documented", []mark{{1, "redis"}}, nil, 1, "redis", true},
+		{"marking redis must not document database", []mark{{1, "redis"}}, nil, 1, "database", false},
+		{"marking conversation 1 must not document conversation 2", []mark{{1, "redis"}}, nil, 2, "redis", false},
+		{"Reset must clear the conversation", []mark{{1, "redis"}}, []int64{1}, 1, "redis", false},
 	}
-}
-
-func TestDocGate_ScopedPerType(t *testing.T) {
-	g := NewDocGate()
-	g.MarkDocumented(1, "redis")
-	if g.IsDocumented(1, "database") {
-		t.Fatal("marking redis must not document database")
-	}
-}
-
-func TestDocGate_ScopedPerConversation(t *testing.T) {
-	g := NewDocGate()
-	g.MarkDocumented(1, "redis")
-	if g.IsDocumented(2, "redis") {
-		t.Fatal("marking conversation 1 must not document conversation 2")
-	}
-}
-
-func TestDocGate_Reset(t *testing.T) {
-	g := NewDocGate()
-	g.MarkDocumented(1, "redis")
-	g.Reset(1)
-	if g.IsDocumented(1, "redis") {
-		t.Fatal("Reset did not clear the conversation")
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			g := NewDocGate()
+			for _, m := range c.marks {
+				g.MarkDocumented(m.conv, m.typ)
+			}
+			for _, conv := range c.reset {
+				g.Reset(conv)
+			}
+			if got := g.IsDocumented(c.conv, c.typ); got != c.expect {
+				t.Fatalf("IsDocumented(%d, %q) = %v, want %v", c.conv, c.typ, got, c.expect)
+			}
+		})
 	}
 }
 
@@ -54,26 +52,29 @@ func TestDocGate_Reset(t *testing.T) {
 // boundary; the permission check is. Production injects a per-conversation gate via
 // WithDocGate on each Send (internal/app/ai); callers without one — opsctl, tests — get
 // no gating at all, which is safe precisely because it is not the boundary.
-func TestGetDocGate_NoInjectionReturnsNil(t *testing.T) {
-	if got := GetDocGate(context.Background()); got != nil {
-		t.Fatalf("GetDocGate must return nil when ctx has no injected gate, got %v", got)
-	}
-}
+//
+// Callers must also be able to explicitly opt out of gating (e.g. a call site that wants
+// no guidance behavior) by injecting a nil gate; GetDocGate must return that nil rather
+// than treating "found a nil value" differently from "found nothing" — both mean allow.
+func TestGetDocGateReadsOnlyTheInjectedGate(t *testing.T) {
+	t.Run("no injected gate returns nil", func(t *testing.T) {
+		if got := GetDocGate(context.Background()); got != nil {
+			t.Fatalf("GetDocGate must return nil when ctx has no injected gate, got %v", got)
+		}
+	})
 
-func TestWithDocGate_InjectedGateIsReturned(t *testing.T) {
-	injected := NewDocGate()
-	ctx := WithDocGate(context.Background(), injected)
-	if got := GetDocGate(ctx); got != injected {
-		t.Fatal("GetDocGate must return the ctx-injected gate")
-	}
-}
+	t.Run("injected gate is returned", func(t *testing.T) {
+		injected := NewDocGate()
+		ctx := WithDocGate(context.Background(), injected)
+		if got := GetDocGate(ctx); got != injected {
+			t.Fatal("GetDocGate must return the ctx-injected gate")
+		}
+	})
 
-// Callers must be able to explicitly opt out of gating (e.g. a call site that wants no
-// guidance behavior) by injecting a nil gate; GetDocGate must return that nil rather than
-// treating "found a nil value" differently from "found nothing" — both mean allow.
-func TestWithDocGate_ExplicitNilIsRespected(t *testing.T) {
-	ctx := WithDocGate(context.Background(), nil)
-	if got := GetDocGate(ctx); got != nil {
-		t.Fatal("GetDocGate must return nil for an explicitly injected nil gate")
-	}
+	t.Run("explicitly injected nil is respected", func(t *testing.T) {
+		ctx := WithDocGate(context.Background(), nil)
+		if got := GetDocGate(ctx); got != nil {
+			t.Fatal("GetDocGate must return nil for an explicitly injected nil gate")
+		}
+	})
 }

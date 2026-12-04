@@ -18,6 +18,7 @@ import (
 	"github.com/opskat/opskat/internal/repository/extension_state_repo/mock_extension_state_repo"
 	"github.com/opskat/opskat/internal/service/snippet_svc"
 	"github.com/opskat/opskat/pkg/extension"
+	"github.com/opskat/opskat/pkg/extension/extensiontest"
 	"github.com/opskat/opskat/pkg/extmanifest"
 
 	. "github.com/smartystreets/goconvey/convey"
@@ -243,8 +244,8 @@ func assertOldVersionIntact(svc *Service, stub *describeCacheStub, dir, name str
 	}
 }
 
-func newTestManager(dir string) *extension.Manager {
-	return extension.NewManager(dir, func(extName string) extension.HostProvider {
+func newTestManager(t *testing.T, dir string) *extension.Manager {
+	return extensiontest.NewManager(t, dir, func(extName string) extension.HostProvider {
 		return extension.NewDefaultHostProvider(extension.DefaultHostConfig{Logger: zap.NewNop()})
 	}, extension.NewContributionRegistry(extreg.Points()...), zap.NewNop())
 }
@@ -263,7 +264,7 @@ func TestService(t *testing.T) {
 
 		var reloadCalled int
 		svc := New(
-			newTestManager(dir),
+			newTestManager(t, dir),
 			stateRepo, dataRepo, settingsRepo, nil, logger,
 			func() { reloadCalled++ },
 			nil, // snippetHook=nil: existing tests don't exercise snippet integration
@@ -550,7 +551,7 @@ func TestService_SnippetIntegration(t *testing.T) {
 			sourceDir := t.TempDir()
 			writeTestExtensionWithSnippets(stub, sourceDir, "kafka-ext", "kafka-ext", "list-topics")
 
-			mgr := newTestManager(targetDir)
+			mgr := newTestManager(t, targetDir)
 			svc := New(mgr, stateRepo, dataRepo, nil, nil, logger,
 				func() {}, hook)
 			defer closeService(ctx, svc)
@@ -576,7 +577,7 @@ func TestService_SnippetIntegration(t *testing.T) {
 			// Pre-install an extension that already owns category "kafka".
 			writeTestExtensionWithSnippets(stub, targetDir, "kafka-a", "kafka-a", "k1")
 
-			mgr := newTestManager(targetDir)
+			mgr := newTestManager(t, targetDir)
 			svc := New(mgr, stateRepo, dataRepo, nil, nil, logger,
 				func() {}, hook)
 			defer closeService(ctx, svc)
@@ -610,7 +611,7 @@ func TestService_SnippetIntegration(t *testing.T) {
 			targetDir := t.TempDir()
 			writeTestExtensionWithSnippets(stub, targetDir, "kafka-x", "kafka-x", "k1")
 
-			mgr := newTestManager(targetDir)
+			mgr := newTestManager(t, targetDir)
 			svc := New(mgr, stateRepo, dataRepo, nil, nil, logger,
 				func() {}, hook)
 			defer closeService(ctx, svc)
@@ -636,7 +637,7 @@ func TestService_SnippetIntegration(t *testing.T) {
 			sourceDir := t.TempDir()
 			writeTestExtension(stub, sourceDir, "simple")
 
-			mgr := newTestManager(targetDir)
+			mgr := newTestManager(t, targetDir)
 			svc := New(mgr, stateRepo, dataRepo, nil, nil, logger,
 				func() {}, nil)
 			defer closeService(ctx, svc)

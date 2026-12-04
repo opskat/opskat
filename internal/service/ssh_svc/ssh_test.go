@@ -442,49 +442,67 @@ func TestSession_InternalWriteEchoIsFiltered(t *testing.T) {
 	assert.Equal(t, "➜  你好好好 ", string(filtered))
 }
 
-func TestSession_InternalWriteEchoSkipsPromptBeforeCommand(t *testing.T) {
-	sess := newTestSyncSession()
-	sess.queueInternalEchoSuppression([]byte("opskat_next_prompt_nonce(){ echo hidden; }\r"))
+// 内部命令的回显可能被 shell 重排：提示符前缀、多行折行、ANSI 重绘都会把命令拆散，
+// 但只要 echo 抑制串还在，整行（含提示符）都要被吞掉，只留提示符本身。
+func TestSession_InternalWriteEchoSkipsMangledCommandEcho(t *testing.T) {
+	cases := []struct {
+		name    string
+		command string
+		output  string
+		want    string
+	}{
+		{
+			name:    "prompt prefixed",
+			command: "opskat_next_prompt_nonce(){ echo hidden; }\r",
+			output:  "➜  ~ opskat_next_prompt_nonce(){ echo hidden; }\r\n",
+			want:    "➜  ~ \r\n",
+		},
+		{
+			name:    "multiline wrap",
+			command: "opskat_next_prompt_nonce(){ local n r;n=$(date +%s%N);r=${RANDOM:-0};printf '%s' \"$n\";};\r",
+			output:  "➜  ~ opskat_next_prompt_nonce(){ local n r;n=$(date +%s%N);r=\r\n${RANDOM:-0};printf '%s' \"$n\";};\r\n",
+			want:    "➜  ~ \r\n",
+		},
+		{
+			name:    "ansi redraw inside command",
+			command: "opskat_next_prompt_nonce(){ echo hidden; }\r",
+			output:  "\x1b[32m➜\x1b[0m  ~ opskat_next_prompt_nonce(){ \x1b[Kecho hidden; }\r\n",
+			want:    "\x1b[32m➜\x1b[0m  ~ \r\n",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sess := newTestSyncSession()
+			sess.queueInternalEchoSuppression([]byte(tc.command))
 
-	filtered := sess.filterOutput([]byte("➜  ~ opskat_next_prompt_nonce(){ echo hidden; }\r\n"))
+			filtered := sess.filterOutput([]byte(tc.output))
 
-	assert.Equal(t, "➜  ~ \r\n", string(filtered))
+			assert.Equal(t, tc.want, string(filtered))
+		})
+	}
 }
 
-func TestSession_InternalWriteEchoSkipsMultilineWrap(t *testing.T) {
-	sess := newTestSyncSession()
-	sess.queueInternalEchoSuppression([]byte("opskat_next_prompt_nonce(){ local n r;n=$(date +%s%N);r=${RANDOM:-0};printf '%s' \"$n\";};\r"))
+// 目录切换命令的回显同样会被 shell 重排：可能带提示符前缀、也可能多空格；两种都要吞掉。
+func TestSession_InternalDirectoryChangeEchoFilterSuppressesMangledCd(t *testing.T) {
+	cases := []struct {
+		name   string
+		path   string
+		output string
+		want   string
+	}{
+		{name: "shell mangled", path: "/root/你好好好", output: "builtin cd    '/root/你好好好'\r\n➜  你好好好 ", want: "➜  你好好好 "},
+		{name: "prompt prefixed", path: "/root/docker", output: "➜  ~ builtin cd    '/root/docker'\r\n➜  docker ", want: "➜  docker "},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sess := newTestSyncSession()
+			sess.queueInternalEchoSuppression([]byte(buildDirectoryChangeCommand(tc.path)))
 
-	filtered := sess.filterOutput([]byte("➜  ~ opskat_next_prompt_nonce(){ local n r;n=$(date +%s%N);r=\r\n${RANDOM:-0};printf '%s' \"$n\";};\r\n"))
+			filtered := sess.filterOutput([]byte(tc.output))
 
-	assert.Equal(t, "➜  ~ \r\n", string(filtered))
-}
-
-func TestSession_InternalWriteEchoSkipsAnsiRedrawInsideCommand(t *testing.T) {
-	sess := newTestSyncSession()
-	sess.queueInternalEchoSuppression([]byte("opskat_next_prompt_nonce(){ echo hidden; }\r"))
-
-	filtered := sess.filterOutput([]byte("\x1b[32m➜\x1b[0m  ~ opskat_next_prompt_nonce(){ \x1b[Kecho hidden; }\r\n"))
-
-	assert.Equal(t, "\x1b[32m➜\x1b[0m  ~ \r\n", string(filtered))
-}
-
-func TestSession_InternalDirectoryChangeEchoFilterSuppressesShellMangledCd(t *testing.T) {
-	sess := newTestSyncSession()
-	sess.queueInternalEchoSuppression([]byte(buildDirectoryChangeCommand("/root/你好好好")))
-
-	filtered := sess.filterOutput([]byte("builtin cd    '/root/你好好好'\r\n➜  你好好好 "))
-
-	assert.Equal(t, "➜  你好好好 ", string(filtered))
-}
-
-func TestSession_InternalDirectoryChangeEchoFilterSuppressesPromptPrefixedMangledCdLine(t *testing.T) {
-	sess := newTestSyncSession()
-	sess.queueInternalEchoSuppression([]byte(buildDirectoryChangeCommand("/root/docker")))
-
-	filtered := sess.filterOutput([]byte("➜  ~ builtin cd    '/root/docker'\r\n➜  docker "))
-
-	assert.Equal(t, "➜  docker ", string(filtered))
+			assert.Equal(t, tc.want, string(filtered))
+		})
+	}
 }
 
 func TestSession_DirectDirectoryChangeWritesOnlyCdCommand(t *testing.T) {
@@ -683,61 +701,46 @@ func TestSession_PendingDirectoryChangeAcceptsCanonicalCwd(t *testing.T) {
 	assert.True(t, state.PromptReady)
 }
 
+// 连续 N 次探测都拿不到可用结果（零值结果、或 prompt 就绪但没有 cwd）就停用同步并标记 unsupported，
+// 不能让探测循环一直空转。
 func TestSession_ProbeLoopDisablesSyncAfterRepeatedUnusableResults(t *testing.T) {
-	oldInterval := syncProbeInterval
-	oldMax := syncProbeMaxUnusableResults
-	syncProbeInterval = 5 * time.Millisecond
-	syncProbeMaxUnusableResults = 3
-	defer func() {
-		syncProbeInterval = oldInterval
-		syncProbeMaxUnusableResults = oldMax
-	}()
-
-	sess := newTestSyncSession()
-	sess.shellPID = 4242
-	sess.shared = &sharedClient{client: &ssh.Client{}}
-	sess.syncProbeActive = true
-	sess.probeShellStateFn = func(_ int) (shellProbeResult, error) {
-		return shellProbeResult{}, nil
+	cases := []struct {
+		name   string
+		result shellProbeResult
+	}{
+		{name: "empty result"},
+		{name: "prompt ready without cwd", result: shellProbeResult{promptReady: true}},
 	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			oldInterval := syncProbeInterval
+			oldMax := syncProbeMaxUnusableResults
+			syncProbeInterval = 5 * time.Millisecond
+			syncProbeMaxUnusableResults = 3
+			defer func() {
+				syncProbeInterval = oldInterval
+				syncProbeMaxUnusableResults = oldMax
+			}()
 
-	go sess.runSyncProbeLoop()
+			sess := newTestSyncSession()
+			sess.shellPID = 4242
+			sess.shared = &sharedClient{client: &ssh.Client{}}
+			sess.syncProbeActive = true
+			sess.probeShellStateFn = func(_ int) (shellProbeResult, error) {
+				return tc.result, nil
+			}
 
-	assert.Eventually(t, func() bool {
-		state := sess.GetSyncState()
-		return !state.Supported &&
-			state.Status == directorySyncUnsupported &&
-			state.LastError == dirSyncErrProbeUnsupported &&
-			!state.Busy
-	}, 500*time.Millisecond, 10*time.Millisecond)
-}
+			go sess.runSyncProbeLoop()
 
-func TestSession_ProbeLoopDisablesSyncWhenPromptProbeHasNoCwd(t *testing.T) {
-	oldInterval := syncProbeInterval
-	oldMax := syncProbeMaxUnusableResults
-	syncProbeInterval = 5 * time.Millisecond
-	syncProbeMaxUnusableResults = 3
-	defer func() {
-		syncProbeInterval = oldInterval
-		syncProbeMaxUnusableResults = oldMax
-	}()
-
-	sess := newTestSyncSession()
-	sess.shellPID = 4242
-	sess.shared = &sharedClient{client: &ssh.Client{}}
-	sess.syncProbeActive = true
-	sess.probeShellStateFn = func(_ int) (shellProbeResult, error) {
-		return shellProbeResult{promptReady: true}, nil
+			assert.Eventually(t, func() bool {
+				state := sess.GetSyncState()
+				return !state.Supported &&
+					state.Status == directorySyncUnsupported &&
+					state.LastError == dirSyncErrProbeUnsupported &&
+					!state.Busy
+			}, 500*time.Millisecond, 10*time.Millisecond)
+		})
 	}
-
-	go sess.runSyncProbeLoop()
-
-	assert.Eventually(t, func() bool {
-		state := sess.GetSyncState()
-		return !state.Supported &&
-			state.Status == directorySyncUnsupported &&
-			state.LastError == dirSyncErrProbeUnsupported
-	}, 500*time.Millisecond, 10*time.Millisecond)
 }
 
 func TestSessionStartsWithSupportedFalse(t *testing.T) {

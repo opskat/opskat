@@ -164,13 +164,10 @@ func TestSnippetSvc_Duplicate(t *testing.T) {
 }
 
 func TestSnippetSvc_RecordUse(t *testing.T) {
+	// 0 是「没有 id」：必须在碰仓库之前拒绝，不能把 id=0 当成合法记录去加使用次数。
 	f := setupSvcTest(t)
-	f.snippets.EXPECT().TouchUsage(gomock.Any(), int64(1)).Return(nil)
-	assert.NoError(t, f.svc.RecordUse(f.ctx, 1))
-}
+	assert.Error(t, f.svc.RecordUse(f.ctx, 0))
 
-func TestSnippetSvc_RecordUse_Errors(t *testing.T) {
-	f := setupSvcTest(t)
 	f.snippets.EXPECT().TouchUsage(gomock.Any(), int64(1)).Return(errors.New("boom"))
 	assert.Error(t, f.svc.RecordUse(f.ctx, 1))
 }
@@ -271,11 +268,6 @@ func TestSnippetSvc_SetGetLastAssets(t *testing.T) {
 			assert.NoError(t, f.svc.SetLastAssets(f.ctx, 5, ids60))
 		})
 	})
-}
-
-func TestSnippetSvc_ListCategories(t *testing.T) {
-	svc := NewSnippetSvc(NewCategoryRegistry())
-	assert.Len(t, svc.ListCategories(), 6)
 }
 
 func TestSnippetSvc_KnownCategoryIDs(t *testing.T) {

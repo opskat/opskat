@@ -15,7 +15,12 @@ import (
 	"github.com/opskat/opskat/internal/service/credential_svc"
 )
 
-var initBootstrapForSystemTestOnce sync.Once
+var (
+	initBootstrapForSystemTestOnce sync.Once
+	// systemTestDataDir 是这个包共用的数据目录，由 TestMain 在整包跑完后删除：
+	// os.MkdirTemp 不会自动清理，夹具又必须比单个用例活得久，只能挂在进程收尾上。
+	systemTestDataDir string
+)
 
 func initBootstrapForSystemTest(t *testing.T) {
 	t.Helper()
@@ -24,11 +29,21 @@ func initBootstrapForSystemTest(t *testing.T) {
 		if err != nil {
 			t.Fatalf("MkdirTemp: %v", err)
 		}
+		systemTestDataDir = dataDir
 		if _, err := bootstrap.LoadConfig(dataDir); err != nil {
 			t.Fatalf("bootstrap.LoadConfig: %v", err)
 		}
 		credential_svc.SetDefault(credential_svc.New("system-test", []byte("1234567890abcdef")))
 	})
+}
+
+// TestMain 在整包跑完后删除夹具的临时目录；用例里删会破坏共享夹具。
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if systemTestDataDir != "" {
+		_ = os.RemoveAll(systemTestDataDir)
+	}
+	os.Exit(code)
 }
 
 func TestPathTraversesSymlink(t *testing.T) {

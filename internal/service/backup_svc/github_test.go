@@ -207,7 +207,9 @@ func TestPollDeviceAuth(t *testing.T) {
 			withTestServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				n := callCount.Add(1)
-				if n < 3 {
+				// 一次 authorization_pending 就够证明「pending 继续轮询、成功即返回」；
+				// 每多一次就多等一个 ticker 周期（间隔最小 1s，见 PollDeviceAuth）。
+				if n < 2 {
 					writeJSON(w, map[string]string{
 						"error": "authorization_pending",
 					})
@@ -221,7 +223,7 @@ func TestPollDeviceAuth(t *testing.T) {
 				token, err := PollDeviceAuth(ctx, "test-code", 1)
 				So(err, ShouldBeNil)
 				So(token, ShouldEqual, "ghu_success")
-				So(callCount.Load(), ShouldEqual, 3)
+				So(callCount.Load(), ShouldEqual, 2)
 			})
 		})
 

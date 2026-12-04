@@ -449,15 +449,21 @@ func TestExtensionDriverDumps(t *testing.T) {
 		require.NoError(t, rows.Err())
 	})
 
-	// A dump hands the writer its rows 500 at a time. 64 rows of 1 MiB are far
-	// more than one guest call can hold at once alongside its JSON and the
-	// statements: in one call the guest runs out of memory and traps.
+	// A dump hands the writer its rows 500 at a time, and the host splits that
+	// into guest calls of about 4 MiB of row values (extwire.DriverRowsBytes):
+	// 8 rows of 1 MiB are two calls, so order, one statement per row and every
+	// field applied are all covered across the split.
+	//
+	// It used to be 64 rows (64 MiB), to make one call too big for the guest. That
+	// no longer holds: with RowParts disabled the 64-row request completes too, so
+	// the extra 56 MiB only cost 48s of wall clock. The split boundary itself is
+	// pinned by extwire's TestRowPartsBoundEachGuestCallBySize.
 	t.Run("a writer request of many large rows comes back whole, every field applied to every row", func(t *testing.T) {
 		d := newDriver()
 		s := d.open(t)
 		defer func() { _ = s.Close() }()
 		body := func(i int) string { return strings.Repeat(string(rune('a'+i%26)), 1<<20) }
-		const n = 64
+		const n = 8
 		rows := make([]map[string]any, n)
 		for i := range rows {
 			rows[i] = map[string]any{"id": int64(i + 1), "body": body(i)}

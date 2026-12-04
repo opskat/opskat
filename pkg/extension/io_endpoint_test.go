@@ -217,7 +217,7 @@ func loadDescribedFixture(t *testing.T, manifest *Manifest, inner HostProvider, 
 	if d, ok := inner.(*DefaultHostProvider); !ok || d.cfg.Scopes == nil {
 		inner = &scopedHost{HostProvider: inner, scopes: fixtureScopes(manifest, providerConfigs{inner}, nil)}
 	}
-	p, err := LoadPlugin(context.Background(), manifest, fixtureWasm(t), NewCapabilityHost(inner, manifest, t.TempDir()), nil, opts...)
+	p, err := LoadPlugin(context.Background(), manifest, fixtureWasm(t), NewCapabilityHost(inner, manifest, t.TempDir()), testWasmCache(), opts...)
 	if err != nil {
 		t.Fatalf("load fixture plugin: %v", err)
 	}

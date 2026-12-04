@@ -45,8 +45,10 @@ func TestHandleGetAssetSecret_UnknownFieldListsAvailableFields(t *testing.T) {
 }
 
 // TestHandleGetAssetSecret_MissingRequiredValueErrors locks "Missing required value ->
-// error": a required field added to the type after the asset was created (Design decision
-// 15) has no value on this asset and must fail loudly, not return an empty string.
+// error" in both shapes: a required field added to the type after the asset was created
+// (Design decision 15) has no value on this asset and must fail loudly, not return an
+// empty string; and — as with exec's "缺少字段 X" — reading a *different* field must fail
+// the same way, otherwise the model gets a value out of an asset that cannot run at all.
 func TestHandleGetAssetSecret_MissingRequiredValueErrors(t *testing.T) {
 	setupGenericPutDB(t)
 	asset := createGenericGrafanaAsset(t, "grafana-old", map[string]any{"host": "grafana.internal", "token": "tok"}, "")
@@ -56,28 +58,15 @@ func TestHandleGetAssetSecret_MissingRequiredValueErrors(t *testing.T) {
 	ct.Fields = append(ct.Fields, custom_type_entity.Field{Name: "org", Required: true})
 	require.NoError(t, custom_type_svc.CustomType().Save(context.Background(), ct))
 
-	_, err = handleGetAssetSecret(context.Background(), map[string]any{"asset": asset.Name, "field": "org"})
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "org")
-}
-
-// TestHandleGetAssetSecret_AssetMissingRequiredValueErrorsForAnyField locks spec「自定义类型」
-// 修改已有类型: "补填之前，对该资产执行 exec 会直接报'缺少字段 X'…；取值同理" — like exec, a
-// read on an asset that still lacks a newly required value fails naming the missing field,
-// even when the requested field itself has a value.
-func TestHandleGetAssetSecret_AssetMissingRequiredValueErrorsForAnyField(t *testing.T) {
-	setupGenericPutDB(t)
-	asset := createGenericGrafanaAsset(t, "grafana-old", map[string]any{"host": "grafana.internal", "token": "tok"}, "")
-
-	ct, err := custom_type_svc.CustomType().GetBySlug(context.Background(), "grafana")
-	require.NoError(t, err)
-	ct.Fields = append(ct.Fields, custom_type_entity.Field{Name: "org", Required: true})
-	require.NoError(t, custom_type_svc.CustomType().Save(context.Background(), ct))
-
-	out, err := handleGetAssetSecret(context.Background(), map[string]any{"asset": asset.Name, "field": "host"})
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "org")
-	assert.Empty(t, out)
+	// 请求缺失的那个字段本身 / 请求另一个有值的字段，都必须点名缺的是 org。
+	for _, field := range []string{"org", "host"} {
+		t.Run("field="+field, func(t *testing.T) {
+			out, err := handleGetAssetSecret(context.Background(), map[string]any{"asset": asset.Name, "field": field})
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "org")
+			assert.Empty(t, out)
+		})
+	}
 }
 
 // TestHandleGetAssetSecret_NonSecretFieldReturnsDirectlyWithoutApproval locks "非密钥字段

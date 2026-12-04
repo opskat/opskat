@@ -323,6 +323,18 @@ func TestRefreshFailures(t *testing.T) {
 	})
 }
 
+// extstoreTestDataDir 在整包跑完后由 TestMain 删除：下面的夹具要求目录活得比单个
+// 用例久，而 os.MkdirTemp 不会自动回收。
+var extstoreTestDataDir string
+
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if extstoreTestDataDir != "" {
+		_ = os.RemoveAll(extstoreTestDataDir)
+	}
+	os.Exit(code)
+}
+
 // The "Extension downloads" setting is a registry host, optionally followed by
 // the path a mirror keeps the upstream registry under.
 func TestPullRegistryFollowsTheMirrorSetting(t *testing.T) {
@@ -331,6 +343,7 @@ func TestPullRegistryFollowsTheMirrorSetting(t *testing.T) {
 	// outlive this test: later tests in the package save to it too.
 	dir, err := os.MkdirTemp("", "opskat-extstore-test-*")
 	require.NoError(t, err)
+	extstoreTestDataDir = dir
 	_, err = bootstrap.LoadConfig(dir)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, bootstrap.SaveConfig(&bootstrap.AppConfig{})) })

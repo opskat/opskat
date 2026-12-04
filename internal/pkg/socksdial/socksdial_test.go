@@ -27,47 +27,35 @@ func roundTrip(t *testing.T, conn net.Conn) {
 	assert.Equal(t, msg, buf)
 }
 
-func TestDialNoAuth(t *testing.T) {
-	echoAddr := socksdialtest.StartEcho(t)
-	proxyHost, proxyPort := splitAddr(t, socksdialtest.Start(t, "", ""))
+// 三种可用的 SOCKS5 配置（无认证、省略 type 走默认、用户名密码）都必须真的打通到目标。
+func TestDialSocks5Configurations(t *testing.T) {
+	cases := []struct {
+		name     string
+		proxyTyp string
+		server   [2]string // 代理端要求的用户名/密码
+		client   [2]string // 客户端给出的用户名/密码
+	}{
+		{name: "no auth", proxyTyp: "socks5"},
+		{name: "empty type defaults to socks5"},
+		{name: "user password", proxyTyp: "socks5", server: [2]string{"alice", "secret"}, client: [2]string{"alice", "secret"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			echoAddr := socksdialtest.StartEcho(t)
+			proxyHost, proxyPort := splitAddr(t, socksdialtest.Start(t, tc.server[0], tc.server[1]))
 
-	conn, err := socksdial.Dial(context.Background(), &asset_entity.ProxyConfig{
-		Type: "socks5",
-		Host: proxyHost,
-		Port: proxyPort,
-	}, echoAddr)
-	require.NoError(t, err)
-	defer func() { _ = conn.Close() }()
-	roundTrip(t, conn)
-}
-
-func TestDialEmptyTypeDefaultsToSocks5(t *testing.T) {
-	echoAddr := socksdialtest.StartEcho(t)
-	proxyHost, proxyPort := splitAddr(t, socksdialtest.Start(t, "", ""))
-
-	conn, err := socksdial.Dial(context.Background(), &asset_entity.ProxyConfig{
-		Host: proxyHost,
-		Port: proxyPort,
-	}, echoAddr)
-	require.NoError(t, err)
-	defer func() { _ = conn.Close() }()
-	roundTrip(t, conn)
-}
-
-func TestDialUserPass(t *testing.T) {
-	echoAddr := socksdialtest.StartEcho(t)
-	proxyHost, proxyPort := splitAddr(t, socksdialtest.Start(t, "alice", "secret"))
-
-	conn, err := socksdial.Dial(context.Background(), &asset_entity.ProxyConfig{
-		Type:     "socks5",
-		Host:     proxyHost,
-		Port:     proxyPort,
-		Username: "alice",
-		Password: "secret",
-	}, echoAddr)
-	require.NoError(t, err)
-	defer func() { _ = conn.Close() }()
-	roundTrip(t, conn)
+			conn, err := socksdial.Dial(context.Background(), &asset_entity.ProxyConfig{
+				Type:     tc.proxyTyp,
+				Host:     proxyHost,
+				Port:     proxyPort,
+				Username: tc.client[0],
+				Password: tc.client[1],
+			}, echoAddr)
+			require.NoError(t, err)
+			defer func() { _ = conn.Close() }()
+			roundTrip(t, conn)
+		})
+	}
 }
 
 func TestDialWrongPassword(t *testing.T) {

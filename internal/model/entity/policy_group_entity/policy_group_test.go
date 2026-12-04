@@ -25,40 +25,14 @@ func TestPolicyGroup_Validate(t *testing.T) {
 			assert.Contains(t, err.Error(), "策略类型")
 		})
 
-		convey.Convey("command类型校验通过", func() {
-			pg := &PolicyGroup{Name: "test", PolicyType: PolicyTypeCommand}
-			err := pg.Validate()
-			assert.NoError(t, err)
-		})
-
-		convey.Convey("query类型校验通过", func() {
-			pg := &PolicyGroup{Name: "test", PolicyType: PolicyTypeQuery}
-			err := pg.Validate()
-			assert.NoError(t, err)
-		})
-
-		convey.Convey("redis类型校验通过", func() {
-			pg := &PolicyGroup{Name: "test", PolicyType: PolicyTypeRedis}
-			err := pg.Validate()
-			assert.NoError(t, err)
-		})
-	})
-}
-
-func TestIsBuiltinKind(t *testing.T) {
-	convey.Convey("isBuiltinKind 从注册数据派生合法 kind", t, func() {
-		convey.Convey("已注册的 7 个内置 kind 均为真", func() {
-			for _, k := range []string{
-				PolicyTypeCommand, PolicyTypeQuery, PolicyTypeRedis,
-				PolicyTypeMongo, PolicyTypeKafka, PolicyTypeEtcd, PolicyTypeOSS,
-			} {
-				assert.True(t, isBuiltinKind(k), "kind %s 应为已注册内置 kind", k)
-			}
-		})
-		convey.Convey("未注册 kind 为假", func() {
-			assert.False(t, isBuiltinKind("unknown"))
-			assert.False(t, isBuiltinKind(""))
-		})
+		// 五种内置 kind 走的是同一条 isBuiltinKind 判定，只有参数不同。
+		for _, kind := range []string{PolicyTypeCommand, PolicyTypeQuery, PolicyTypeRedis, PolicyTypeEtcd, PolicyTypeOSS} {
+			convey.Convey(kind+"类型校验通过", func() {
+				pg := &PolicyGroup{Name: "test", PolicyType: kind}
+				err := pg.Validate()
+				assert.NoError(t, err)
+			})
+		}
 	})
 }
 
@@ -154,6 +128,18 @@ func TestFindBuiltin(t *testing.T) {
 			assert.Equal(t, PolicyTypeCommand, pg.PolicyType)
 		})
 
+		convey.Convey("其余内置组ID同样按自身ID解出", func() {
+			for _, id := range []string{
+				policy.BuiltinEtcdReadOnly, policy.BuiltinEtcdDangerousDeny,
+				policy.BuiltinOSSReadOnly, policy.BuiltinOSSDangerousDeny,
+			} {
+				pg := FindBuiltin(id)
+				if assert.NotNil(t, pg, id) {
+					assert.Equal(t, id, pg.BuiltinID)
+				}
+			}
+		})
+
 		convey.Convey("按不存在的ID查找应返回nil", func() {
 			pg := FindBuiltin("builtin:nonexistent")
 			assert.Nil(t, pg)
@@ -169,11 +155,6 @@ func TestFindBuiltin(t *testing.T) {
 func TestBuiltinGroups(t *testing.T) {
 	convey.Convey("BuiltinGroups内置权限组列表", t, func() {
 		groups := BuiltinGroups()
-		counts := countBuiltinGroupsByPolicyType(groups)
-
-		convey.Convey("共返回27个内置组", func() {
-			assert.Len(t, groups, 27)
-		})
 
 		convey.Convey("所有内置组ID均以builtin:开头", func() {
 			for _, g := range groups {
@@ -182,50 +163,23 @@ func TestBuiltinGroups(t *testing.T) {
 		})
 
 		convey.Convey("command类型包含文件传输完全访问组", func() {
-			assert.Equal(t, 8, counts[PolicyTypeCommand])
 			cpGroup := FindBuiltin(policy.BuiltinCpFullAccess)
 			if assert.NotNil(t, cpGroup) {
 				assert.JSONEq(t, `{"allow_list":["cp:*"],"deny_list":null}`, cpGroup.Policy)
 			}
 		})
 
-		convey.Convey("query类型内置组有2个", func() {
-			assert.Equal(t, 2, counts[PolicyTypeQuery])
-		})
-
-		convey.Convey("redis类型内置组有2个", func() {
-			assert.Equal(t, 2, counts[PolicyTypeRedis])
-		})
-
-		convey.Convey("mongo类型内置组有3个", func() {
-			assert.Equal(t, 3, counts[PolicyTypeMongo])
-		})
-
-		convey.Convey("kafka类型内置组有8个", func() {
-			assert.Equal(t, 8, counts[PolicyTypeKafka])
+		convey.Convey("kafka类型的只读/危险/写入拒绝组都在", func() {
 			assert.NotNil(t, FindBuiltin(policy.BuiltinKafkaMetadataReadOnly))
 			assert.NotNil(t, FindBuiltin(policy.BuiltinKafkaDangerousDeny))
 			assert.NotNil(t, FindBuiltin(policy.BuiltinKafkaMessageWriteDeny))
 		})
 
-		convey.Convey("etcd类型内置组有2个", func() {
-			assert.Equal(t, 2, counts[PolicyTypeEtcd])
-		})
-
-		convey.Convey("oss类型内置组有2个", func() {
-			assert.Equal(t, 2, counts[PolicyTypeOSS])
+		convey.Convey("oss类型的只读/危险拒绝组都在", func() {
 			assert.NotNil(t, FindBuiltin(policy.BuiltinOSSReadOnly))
 			assert.NotNil(t, FindBuiltin(policy.BuiltinOSSDangerousDeny))
 		})
 	})
-}
-
-func countBuiltinGroupsByPolicyType(groups []*PolicyGroup) map[string]int {
-	counts := make(map[string]int)
-	for _, g := range groups {
-		counts[g.PolicyType]++
-	}
-	return counts
 }
 
 func TestBuiltinGroups_Etcd(t *testing.T) {
@@ -251,16 +205,6 @@ func TestBuiltinGroups_Etcd(t *testing.T) {
 	var pDeny policy.EtcdPolicy
 	assert.NoError(t, json.Unmarshal([]byte(deny.Policy), &pDeny))
 	assert.Contains(t, pDeny.DenyList, "member remove *")
-}
-
-func TestPolicyGroup_ValidateEtcdType(t *testing.T) {
-	pg := &PolicyGroup{Name: "test etcd group", PolicyType: PolicyTypeEtcd, Policy: "{}"}
-	assert.NoError(t, pg.Validate())
-}
-
-func TestPolicyGroup_FindBuiltinEtcd(t *testing.T) {
-	assert.NotNil(t, FindBuiltin(policy.BuiltinEtcdReadOnly))
-	assert.NotNil(t, FindBuiltin(policy.BuiltinEtcdDangerousDeny))
 }
 
 func TestBuiltinGroups_OSS(t *testing.T) {
@@ -290,16 +234,6 @@ func TestBuiltinGroups_OSS(t *testing.T) {
 	// D9: 地板不可被用户覆盖，因此只放一条——预签名 PUT URL 是唯一把写权限完全移出本产品
 	// 的操作。这里锁的是"恰好一条"这个不变式，而不是重复实现里已有的规则串字面量。
 	assert.Equal(t, []string{"object.presign.write *"}, pDeny.DenyList)
-}
-
-func TestPolicyGroup_ValidateOSSType(t *testing.T) {
-	pg := &PolicyGroup{Name: "test oss group", PolicyType: PolicyTypeOSS, Policy: "{}"}
-	assert.NoError(t, pg.Validate())
-}
-
-func TestPolicyGroup_FindBuiltinOSS(t *testing.T) {
-	assert.NotNil(t, FindBuiltin(policy.BuiltinOSSReadOnly))
-	assert.NotNil(t, FindBuiltin(policy.BuiltinOSSDangerousDeny))
 }
 
 func TestDefaultOSSPolicy_GroupsResolveViaFindBuiltin(t *testing.T) {

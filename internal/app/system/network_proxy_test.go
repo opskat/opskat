@@ -211,78 +211,78 @@ func TestNetworkProxyNonCustomModeKeepsCustomFields(t *testing.T) {
 	}
 }
 
-func TestNetworkProxyEnvVarsMaskPasswordAndMatchWhatProcessReads(t *testing.T) {
-	s := setupNetworkProxyTest(t, &bootstrap.AppConfig{})
-	for _, k := range []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy", "ALL_PROXY", "all_proxy"} {
-		t.Setenv(k, "")
-	}
-	t.Setenv("https_proxy", "http://bob:p%40ss@proxy.local:3128")
-	t.Setenv("HTTP_PROXY", "proxy.local:3128")
-	t.Setenv("ALL_PROXY", "socks5://x:y@z:1")
-	v, err := s.GetNetworkProxySettings()
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := map[string]string{}
-	for _, e := range v.EnvVars {
-		got[e.Name] = e.Value
-	}
-	want := map[string]string{"https_proxy": "http://bob:***@proxy.local:3128", "HTTP_PROXY": "proxy.local:3128"} //nolint:gosec // masked placeholder, not a credential
-	if len(got) != len(want) {
-		t.Fatalf("envVars = %v", v.EnvVars)
-	}
-	for k, w := range want {
-		if got[k] != w {
-			t.Fatalf("envVars[%s] = %q, want %q (all %v)", k, got[k], w, v.EnvVars)
-		}
-	}
-}
-
-// 进程按 net/url 的规则解析代理地址：userinfo 截到 authority 里最后一个 "@"，密码可含未转义的 "@"。
-// 遮蔽必须按同一规则，否则密码的后半段会显示出来。
-func TestNetworkProxyEnvVarsMaskPasswordContainingAt(t *testing.T) {
-	s := setupNetworkProxyTest(t, &bootstrap.AppConfig{})
-	for _, k := range []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy"} {
-		t.Setenv(k, "")
-	}
-	t.Setenv("HTTPS_PROXY", "http://bob:p@ss@proxy.local:3128")
-	t.Setenv("HTTP_PROXY", "bob:p@ss@proxy.local:3128/")
-	v, err := s.GetNetworkProxySettings()
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := map[string]string{"HTTPS_PROXY": "http://bob:***@proxy.local:3128", "HTTP_PROXY": "bob:***@proxy.local:3128/"} //nolint:gosec // masked placeholder, not a credential
-	if len(v.EnvVars) != len(want) {
-		t.Fatalf("envVars = %v", v.EnvVars)
-	}
-	for _, e := range v.EnvVars {
-		if want[e.Name] != e.Value {
-			t.Fatalf("envVars[%s] = %q, want %q", e.Name, e.Value, want[e.Name])
-		}
-	}
-}
-
-// 未转义的 "/"、"?"、"#" 会让 net/url 提前截断 authority，进程因此解析不出这段密码，
+// 环境变量里的代理地址在设置页原样展示，只有密码被遮蔽，列出的正是进程真正读到的那几条。
+// 遮蔽规则必须与 net/url 的解析规则一致：userinfo 截到 authority 里最后一个 "@"（密码可含未转义的
+// "@"），而未转义的 "/"、"?"、"#" 会让 net/url 提前截断 authority——进程因此解析不出这段密码，
 // 但它仍是用户写进环境变量的密码，不能原样显示。
-func TestNetworkProxyEnvVarsMaskPasswordContainingURLDelimiters(t *testing.T) {
-	s := setupNetworkProxyTest(t, &bootstrap.AppConfig{})
-	for _, k := range []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy"} {
-		t.Setenv(k, "")
+func TestNetworkProxyEnvVarsMaskPasswordAndMatchWhatProcessReads(t *testing.T) {
+	cases := []struct {
+		name string
+		env  map[string]string
+		want map[string]string
+	}{
+		{
+			name: "percent-encoded password, entries without userinfo kept verbatim",
+			env: map[string]string{ //nolint:gosec // G101: test inputs, the passwords are placeholders
+				"https_proxy": "http://bob:p%40ss@proxy.local:3128",
+				"HTTP_PROXY":  "proxy.local:3128",
+				"ALL_PROXY":   "socks5://x:y@z:1",
+			},
+			want: map[string]string{ //nolint:gosec // G101: masked placeholders, not credentials
+				"https_proxy": "http://bob:***@proxy.local:3128",
+				"HTTP_PROXY":  "proxy.local:3128",
+			},
+		},
+		{
+			name: "unescaped @ in the password",
+			env: map[string]string{
+				"HTTPS_PROXY": "http://bob:p@ss@proxy.local:3128",
+				"HTTP_PROXY":  "bob:p@ss@proxy.local:3128/",
+			},
+			want: map[string]string{ //nolint:gosec // G101: masked placeholders, not credentials
+				"HTTPS_PROXY": "http://bob:***@proxy.local:3128",
+				"HTTP_PROXY":  "bob:***@proxy.local:3128/",
+			},
+		},
+		{
+			name: "URL delimiters in the password truncate the authority",
+			env: map[string]string{
+				"HTTPS_PROXY": "http://bob:pa/ss@proxy.local:3128",
+				"HTTP_PROXY":  "bob:p#s?s@proxy.local:3128",
+			},
+			want: map[string]string{ //nolint:gosec // G101: masked placeholders, not credentials
+				"HTTPS_PROXY": "http://bob:***@proxy.local:3128",
+				"HTTP_PROXY":  "bob:***@proxy.local:3128",
+			},
+		},
 	}
-	t.Setenv("HTTPS_PROXY", "http://bob:pa/ss@proxy.local:3128")
-	t.Setenv("HTTP_PROXY", "bob:p#s?s@proxy.local:3128")
-	v, err := s.GetNetworkProxySettings()
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := map[string]string{"HTTPS_PROXY": "http://bob:***@proxy.local:3128", "HTTP_PROXY": "bob:***@proxy.local:3128"} //nolint:gosec // masked placeholder, not a credential
-	if len(v.EnvVars) != len(want) {
-		t.Fatalf("envVars = %v", v.EnvVars)
-	}
-	for _, e := range v.EnvVars {
-		if want[e.Name] != e.Value {
-			t.Fatalf("envVars[%s] = %q, want %q", e.Name, e.Value, want[e.Name])
-		}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := setupNetworkProxyTest(t, &bootstrap.AppConfig{})
+			for _, k := range []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy", "ALL_PROXY", "all_proxy"} {
+				t.Setenv(k, "")
+			}
+			for k, v := range tc.env {
+				t.Setenv(k, v)
+			}
+
+			v, err := s.GetNetworkProxySettings()
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := map[string]string{}
+			for _, e := range v.EnvVars {
+				got[e.Name] = e.Value
+			}
+			if len(got) != len(tc.want) {
+				t.Fatalf("envVars = %v", v.EnvVars)
+			}
+			for k, w := range tc.want {
+				if got[k] != w {
+					t.Fatalf("envVars[%s] = %q, want %q (all %v)", k, got[k], w, v.EnvVars)
+				}
+			}
+		})
 	}
 }
 

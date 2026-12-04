@@ -7,24 +7,18 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestExtractor_ExecHasItsOwnRegistration 锁住 exec 的提取器存在且读 command 参数。
-// 注意它**单独不够**：别名还在的年代这个测试同样会过（别名把 exec 转成 run_command）。
-// 真正的守卫是下面的 TestExtractor_ExecSurvivesRunCommandRemoval。
-func TestExtractor_ExecHasItsOwnRegistration(t *testing.T) {
-	got := ExtractCommandForAudit("exec", map[string]any{"asset": "web-1", "command": "uptime"})
-	assert.Equal(t, "uptime", got)
-}
-
 // TestExtractor_ExecDoesNotBorrowAnotherToolsExtractor 锁住 exec 有自己的注册，
 // 而不是从别处借的——历史上它靠 extractor.go 里一句 toolName == "exec" → "run_command"
 // 的别名借用旧工具的提取器，一旦那个旧工具下线，审计日志就会**静默**丢失命令摘要。
 //
 // 它取代了早先的 ...SurvivesRunCommandRemoval：那个测试摘掉 run_command 的注册再验
 // exec，但 run_command 已随旧工具一起删除，摘一个根本没注册的名字是空操作，于是它
-// 退化成与 ExecHasItsOwnRegistration 一模一样的断言，却顶着一个更强的名字。
+// 退化成一句 `ExtractCommandForAudit("exec", …) == the command`，却顶着一个更强的名字。
 //
 // 这里改为摘掉**除 exec 之外的全部**提取器：只要 exec 的提取再次变成借来的，
-// 无论借的是哪一个工具，这里都会拿到空串而失败。
+// 无论借的是哪一个工具，这里都会拿到空串而失败。（原本还有一条只做那句
+// `== the command` 断言的 TestExtractor_ExecHasItsOwnRegistration，被本条完全覆盖：
+// 摘掉其余提取器后仍然拿到命令，蕴含 exec 自己注册了提取器。）
 func TestExtractor_ExecDoesNotBorrowAnotherToolsExtractor(t *testing.T) {
 	extractorsMu.RLock()
 	others := make([]string, 0, len(extractors))
@@ -52,12 +46,11 @@ func TestExtractor_DeleteAsset(t *testing.T) {
 }
 
 // TestGroupScopedTools_Exhaustive 锁住 groupScopedTools 的**完整**成员，而不只是"这三个
-// 名字都在表里"。isGroupScopedTool 式的单点检查能抓住"该注册而漏注册"，但抓不住反过来
-// 的漂移：extractor_default.go 的 init() 里少了一行 RegisterGroupScopedTool 调用（比如
-// 重构时手滑删掉），既不会编译失败，也不会让除了该工具自己那条锁定测试之外的任何测试
-// 变红——TestWriteToolCall_GetGroupDoesNotMisattributeToAsset 只锁 get_group，
-// ...PutGroupDoesNotMisattributeToAsset 只锁 put_group，两者互不覆盖对方。把整张表与一份
-// 显式清单做集合相等比较，任何增删都会在这里产生一处显眼的 diff，供评审注意——
+// 名字都在表里"。漏注册那个方向由行为侧守住（TestWriteToolCall_GroupScopedToolsDoNotMisattributeToAsset
+// 对每个工具各跑一遍），真正只能靠这里抓的是**反过来**的漂移：extractor_default.go 的
+// init() 里多了一名 RegisterGroupScopedTool（或有人删掉一个不再需要的条目）既不会编译
+// 失败，也不会让任何行为侧用例变红。把整张表与一份显式清单做集合相等比较，任何增删都会
+// 在这里产生一处显眼的 diff，供评审注意——
 // 与 internal/ai/tool/tools_test.go 的注册表穷尽性断言是同一种解法（该文件的注释解释了
 // 为什么 ShouldContainKey 抓不住"多注册了一个没人知道的"）。
 func TestGroupScopedTools_Exhaustive(t *testing.T) {

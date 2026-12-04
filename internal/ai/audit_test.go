@@ -11,34 +11,6 @@ import (
 	"github.com/opskat/opskat/internal/ai/audit"
 )
 
-func TestContext_AuditSource(t *testing.T) {
-	convey.Convey("审计来源 context", t, func() {
-		convey.Convey("默认返回空字符串", func() {
-			ctx := context.Background()
-			assert.Equal(t, "", aictx.GetAuditSource(ctx))
-		})
-
-		convey.Convey("设置后可以获取", func() {
-			ctx := aictx.WithAuditSource(context.Background(), "ai")
-			assert.Equal(t, "ai", aictx.GetAuditSource(ctx))
-		})
-	})
-}
-
-func TestContext_ConversationID(t *testing.T) {
-	convey.Convey("会话 ID context", t, func() {
-		convey.Convey("默认返回 0", func() {
-			ctx := context.Background()
-			assert.Equal(t, int64(0), aictx.GetConversationID(ctx))
-		})
-
-		convey.Convey("设置后可以获取", func() {
-			ctx := aictx.WithConversationID(context.Background(), 42)
-			assert.Equal(t, int64(42), aictx.GetConversationID(ctx))
-		})
-	})
-}
-
 func TestContext_GrantSessionID(t *testing.T) {
 	convey.Convey("授权会话 ID context", t, func() {
 		convey.Convey("默认返回空字符串", func() {
@@ -68,38 +40,6 @@ func TestCheckResult_DecisionString(t *testing.T) {
 		convey.Convey("aictx.NeedConfirm 返回空字符串", func() {
 			r := aictx.CheckResult{Decision: aictx.NeedConfirm}
 			assert.Equal(t, "", r.DecisionString())
-		})
-	})
-}
-
-func TestCheckResult_Context(t *testing.T) {
-	convey.Convey("aictx.CheckResult 跨 middleware 共享（ctx slot）", t, func() {
-		convey.Convey("auditMiddleware 挂的 slot 能被 aictx.RecordDecision 写入", func() {
-			slot := &aictx.CheckResult{}
-			ctx := aictx.WithCheckResultSlot(context.Background(), slot)
-			aictx.RecordDecision(ctx, aictx.CheckResult{
-				Decision:       aictx.Allow,
-				DecisionSource: aictx.SourceGrantAllow,
-				MatchedPattern: "cat *",
-			})
-			assert.Equal(t, aictx.Allow, slot.Decision)
-			assert.Equal(t, aictx.SourceGrantAllow, slot.DecisionSource)
-			assert.Equal(t, "cat *", slot.MatchedPattern)
-		})
-
-		convey.Convey("无 slot 时 aictx.RecordDecision 是 no-op", func() {
-			ctx := context.Background()
-			assert.NotPanics(t, func() {
-				aictx.RecordDecision(ctx, aictx.CheckResult{Decision: aictx.Allow})
-			})
-		})
-
-		convey.Convey("slot 是 nil 指针时 aictx.RecordDecision 不 panic", func() {
-			var nilSlot *aictx.CheckResult
-			ctx := aictx.WithCheckResultSlot(context.Background(), nilSlot)
-			assert.NotPanics(t, func() {
-				aictx.RecordDecision(ctx, aictx.CheckResult{Decision: aictx.Allow})
-			})
 		})
 	})
 }

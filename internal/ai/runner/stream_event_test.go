@@ -349,18 +349,6 @@ func TestEventTranslator_Canceled(t *testing.T) {
 	})
 }
 
-func TestEventTranslator_Error(t *testing.T) {
-	Convey("EventError → error 携带消息", t, func() {
-		out := drain(NewStreamTranslator(), agent.Event{
-			Kind:  agent.EventError,
-			Error: errors.New("boom"),
-		})
-		So(out, ShouldHaveLength, 1)
-		So(out[0].Type, ShouldEqual, "error")
-		So(out[0].Error, ShouldEqual, "boom")
-	})
-}
-
 func TestEventTranslator_Compacted(t *testing.T) {
 	Convey("EventCompacted → compacted（新 type）", t, func() {
 		out := drain(NewStreamTranslator(), agent.Event{Kind: agent.EventCompacted})

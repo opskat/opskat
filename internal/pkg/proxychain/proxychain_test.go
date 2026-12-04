@@ -176,16 +176,37 @@ func requireClosed(t *testing.T, ch <-chan struct{}, what string) {
 	}
 }
 
-func TestSSHLayerHandshakeStallIsBounded(t *testing.T) {
-	addr, peerClosed := silentListener(t)
-	layer := layerAt(t, LayerSSH, addr)
-	layer.Handshake = plainHandshake(&ssh.ClientConfig{User: "root", HostKeyCallback: ssh.InsecureIgnoreHostKey()})
-	layer.EstablishTimeout = 150 * time.Millisecond
+// 跳板层握手卡住时必须按 EstablishTimeout 超时、报错点名卡住的地址、并关掉这一跳的连接。
+func TestLayerHandshakeStallIsBounded(t *testing.T) {
+	cases := []struct {
+		name  string
+		layer string
+		setup func(*Layer)
+	}{
+		{
+			name:  "ssh",
+			layer: LayerSSH,
+			setup: func(l *Layer) {
+				l.Handshake = plainHandshake(&ssh.ClientConfig{User: "root", HostKeyCallback: ssh.InsecureIgnoreHostKey()})
+			},
+		},
+		{name: "socks5", layer: LayerSOCKS5},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			addr, peerClosed := silentListener(t)
+			layer := layerAt(t, tc.layer, addr)
+			if tc.setup != nil {
+				tc.setup(&layer)
+			}
+			layer.EstablishTimeout = 150 * time.Millisecond
 
-	err := dialResult(t, Chain{Layers: []Layer{layer}}, "10.0.0.1:9200", 3*time.Second)
-	require.ErrorIs(t, err, context.DeadlineExceeded)
-	require.Contains(t, err.Error(), addr, "报错要指出卡在哪一跳")
-	requireClosed(t, peerClosed, "握手超时后到这一跳的连接应被关闭")
+			err := dialResult(t, Chain{Layers: []Layer{layer}}, "10.0.0.1:9200", 3*time.Second)
+			require.ErrorIs(t, err, context.DeadlineExceeded)
+			require.Contains(t, err.Error(), addr, "报错要指出卡在哪一跳")
+			requireClosed(t, peerClosed, "握手超时后到这一跳的连接应被关闭")
+		})
+	}
 }
 
 func TestSSHLayerChannelOpenStallIsBounded(t *testing.T) {
@@ -231,15 +252,4 @@ func TestSSHLayerChannelOpenStallIsBounded(t *testing.T) {
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 	require.Contains(t, err.Error(), "10.0.0.1:9200", "报错要指出没连上的下一地址")
 	requireClosed(t, clientGone, "通道打不开时这一跳的 SSH 连接应被关闭")
-}
-
-func TestSOCKS5LayerHandshakeStallIsBounded(t *testing.T) {
-	addr, peerClosed := silentListener(t)
-	layer := layerAt(t, LayerSOCKS5, addr)
-	layer.EstablishTimeout = 150 * time.Millisecond
-
-	err := dialResult(t, Chain{Layers: []Layer{layer}}, "10.0.0.1:9200", 3*time.Second)
-	require.ErrorIs(t, err, context.DeadlineExceeded)
-	require.Contains(t, err.Error(), addr, "报错要指出卡在哪一跳")
-	requireClosed(t, peerClosed, "握手超时后到这一跳的连接应被关闭")
 }

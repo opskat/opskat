@@ -229,7 +229,10 @@ func TestDialRedisLogsOmitSecrets(t *testing.T) {
 		MasterName:       "mymaster",
 		SentinelPassword: "sentinel-plain-secret",
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	// The assertions are about what the failed dial logs, not how long it retries:
+	// the sentinel client keeps retrying a refused port until the deadline, so a
+	// short deadline only keeps this test from waiting out the 5s it used to.
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
 	_, _, err = DialRedis(ctx, &asset_entity.Asset{ID: 42}, cfg, "data-plain-secret", nil)
 	require.Error(t, err)

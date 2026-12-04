@@ -33,14 +33,19 @@ func TestCheckSelectableReviewer(t *testing.T) {
 }
 
 // loadConfigOnce loads the app config once per test binary (bootstrap.LoadConfig
-// runs once per process) into a directory that outlives every test.
-var loadConfigOnce sync.Once
+// runs once per process) into a directory that outlives every test — TestMain
+// removes it after the package finishes, since os.MkdirTemp leaves it behind.
+var (
+	loadConfigOnce        sync.Once
+	reviewBindingsDataDir string
+)
 
 func newReviewBindings(t *testing.T) *Extension {
 	t.Helper()
 	loadConfigOnce.Do(func() {
 		dir, err := os.MkdirTemp("", "opskat-review-bindings-*")
 		require.NoError(t, err)
+		reviewBindingsDataDir = dir
 		_, err = bootstrap.LoadConfig(dir)
 		require.NoError(t, err)
 	})
@@ -54,6 +59,15 @@ func newReviewBindings(t *testing.T) *Extension {
 	cfg.CommandReviewExtension = ""
 	require.NoError(t, bootstrap.SaveConfig(cfg))
 	return &Extension{ctx: context.Background(), lang: fixedLang("zh-CN")}
+}
+
+// TestMain 在整包跑完后删掉夹具目录；MkdirTemp 自己不会回收。
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if reviewBindingsDataDir != "" {
+		_ = os.RemoveAll(reviewBindingsDataDir)
+	}
+	os.Exit(code)
 }
 
 // 没有审核器时：状态里一个都没有并说明原因，选用或测试一个名字都说它不可用。

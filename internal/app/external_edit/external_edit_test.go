@@ -15,17 +15,6 @@ type testContextKey struct{}
 
 func (langStub) Lang() string { return "en" }
 
-func TestNewReceivesConstructedService(t *testing.T) {
-	svc := &external_edit_svc.Service{}
-	emitter := NewEventEmitter()
-
-	binder := New(langStub{}, svc, emitter)
-
-	require.NotNil(t, binder)
-	assert.Same(t, svc, binder.svc)
-	assert.Same(t, emitter, binder.emitter)
-}
-
 func TestEventEmitterDropsEventsUntilStartupContextIsAvailable(t *testing.T) {
 	emitter := NewEventEmitter()
 

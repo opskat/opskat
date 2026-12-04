@@ -144,23 +144,21 @@ describe("ExportTableDataDialog", () => {
     await user.click(screen.getByRole("button", { name: /query.exportStart/ }));
   }
 
-  it.each(["csv", "tsv"] as const)(
-    "fetches %s data with the structured filter and sort, never SQL text",
-    async (format) => {
-      const user = userEvent.setup();
-      vi.mocked(App.SelectTableExportFile).mockResolvedValue(`/tmp/opskat/users.${format}`);
-      mockCursor([{ rows: baseProps.rows, done: true }]);
-      Object.assign(window, { go: { app: { App: { WriteTableExportFile: vi.fn().mockResolvedValue(undefined) } } } });
+  // 分隔符与文件扩展名由所选格式决定,取数请求与格式无关:这里只断言取数走结构化条件、不碰 SQL 文本。
+  it("fetches data with the structured filter and sort, never SQL text", async () => {
+    const user = userEvent.setup();
+    vi.mocked(App.SelectTableExportFile).mockResolvedValue("/tmp/opskat/users.csv");
+    mockCursor([{ rows: baseProps.rows, done: true }]);
+    Object.assign(window, { go: { app: { App: { WriteTableExportFile: vi.fn().mockResolvedValue(undefined) } } } });
 
-      render(<ExportTableDataDialog {...baseProps} initialFormat={format} filters={filters} sorts={sorts} />);
-      await startExport(user, `/tmp/opskat/users.${format}`);
+    render(<ExportTableDataDialog {...baseProps} initialFormat="csv" filters={filters} sorts={sorts} />);
+    await startExport(user, "/tmp/opskat/users.csv");
 
-      await waitFor(() => expect(App.CloseTableExport).toHaveBeenCalled());
-      expect(App.OpenTableExport).toHaveBeenCalledWith(1, "appdb", "users", { filters, sorts, insertColumns: [] });
-      expect(App.QueryTableRows).not.toHaveBeenCalled();
-      expect(App.ExecuteSQL).not.toHaveBeenCalled();
-    }
-  );
+    await waitFor(() => expect(App.CloseTableExport).toHaveBeenCalled());
+    expect(App.OpenTableExport).toHaveBeenCalledWith(1, "appdb", "users", { filters, sorts, insertColumns: [] });
+    expect(App.QueryTableRows).not.toHaveBeenCalled();
+    expect(App.ExecuteSQL).not.toHaveBeenCalled();
+  });
 
   it("reports the read failure, not the failure to close the cursor after it", async () => {
     const user = userEvent.setup();
