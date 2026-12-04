@@ -25,71 +25,55 @@ func registerDriverOptionsFake(t *testing.T) {
 	dbdrivertest.Register(t, fake)
 }
 
-// 口令类的 driver_options 与内置口令一样计入明文告警；非口令类的不算，值也不回显。
-func TestParseAssetCreateDriverOptionsPlaintextWarning(t *testing.T) {
-	registerDriverOptionsFake(t)
-	secretConfig := `{"driver":"fakedb","host":"h","driver_options":{"region":"eu","token":"opt-top-secret"}}`
-	plainConfig := `{"driver":"fakedb","host":"h","driver_options":{"region":"eu"}}`
+// 各类「明文机密字段」（driver_options 里的口令类键、Kerberos 口令、TLS 私钥内容）走同一条告警路径：
+// 出现在 --config 里提示 shell history，出现在 --config-file 里提示 restrictive permissions，
+// 值不回显；不含机密的同形配置不告警。
+func TestParseAssetCreatePlaintextSecretWarnings(t *testing.T) {
+	cases := []struct {
+		name         string
+		secretConfig string
+		plainConfig  string
+		secret       string
+	}{
+		{ //nolint:gosec // 测试用的假口令，只用于断言不回显
+			name:         "driver options",
+			secretConfig: `{"driver":"fakedb","host":"h","driver_options":{"region":"eu","token":"opt-top-secret"}}`,
+			plainConfig:  `{"driver":"fakedb","host":"h","driver_options":{"region":"eu"}}`,
+			secret:       "opt-top-secret",
+		},
+		{ //nolint:gosec // 测试用的假口令，只用于断言不回显
+			name:         "kerberos password",
+			secretConfig: `{"driver":"fakedb","host":"h","auth_method":"kerberos","krb_principal":"a@B","krb_password":"krb-top-secret"}`,
+			plainConfig:  `{"driver":"fakedb","host":"h","auth_method":"kerberos","krb_principal":"a@B","krb_kdc":"kdc","krb_keytab_file":"/k.keytab"}`,
+			secret:       "krb-top-secret",
+		},
+		{
+			name:         "tls key content",
+			secretConfig: `{"driver":"fakedb","host":"h","tls":true,"tls_key_pem":"KEY-top-secret"}`,
+			plainConfig:  `{"driver":"fakedb","host":"h","tls":true,"tls_server_name":"db","tls_ca_pem":"CA"}`,
+			secret:       "KEY-top-secret",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			registerDriverOptionsFake(t)
 
-	_, stderr, err := parseAssetCreateForTest(t, []string{"--name", "x", "--type", "database", "--config", secretConfig}, nil, nil)
-	require.NoError(t, err)
-	assert.Contains(t, stderr, "shell history")
-	assert.NotContains(t, stderr, "opt-top-secret")
+			_, stderr, err := parseAssetCreateForTest(t, []string{"--name", "x", "--type", "database", "--config", tc.secretConfig}, nil, nil)
+			require.NoError(t, err)
+			assert.Contains(t, stderr, "shell history")
+			assert.NotContains(t, stderr, tc.secret)
 
-	_, stderr, err = parseAssetCreateForTest(t, []string{"--name", "x", "--type", "database", "--config-file", "a.json"}, nil,
-		map[string][]byte{"a.json": []byte(secretConfig)})
-	require.NoError(t, err)
-	assert.Contains(t, stderr, "restrictive permissions")
+			_, stderr, err = parseAssetCreateForTest(t, []string{"--name", "x", "--type", "database", "--config-file", "a.json"}, nil,
+				map[string][]byte{"a.json": []byte(tc.secretConfig)})
+			require.NoError(t, err)
+			assert.Contains(t, stderr, "restrictive permissions")
+			assert.NotContains(t, stderr, tc.secret)
 
-	_, stderr, err = parseAssetCreateForTest(t, []string{"--name", "x", "--type", "database", "--config", plainConfig}, nil, nil)
-	require.NoError(t, err)
-	assert.Empty(t, stderr)
-}
-
-// Kerberos 口令与资产口令一样是明文：出现在 --config / --config-file 里计入告警，值不回显；
-// 主体、KDC 等非机密键不算。
-func TestParseAssetCreateKerberosPasswordPlaintextWarning(t *testing.T) {
-	registerDriverOptionsFake(t)
-	secretConfig := `{"driver":"fakedb","host":"h","auth_method":"kerberos","krb_principal":"a@B","krb_password":"krb-top-secret"}`
-	plainConfig := `{"driver":"fakedb","host":"h","auth_method":"kerberos","krb_principal":"a@B","krb_kdc":"kdc","krb_keytab_file":"/k.keytab"}`
-
-	_, stderr, err := parseAssetCreateForTest(t, []string{"--name", "x", "--type", "database", "--config", secretConfig}, nil, nil)
-	require.NoError(t, err)
-	assert.Contains(t, stderr, "shell history")
-	assert.NotContains(t, stderr, "krb-top-secret")
-
-	_, stderr, err = parseAssetCreateForTest(t, []string{"--name", "x", "--type", "database", "--config-file", "a.json"}, nil,
-		map[string][]byte{"a.json": []byte(secretConfig)})
-	require.NoError(t, err)
-	assert.Contains(t, stderr, "restrictive permissions")
-	assert.NotContains(t, stderr, "krb-top-secret")
-
-	_, stderr, err = parseAssetCreateForTest(t, []string{"--name", "x", "--type", "database", "--config", plainConfig}, nil, nil)
-	require.NoError(t, err)
-	assert.Empty(t, stderr)
-}
-
-// TLS 私钥内容与口令一样是明文：出现在 --config / --config-file 里计入告警，值不回显；
-// 其余证书字段（服务器名、CA 内容）不算。
-func TestParseAssetCreateTLSKeyContentPlaintextWarning(t *testing.T) {
-	registerDriverOptionsFake(t)
-	secretConfig := `{"driver":"fakedb","host":"h","tls":true,"tls_key_pem":"KEY-top-secret"}`
-	plainConfig := `{"driver":"fakedb","host":"h","tls":true,"tls_server_name":"db","tls_ca_pem":"CA"}`
-
-	_, stderr, err := parseAssetCreateForTest(t, []string{"--name", "x", "--type", "database", "--config", secretConfig}, nil, nil)
-	require.NoError(t, err)
-	assert.Contains(t, stderr, "shell history")
-	assert.NotContains(t, stderr, "KEY-top-secret")
-
-	_, stderr, err = parseAssetCreateForTest(t, []string{"--name", "x", "--type", "database", "--config-file", "a.json"}, nil,
-		map[string][]byte{"a.json": []byte(secretConfig)})
-	require.NoError(t, err)
-	assert.Contains(t, stderr, "restrictive permissions")
-	assert.NotContains(t, stderr, "KEY-top-secret")
-
-	_, stderr, err = parseAssetCreateForTest(t, []string{"--name", "x", "--type", "database", "--config", plainConfig}, nil, nil)
-	require.NoError(t, err)
-	assert.Empty(t, stderr)
+			_, stderr, err = parseAssetCreateForTest(t, []string{"--name", "x", "--type", "database", "--config", tc.plainConfig}, nil, nil)
+			require.NoError(t, err)
+			assert.Empty(t, stderr)
+		})
+	}
 }
 
 // 驱动由 --driver 旗标给出时，--config / --config-file 里的口令类专属字段与驱动写在

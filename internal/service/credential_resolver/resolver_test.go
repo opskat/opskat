@@ -6,7 +6,6 @@ import (
 
 	"github.com/opskat/opskat/internal/model/entity/asset_entity"
 	"github.com/opskat/opskat/internal/service/credential_svc"
-	"github.com/smartystreets/goconvey/convey"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -17,97 +16,56 @@ func setupCredentialSvc(t *testing.T) *credential_svc.CredentialSvc {
 	return svc
 }
 
-func TestResolveDatabasePassword(t *testing.T) {
-	convey.Convey("解析数据库密码", t, func() {
-		svc := setupCredentialSvc(t)
-		r := Default()
+// 数据库 / Redis / MongoDB 三类资产的口令解析是同一条契约：空值原样返回空、
+// 密文解密回明文、非密文报错并点名是哪一类密码。
+func TestResolvePasswordPerAssetType(t *testing.T) {
+	cases := []struct {
+		name     string
+		errLabel string
+		resolve  func(password string) (string, error)
+	}{
+		{
+			name:     "database",
+			errLabel: "解密数据库密码失败",
+			resolve: func(password string) (string, error) {
+				return Default().ResolveDatabasePassword(context.Background(), &asset_entity.DatabaseConfig{Password: password})
+			},
+		},
+		{
+			name:     "redis",
+			errLabel: "解密 Redis 密码失败",
+			resolve: func(password string) (string, error) {
+				return Default().ResolveRedisPassword(context.Background(), &asset_entity.RedisConfig{Password: password})
+			},
+		},
+		{
+			name:     "mongodb",
+			errLabel: "解密 MongoDB 密码失败",
+			resolve: func(password string) (string, error) {
+				return Default().ResolveMongoDBPassword(context.Background(), &asset_entity.MongoDBConfig{Password: password})
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := setupCredentialSvc(t)
+			plain := tc.name + "-secret"
 
-		convey.Convey("空密码返回空字符串", func() {
-			cfg := &asset_entity.DatabaseConfig{Password: ""}
-			password, err := r.ResolveDatabasePassword(context.Background(), cfg)
+			got, err := tc.resolve("")
 			assert.NoError(t, err)
-			assert.Equal(t, "", password)
-		})
+			assert.Equal(t, "", got)
 
-		convey.Convey("正确解密已加密的密码", func() {
-			encrypted, err := svc.Encrypt("db-secret-123")
+			encrypted, err := svc.Encrypt(plain)
 			assert.NoError(t, err)
-
-			cfg := &asset_entity.DatabaseConfig{Password: encrypted}
-			password, err := r.ResolveDatabasePassword(context.Background(), cfg)
+			got, err = tc.resolve(encrypted)
 			assert.NoError(t, err)
-			assert.Equal(t, "db-secret-123", password)
-		})
+			assert.Equal(t, plain, got)
 
-		convey.Convey("无效密文返回错误", func() {
-			cfg := &asset_entity.DatabaseConfig{Password: "plain-text-not-encrypted"} //nolint:gosec
-			_, err := r.ResolveDatabasePassword(context.Background(), cfg)
+			_, err = tc.resolve("plain-text-not-encrypted")
 			assert.Error(t, err)
-			assert.Contains(t, err.Error(), "解密数据库密码失败")
+			assert.Contains(t, err.Error(), tc.errLabel)
 		})
-	})
-}
-
-func TestResolveRedisPassword(t *testing.T) {
-	convey.Convey("解析 Redis 密码", t, func() {
-		svc := setupCredentialSvc(t)
-		r := Default()
-
-		convey.Convey("空密码返回空字符串", func() {
-			cfg := &asset_entity.RedisConfig{Password: ""}
-			password, err := r.ResolveRedisPassword(context.Background(), cfg)
-			assert.NoError(t, err)
-			assert.Equal(t, "", password)
-		})
-
-		convey.Convey("正确解密已加密的密码", func() {
-			encrypted, err := svc.Encrypt("redis-secret-456")
-			assert.NoError(t, err)
-
-			cfg := &asset_entity.RedisConfig{Password: encrypted}
-			password, err := r.ResolveRedisPassword(context.Background(), cfg)
-			assert.NoError(t, err)
-			assert.Equal(t, "redis-secret-456", password)
-		})
-
-		convey.Convey("无效密文返回错误", func() {
-			cfg := &asset_entity.RedisConfig{Password: "plain-text-not-encrypted"} //nolint:gosec
-			_, err := r.ResolveRedisPassword(context.Background(), cfg)
-			assert.Error(t, err)
-			assert.Contains(t, err.Error(), "解密 Redis 密码失败")
-		})
-	})
-}
-
-func TestResolveMongoDBPassword(t *testing.T) {
-	convey.Convey("解析 MongoDB 密码", t, func() {
-		svc := setupCredentialSvc(t)
-		r := Default()
-
-		convey.Convey("空密码返回空字符串", func() {
-			cfg := &asset_entity.MongoDBConfig{Password: ""}
-			password, err := r.ResolveMongoDBPassword(context.Background(), cfg)
-			assert.NoError(t, err)
-			assert.Equal(t, "", password)
-		})
-
-		convey.Convey("正确解密已加密的密码", func() {
-			encrypted, err := svc.Encrypt("mongodb-secret-789")
-			assert.NoError(t, err)
-
-			cfg := &asset_entity.MongoDBConfig{Password: encrypted}
-			password, err := r.ResolveMongoDBPassword(context.Background(), cfg)
-			assert.NoError(t, err)
-			assert.Equal(t, "mongodb-secret-789", password)
-		})
-
-		convey.Convey("无效密文返回错误", func() {
-			cfg := &asset_entity.MongoDBConfig{Password: "plain-text-not-encrypted"} //nolint:gosec
-			_, err := r.ResolveMongoDBPassword(context.Background(), cfg)
-			assert.Error(t, err)
-			assert.Contains(t, err.Error(), "解密 MongoDB 密码失败")
-		})
-	})
+	}
 }
 
 func TestResolveRedisSentinelPassword(t *testing.T) {

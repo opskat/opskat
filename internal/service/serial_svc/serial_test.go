@@ -531,16 +531,23 @@ func TestManagerTestConnectionCleansUpWhenCanceledDuringOpen(t *testing.T) {
 	}, time.Second, 5*time.Millisecond)
 }
 
-func TestBuildSerialModeRejectsInvalidStopBits(t *testing.T) {
-	_, err := buildSerialMode(ConnectConfig{StopBits: "3"})
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "unsupported stop bits")
-}
-
-func TestBuildSerialModeRejectsInvalidParity(t *testing.T) {
-	_, err := buildSerialMode(ConnectConfig{Parity: "invalid"})
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "unsupported parity")
+// 串口参数不在支持范围内时必须在建连前拒绝，并点名是哪一个字段。
+func TestBuildSerialModeRejectsUnsupportedSettings(t *testing.T) {
+	cases := []struct {
+		name string
+		cfg  ConnectConfig
+		want string
+	}{
+		{name: "stop bits", cfg: ConnectConfig{StopBits: "3"}, want: "unsupported stop bits"},
+		{name: "parity", cfg: ConnectConfig{Parity: "invalid"}, want: "unsupported parity"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := buildSerialMode(tc.cfg)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tc.want)
+		})
+	}
 }
 
 func TestBuildSerialModeAppliesDefaults(t *testing.T) {

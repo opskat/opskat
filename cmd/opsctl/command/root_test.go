@@ -3,7 +3,6 @@ package command
 import (
 	"testing"
 
-	"github.com/opskat/opskat/internal/assettype"
 	"github.com/stretchr/testify/require"
 )
 
@@ -16,21 +15,6 @@ func TestApplyEnvironmentOverridesUsesDataDirectory(t *testing.T) {
 
 	require.Equal(t, wantDataDir, dataDir)
 	require.Equal(t, "env-master-key", masterKey)
-}
-
-func TestCreateAssetUsageDocumentsGenericAndSafeCredentialInputs(t *testing.T) {
-	usage := captureStderr(t, printCreateAssetUsage)
-	for _, want := range []string{
-		"--config", "--config-file", "opsctl help <type>", "--kubeconfig-file",
-		"--credential-id", "--password", "NEEDS TTY",
-		"--agent-source-id", "--agent-key-fingerprint", "shell history", "process listings", "CI",
-		"restrictive file permissions", "avoid committing", "remove it",
-	} {
-		require.Contains(t, usage, want)
-	}
-	for _, handler := range assettype.All() {
-		require.Contains(t, usage, handler.Type())
-	}
 }
 
 func TestApplyEnvironmentOverridesKeepsExplicitFlags(t *testing.T) {

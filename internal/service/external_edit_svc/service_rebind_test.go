@@ -359,20 +359,33 @@ func bakeupEntryPaths(t *testing.T, workspaceDir string) []string {
 	return paths
 }
 
+// 超过读取上限的远程文件在 Open 阶段就拒绝：上限取配置值，没配就用默认上限。
 func TestExternalEditOpenRejectsOversizedRemoteFile(t *testing.T) {
-	h := newRebindHarness(t, func(int64) []string { return []string{"ssh-a"} })
-	oversized := []byte(strings.Repeat("a", int(sftp_svc.MaxReadFileSize)+1))
-	h.remote.SetFile("ssh-a", "/srv/app/big.log", oversized, "/srv/app/big.log")
+	cases := []struct {
+		name         string
+		configuredMB int
+		payload      []byte
+	}{
+		{name: "default limit", payload: []byte(strings.Repeat("a", int(sftp_svc.MaxReadFileSize)+1))},
+		{name: "configured limit", configuredMB: 1, payload: []byte(strings.Repeat("a", 2*1024*1024))},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newRebindHarness(t, func(int64) []string { return []string{"ssh-a"} })
+			h.cfg.ExternalEditMaxReadFileSizeMB = tc.configuredMB
+			h.remote.SetFile("ssh-a", "/srv/app/big.log", tc.payload, "/srv/app/big.log")
 
-	_, err := h.svc.Open(context.Background(), OpenRequest{
-		AssetID:    101,
-		SessionID:  "ssh-a",
-		RemotePath: "/srv/app/big.log",
-		EditorID:   "system-text",
-	})
+			_, err := h.svc.Open(context.Background(), OpenRequest{
+				AssetID:    101,
+				SessionID:  "ssh-a",
+				RemotePath: "/srv/app/big.log",
+				EditorID:   "system-text",
+			})
 
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "远程文件过大")
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "远程文件过大")
+		})
+	}
 }
 
 func TestExternalEditSettingsExposeDefaultMaxReadFileSizeMB(t *testing.T) {
@@ -399,46 +412,30 @@ func TestExternalEditSaveSettingsNormalizesMaxReadFileSizeMB(t *testing.T) {
 	assert.Equal(t, 10, h.cfg.ExternalEditMaxReadFileSizeMB)
 }
 
-func TestExternalEditOpenRejectsRemoteFileOverConfiguredLimit(t *testing.T) {
-	h := newRebindHarness(t, func(int64) []string { return []string{"ssh-a"} })
-	h.cfg.ExternalEditMaxReadFileSizeMB = 1
-	oversized := []byte(strings.Repeat("a", 2*1024*1024))
-	h.remote.SetFile("ssh-a", "/srv/app/big.log", oversized, "/srv/app/big.log")
-
-	_, err := h.svc.Open(context.Background(), OpenRequest{
-		AssetID:    101,
-		SessionID:  "ssh-a",
-		RemotePath: "/srv/app/big.log",
-		EditorID:   "system-text",
-	})
-
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "远程文件过大")
-}
-
+// 本地副本在 Save 前同样按上限拒绝，且绝不能先把超大内容写回远端。
 func TestExternalEditSaveRejectsOversizedLocalCopy(t *testing.T) {
-	h := newRebindHarness(t, func(int64) []string { return []string{"ssh-a"} })
-	session := h.openSession(t, "ssh-a", "/srv/app/demo.txt", "/srv/app/demo.txt", []byte("hello\n"))
+	cases := []struct {
+		name         string
+		configuredMB int
+		payload      []byte
+	}{
+		{name: "default limit", payload: []byte(strings.Repeat("a", int(sftp_svc.MaxReadFileSize)+1))},
+		{name: "configured limit", configuredMB: 1, payload: []byte(strings.Repeat("a", 2*1024*1024))},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newRebindHarness(t, func(int64) []string { return []string{"ssh-a"} })
+			h.cfg.ExternalEditMaxReadFileSizeMB = tc.configuredMB
+			session := h.openSession(t, "ssh-a", "/srv/app/demo.txt", "/srv/app/demo.txt", []byte("hello\n"))
 
-	markDirtyLocalCopy(t, session, []byte(strings.Repeat("a", int(sftp_svc.MaxReadFileSize)+1)))
+			markDirtyLocalCopy(t, session, tc.payload)
 
-	_, err := h.svc.Save(context.Background(), session.ID)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "本地副本过大")
-	require.Empty(t, h.remote.Writes())
-}
-
-func TestExternalEditSaveRejectsLocalCopyOverConfiguredLimit(t *testing.T) {
-	h := newRebindHarness(t, func(int64) []string { return []string{"ssh-a"} })
-	h.cfg.ExternalEditMaxReadFileSizeMB = 1
-	session := h.openSession(t, "ssh-a", "/srv/app/demo.txt", "/srv/app/demo.txt", []byte("hello\n"))
-
-	markDirtyLocalCopy(t, session, []byte(strings.Repeat("a", 2*1024*1024)))
-
-	_, err := h.svc.Save(context.Background(), session.ID)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "本地副本过大")
-	require.Empty(t, h.remote.Writes())
+			_, err := h.svc.Save(context.Background(), session.ID)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "本地副本过大")
+			require.Empty(t, h.remote.Writes())
+		})
+	}
 }
 
 func TestExternalEditSaveRebindsToUniqueCandidateAndPersistsSessionID(t *testing.T) {

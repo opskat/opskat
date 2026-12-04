@@ -37,36 +37,34 @@ func decodeInjectionHook(t *testing.T, payload string) string {
 	return string(decoded)
 }
 
-func TestBuildEnableSyncInjectionBash(t *testing.T) {
-	wrapper, payload := buildEnableSyncInjection(shellTypeBash, "TOK", "NONCE")
-	assertInjection(t, wrapper, payload)
-	hook := decodeInjectionHook(t, payload)
-	if !strings.Contains(hook, `PROMPT_COMMAND="opskat_prompt_proof`) {
-		t.Fatalf("missing PROMPT_COMMAND wiring in hook: %s", hook)
+// 每个受支持 shell 都要给出可用的注入 wrapper，并把各自的钩子接法写进 base64 hook。
+func TestBuildEnableSyncInjectionWiresEachShellsHook(t *testing.T) {
+	cases := []struct {
+		shell    string
+		wantHook []string
+	}{
+		{
+			shell: shellTypeBash,
+			wantHook: []string{
+				`PROMPT_COMMAND="opskat_prompt_proof`,
+				"OPSKAT_PROMPT_NONCE='NONCE'",
+				`1337;opskat:TOK:init:pid:`,
+			},
+		},
+		{shell: shellTypeZsh, wantHook: []string{"add-zsh-hook precmd opskat_prompt_proof"}},
+		{shell: shellTypeKsh, wantHook: []string{`PS1='$(opskat_prompt_proof)'`}},
 	}
-	if !strings.Contains(hook, "OPSKAT_PROMPT_NONCE='NONCE'") {
-		t.Fatalf("missing nonce assignment (shellQuote'd) in hook: %s", hook)
-	}
-	if !strings.Contains(hook, `1337;opskat:TOK:init:pid:`) {
-		t.Fatalf("missing init marker in hook: %s", hook)
-	}
-}
-
-func TestBuildEnableSyncInjectionZsh(t *testing.T) {
-	wrapper, payload := buildEnableSyncInjection(shellTypeZsh, "TOK", "NONCE")
-	assertInjection(t, wrapper, payload)
-	hook := decodeInjectionHook(t, payload)
-	if !strings.Contains(hook, "add-zsh-hook precmd opskat_prompt_proof") {
-		t.Fatalf("missing add-zsh-hook in hook: %s", hook)
-	}
-}
-
-func TestBuildEnableSyncInjectionKsh(t *testing.T) {
-	wrapper, payload := buildEnableSyncInjection(shellTypeKsh, "TOK", "NONCE")
-	assertInjection(t, wrapper, payload)
-	hook := decodeInjectionHook(t, payload)
-	if !strings.Contains(hook, `PS1='$(opskat_prompt_proof)'`) {
-		t.Fatalf("missing PS1 wiring in hook: %s", hook)
+	for _, tc := range cases {
+		t.Run(tc.shell, func(t *testing.T) {
+			wrapper, payload := buildEnableSyncInjection(tc.shell, "TOK", "NONCE")
+			assertInjection(t, wrapper, payload)
+			hook := decodeInjectionHook(t, payload)
+			for _, want := range tc.wantHook {
+				if !strings.Contains(hook, want) {
+					t.Fatalf("missing %q in hook: %s", want, hook)
+				}
+			}
+		})
 	}
 }
 
