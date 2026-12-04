@@ -1915,6 +1915,9 @@
     "editingMessage": "正在编辑消息",
     "cancelEdit": "取消编辑",
     "editResendHint": "提交后会从这条消息重新发送后续对话。",
+    "resendMessage": "重发消息",
+    "resendTitle": "重新发送消息",
+    "resendConfirm": "重新发送将删除此消息之后的所有对话记录，确定要继续吗？",
     "regenerate": "重新生成",
     "regenerateTitle": "重新生成",
     "regenerateConfirm": "重新生成将删除此消息及之后的所有对话记录，确定要继续吗？",
@@ -1973,10 +1976,8 @@
         "done": "已完成",
         "error": "出错"
       },
-      "contextExpand": "展开关联标签页",
-      "contextCollapse": "收起关联标签页",
       "linkedAsset": {
-        "pickPlaceholder": "选择要绑定的标签页",
+        "pickPlaceholder": "关联标签页",
         "openTabs": "已打开的标签页",
         "noOpenTabs": "暂无打开的标签页",
         "clearBinding": "清除绑定",

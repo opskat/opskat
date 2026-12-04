@@ -1915,6 +1915,9 @@
     "editingMessage": "Editing message",
     "cancelEdit": "Cancel edit",
     "editResendHint": "Submitting will resend the conversation from this message.",
+    "resendMessage": "Resend message",
+    "resendTitle": "Resend message",
+    "resendConfirm": "Resending will delete all messages after this one. Are you sure?",
     "regenerate": "Regenerate",
     "regenerateTitle": "Regenerate",
     "regenerateConfirm": "Regenerating will delete this message and all messages after it. Are you sure?",
@@ -1973,10 +1976,8 @@
         "done": "Done",
         "error": "Error"
       },
-      "contextExpand": "Show linked tabs",
-      "contextCollapse": "Hide linked tabs",
       "linkedAsset": {
-        "pickPlaceholder": "Choose a tab to bind",
+        "pickPlaceholder": "Link tab",
         "openTabs": "Open tabs",
         "noOpenTabs": "No open tabs",
         "clearBinding": "Clear binding",

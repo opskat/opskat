@@ -18,7 +18,7 @@ export function ReferencesRow({
 
   return (
     <div
-      className="flex flex-wrap items-center gap-1.5 pt-1 text-xs text-muted-foreground"
+      className="flex flex-wrap items-center gap-1.5 px-3 pt-1 pb-1.5 text-xs text-muted-foreground"
       data-testid="references-row"
     >
       <span className="shrink-0">{t("ai.sidebar.referencedThisSession")}:</span>
