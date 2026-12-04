@@ -1741,6 +1741,15 @@
     "placeholder": "Type a message...",
     "sendPlaceholder": "Type a message...",
     "sendShortcutHint": "to send",
+    "attachments": {
+      "add": "Attach files (images, logs, or configs)",
+      "remove": "Remove attachment",
+      "previewImage": "Preview image",
+      "dropHint": "Drop files to attach",
+      "tooMany": "At most {{max}} attachments per message",
+      "tooLarge": "Attachment \"{{name}}\" exceeds the {{maxMB}} MB limit",
+      "uploadFailed": "Failed to attach file"
+    },
     "send": "Send",
     "switchModel": "Switch model",
     "selectModel": "Select model",

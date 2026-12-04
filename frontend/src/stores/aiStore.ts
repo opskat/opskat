@@ -48,13 +48,19 @@ import {
   resolveProviderModels,
   type ReasoningEffort,
 } from "@/components/ai/protocols";
+import {
+  attachmentToContentBlock,
+  extractAttachmentsFromBlocks,
+  type ChatAttachment,
+  type ChatAttachmentKind,
+} from "@/lib/aiAttachments";
 
 // 内容块：文本、工具调用、Sub Agent、审批、错误（持久化字段）。
 // "error" 块由 EventError 推入，或在 retry 中途退出落盘时由 retryStatus 物化而来。
 // 不会作为历史回放发给 LLM —— ToAgentMessages 后端侧需过滤。
 export interface ContentBlock {
   // interjected：被「立即插话」中断的回复末尾的标注，只供界面显示，不进入发给模型的历史。
-  type: "text" | "tool" | "agent" | "approval" | "thinking" | "error" | "interjected";
+  type: "text" | "tool" | "agent" | "approval" | "thinking" | "error" | "interjected" | "attachment";
   content: string;
   toolName?: string;
   toolInput?: string;
@@ -97,6 +103,12 @@ export interface ContentBlock {
   //   detail — 原始错误正文（content 保留为空或拼接版，前端展示用 detail 优先）
   errorKind?: ErrorKind;
   errorDetail?: string;
+  // attachment 块专用（仅持久化磁盘 ID 与元信息，不把 base64 写进 SQLite）：
+  attachmentId?: string;
+  attachmentName?: string;
+  attachmentMime?: string;
+  attachmentKind?: ChatAttachmentKind;
+  attachmentSize?: number;
 }
 
 // Assistant 消息累计 token 使用量；单次用户 turn 可能跨多轮 LLM 调用，前端按 usage 事件累加。
@@ -134,6 +146,7 @@ export interface ChatMessage {
 export interface PendingQueueItem {
   id: string;
   text: string;
+  attachments?: ChatAttachment[];
   // 只在前端队列里（后端没收下，或已随停止的这一轮丢弃）：删除不经后端，
   // 由这一轮终态后的 drainQueue 发出。
   heldLocally?: boolean;
@@ -1057,6 +1070,11 @@ function toDisplayContentBlock(b: ContentBlock, includeStreaming: boolean): conv
     status: includeStreaming ? normalizeSnapshotStatus(b.status) : b.status,
     errorKind: b.errorKind,
     errorDetail: b.errorDetail,
+    attachmentId: b.attachmentId,
+    attachmentName: b.attachmentName,
+    attachmentMime: b.attachmentMime,
+    attachmentKind: b.attachmentKind,
+    attachmentSize: b.attachmentSize,
   });
   if (b.childBlocks && b.childBlocks.length > 0) {
     (wb as unknown as { childBlocks: conversation_entity.ContentBlock[] }).childBlocks = b.childBlocks.map((c) =>
@@ -1079,6 +1097,11 @@ function fromDisplayContentBlock(b: conversation_entity.ContentBlock): ContentBl
     status: b.status as ContentBlock["status"],
     errorKind: b.errorKind as ErrorKind | undefined,
     errorDetail: b.errorDetail,
+    attachmentId: b.attachmentId,
+    attachmentName: b.attachmentName,
+    attachmentMime: b.attachmentMime,
+    attachmentKind: b.attachmentKind as ChatAttachmentKind | undefined,
+    attachmentSize: b.attachmentSize,
   };
   if (children && children.length > 0) {
     block.childBlocks = children.map((c) => fromDisplayContentBlock(c));
@@ -1489,7 +1512,7 @@ function drainQueue(convId: number) {
       id: crypto.randomUUID(),
       role: "user" as const,
       content: item.text,
-      blocks: [],
+      blocks: (item.attachments ?? []).map((att) => attachmentToContentBlock(att) as ContentBlock),
       streaming: false,
     });
   }
@@ -1513,11 +1536,16 @@ async function sendInterjection(convId: number, queueId: string) {
   const rest = streaming.pendingQueue.filter((queued) => queued.id !== queueId);
   updateConversation(convId, { pendingQueue: rest });
 
-  await _sendForConversation(convId, item.text);
+  await _sendForConversation(convId, item.text, item.attachments);
   for (const queued of rest) {
     // 新一轮若已结束，drainQueue 已把它们发出并清出队列——只重排仍留在队列里的条目，避免重复发送。
     const current = useAIStore.getState().conversationStreaming[convId];
     if (!current?.sending || !current.pendingQueue.some((q) => q.id === queued.id)) continue;
+    // 带附件的排队项无法走纯文本 Steer，保持在前端队列待本轮结束后 drainQueue 发出。
+    if (queued.attachments && queued.attachments.length > 0) {
+      setQueuedHeldLocally(convId, queued.id, true);
+      continue;
+    }
     // 失败（运行器恰好结束）时条目仍留在前端队列里，由这一轮的终态 drainQueue 发出。
     await QueueAIMessage(convId, queued.id, queued.text).then(
       () => setQueuedHeldLocally(convId, queued.id, false),
@@ -1540,7 +1568,12 @@ function resetConversationForReplay(convId: number, messages: ChatMessage[]) {
 }
 
 // 把“编辑并重发”和“重新生成”统一到一条 replay 流程里，避免两套截断逻辑继续分叉。
-async function replayConversation(convId: number, nextMessages: ChatMessage[], content: string) {
+async function replayConversation(
+  convId: number,
+  nextMessages: ChatMessage[],
+  content: string,
+  attachments?: ChatAttachment[]
+) {
   const streaming = useAIStore.getState().conversationStreaming[convId] || { sending: false, pendingQueue: [] };
   prepareConversationForReplay(convId);
   if (streaming.sending) {
@@ -1549,8 +1582,8 @@ async function replayConversation(convId: number, nextMessages: ChatMessage[], c
 
   resetConversationForReplay(convId, nextMessages);
 
-  if (content.trim()) {
-    await _sendForConversation(convId, content);
+  if (content.trim() || (attachments && attachments.length > 0)) {
+    await _sendForConversation(convId, content, attachments);
     return;
   }
 
@@ -2034,7 +2067,23 @@ function expandToAPIMessages(messages: ChatMessage[], includeThinking: boolean):
   const out: runner.Message[] = [];
   for (const m of messages) {
     if (m.role !== "assistant") {
-      out.push(new runner.Message({ role: m.role, content: m.content }));
+      const attachments = extractAttachmentsFromBlocks(m.blocks).map(
+        (att) =>
+          new runner.Attachment({
+            id: att.id,
+            name: att.name,
+            mimeType: att.mimeType,
+            kind: att.kind,
+            size: att.size,
+          })
+      );
+      out.push(
+        new runner.Message({
+          role: m.role,
+          content: m.content,
+          attachments: attachments.length > 0 ? attachments : undefined,
+        })
+      );
       continue;
     }
 
@@ -2122,22 +2171,33 @@ function expandToAPIMessages(messages: ChatMessage[], includeThinking: boolean):
 
 // 核心发送：完全基于 convId，共享给 sendToTab / sendFromSidebar / regenerate
 // content 中可能包含内联 <mention asset-id=...>@name</mention> 标签，前端不再单独维护 mentions 数组。
-async function _sendForConversation(convId: number, content: string) {
+async function _sendForConversation(convId: number, content: string, attachments?: ChatAttachment[]) {
   conversationStopRequests.delete(convId);
   const state = useAIStore.getState();
   const streaming = state.conversationStreaming[convId] || { sending: false, pendingQueue: [] };
+  const validAttachments = attachments && attachments.length > 0 ? attachments : undefined;
 
   // 生成中时排队：推送到后端 runner 队列 + 本地队列（用于 UI 显示）
   if (streaming.sending) {
     const text = content.trim();
-    if (text) {
+    if (text || validAttachments) {
       const queueID = createPendingQueueId();
-      updateConversation(convId, {
-        pendingQueue: [...streaming.pendingQueue, { id: queueID, text }],
-      });
-      // 后端没收下（这一轮已不在，例如刚点停止、正在收尾）时仍留在本地队列：这一轮的终态
-      // （后端保证停止后一定会发出）到达后由 drainQueue 照常发出，不丢消息。
-      QueueAIMessage(convId, queueID, text).catch(() => setQueuedHeldLocally(convId, queueID, true));
+      if (validAttachments) {
+        // 含附件的排队消息无法走纯文本 Steer，保留在前端队列，待当前轮次结束后由 drainQueue 完整发出。
+        updateConversation(convId, {
+          pendingQueue: [
+            ...streaming.pendingQueue,
+            { id: queueID, text: text || validAttachments[0].name, attachments: validAttachments, heldLocally: true },
+          ],
+        });
+      } else {
+        updateConversation(convId, {
+          pendingQueue: [...streaming.pendingQueue, { id: queueID, text }],
+        });
+        // 后端没收下（这一轮已不在，例如刚点停止、正在收尾）时仍留在本地队列：这一轮的终态
+        // （后端保证停止后一定会发出）到达后由 drainQueue 照常发出，不丢消息。
+        QueueAIMessage(convId, queueID, text).catch(() => setQueuedHeldLocally(convId, queueID, true));
+      }
     }
     return;
   }
@@ -2145,8 +2205,8 @@ async function _sendForConversation(convId: number, content: string) {
   // 新一轮：上一轮的停止请求（如重放前停止，其终态事件随旧监听一起作废）不能带进来。
   conversationUserStops.delete(convId);
 
-  // 空内容 = drain/regen 发送（消息已经在 state 中）
-  const isDrainSend = !content.trim();
+  // 空内容且无附件 = drain/regen 发送（消息已经在 state 中）
+  const isDrainSend = !content.trim() && !validAttachments;
   const currentMsgs = state.conversationMessages[convId] || [];
   const newMessages = [...currentMsgs];
 
@@ -2158,7 +2218,7 @@ async function _sendForConversation(convId: number, content: string) {
       id: crypto.randomUUID(),
       role: "user",
       content,
-      blocks: [],
+      blocks: (validAttachments ?? []).map((att) => attachmentToContentBlock(att) as ContentBlock),
     });
     updateConversation(convId, { messages: newMessages, sending: true });
     // 用户消息是用户亲手输入的内容，最不应该丢；发送后立即落盘。
@@ -2274,6 +2334,8 @@ interface AIState {
   pendingModelByTab: Record<string, string>;
   pendingReasoningByTab: Record<string, ReasoningEffort>;
   pendingPermissionModeByTab: Record<string, SessionPermissionMode>;
+  // 待发送附件按 hostTabId（侧栏 tabId 或主区 AI tabId）暂存，切 tab 不丢，发送/关闭时清空。
+  pendingAttachmentsByTab: Record<string, ChatAttachment[]>;
   // 用户上次在对话中选择的默认思考深度偏好（localStorage 记忆，默认 "none"）。
   defaultReasoningEffort: ReasoningEffort;
   // 全局默认会话权限模式（由后端 command review settings 加载，默认 "read_only"）。
@@ -2310,10 +2372,21 @@ interface AIState {
     mode: SessionPermissionMode;
   }) => Promise<void>;
 
+  // 附件暂存
+  addPendingAttachments: (hostTabId: string, attachments: ChatAttachment[]) => void;
+  removePendingAttachment: (hostTabId: string, attachmentId: string) => void;
+  setPendingAttachments: (hostTabId: string, attachments: ChatAttachment[]) => void;
+  clearPendingAttachments: (hostTabId: string) => void;
+
   // 发送
-  sendToTab: (tabId: string, content: string) => Promise<void>;
-  sendFromSidebarTab: (tabId: string, content: string) => Promise<void>;
-  editAndResendConversation: (convId: number, messageIndex: number, content: string) => Promise<void>;
+  sendToTab: (tabId: string, content: string, attachments?: ChatAttachment[]) => Promise<void>;
+  sendFromSidebarTab: (tabId: string, content: string, attachments?: ChatAttachment[]) => Promise<void>;
+  editAndResendConversation: (
+    convId: number,
+    messageIndex: number,
+    content: string,
+    attachments?: ChatAttachment[]
+  ) => Promise<void>;
   stopConversation: (convId: number) => Promise<void>;
   stopGeneration: (tabId: string) => Promise<void>;
   regenerate: (tabId: string, messageIndex: number) => Promise<void>;
@@ -2402,6 +2475,7 @@ export const useAIStore = create<AIState>((set, get) => {
     pendingModelByTab: {},
     pendingReasoningByTab: {},
     pendingPermissionModeByTab: {},
+    pendingAttachmentsByTab: {},
     defaultReasoningEffort: loadDefaultReasoningEffort(),
     defaultPermissionMode: "read_only",
     lastSelectedModel: loadLastSelectedModel(),
@@ -2893,6 +2967,7 @@ export const useAIStore = create<AIState>((set, get) => {
 
       manualBlankLinkTabs.delete(tabId);
       clearPendingTabSelection(set, tabId);
+      get().clearPendingAttachments(tabId);
       if (closingTab.conversationId != null) {
         cleanupConversationIfUnused(closingTab.conversationId, { ignoreSidebarTabId: tabId });
       }
@@ -3049,9 +3124,72 @@ export const useAIStore = create<AIState>((set, get) => {
       return tabId;
     },
 
+    // === 附件暂存 ===
+
+    addPendingAttachments: (hostTabId: string, attachments: ChatAttachment[]) => {
+      if (!hostTabId || attachments.length === 0) return;
+      set((state) => {
+        const existing = state.pendingAttachmentsByTab[hostTabId] || [];
+        const seen = new Set(existing.map((item) => item.id));
+        const next = [...existing];
+        for (const att of attachments) {
+          if (!seen.has(att.id)) {
+            seen.add(att.id);
+            next.push(att);
+          }
+        }
+        return {
+          pendingAttachmentsByTab: {
+            ...state.pendingAttachmentsByTab,
+            [hostTabId]: next,
+          },
+        };
+      });
+    },
+
+    removePendingAttachment: (hostTabId: string, attachmentId: string) => {
+      if (!hostTabId || !attachmentId) return;
+      set((state) => {
+        const existing = state.pendingAttachmentsByTab[hostTabId];
+        if (!existing) return {};
+        const next = existing.filter((item) => item.id !== attachmentId);
+        if (next.length === existing.length) return {};
+        const updated = { ...state.pendingAttachmentsByTab };
+        if (next.length === 0) {
+          delete updated[hostTabId];
+        } else {
+          updated[hostTabId] = next;
+        }
+        return { pendingAttachmentsByTab: updated };
+      });
+    },
+
+    setPendingAttachments: (hostTabId: string, attachments: ChatAttachment[]) => {
+      if (!hostTabId) return;
+      set((state) => {
+        const updated = { ...state.pendingAttachmentsByTab };
+        if (attachments.length === 0) {
+          delete updated[hostTabId];
+        } else {
+          updated[hostTabId] = attachments;
+        }
+        return { pendingAttachmentsByTab: updated };
+      });
+    },
+
+    clearPendingAttachments: (hostTabId: string) => {
+      if (!hostTabId) return;
+      set((state) => {
+        if (!(hostTabId in state.pendingAttachmentsByTab)) return {};
+        const updated = { ...state.pendingAttachmentsByTab };
+        delete updated[hostTabId];
+        return { pendingAttachmentsByTab: updated };
+      });
+    },
+
     // === 核心发送 ===
 
-    sendToTab: async (tabId: string, content: string) => {
+    sendToTab: async (tabId: string, content: string, attachments?: ChatAttachment[]) => {
       const state = get();
       const tabState = state.tabStates[tabId];
       if (!tabState) return;
@@ -3060,9 +3198,10 @@ export const useAIStore = create<AIState>((set, get) => {
       if (!existingTab) return;
       let convId = (existingTab.meta as AITabMeta).conversationId;
 
-      // drain 模式 + 没有历史消息时直接返回，避免创建空会话
+      const validAttachments = attachments && attachments.length > 0 ? attachments : undefined;
+      // drain 模式 + 没有历史消息且无附件时直接返回，避免创建空会话
       const existingMessages = convId != null ? state.conversationMessages[convId] || [] : [];
-      if (!content.trim() && existingMessages.length === 0) return;
+      if (!content.trim() && !validAttachments && existingMessages.length === 0) return;
 
       // Ensure tab has a conversation ID *before* writing any message state —
       // conversationMessages / conversationStreaming are keyed by convId.
@@ -3105,19 +3244,21 @@ export const useAIStore = create<AIState>((set, get) => {
         clearPendingTabSelection(set, tabId);
       }
 
-      if (shouldSyncConversationTitleBeforeSend(convId, content)) {
-        await updateConversationTitleForMessage(convId, content);
+      const titleSource = content.trim() || validAttachments?.[0]?.name || "";
+      if (shouldSyncConversationTitleBeforeSend(convId, titleSource)) {
+        await updateConversationTitleForMessage(convId, titleSource);
       }
 
-      await _sendForConversation(convId, content);
+      await _sendForConversation(convId, content, validAttachments);
     },
 
-    sendFromSidebarTab: async (tabId: string, content: string) => {
+    sendFromSidebarTab: async (tabId: string, content: string, attachments?: ChatAttachment[]) => {
       const sidebarTab = get().sidebarTabs.find((tab) => tab.id === tabId);
       if (!sidebarTab) return;
       let convId = sidebarTab.conversationId;
+      const validAttachments = attachments && attachments.length > 0 ? attachments : undefined;
       const existingMessages = convId != null ? get().conversationMessages[convId] || [] : [];
-      if (!content.trim() && existingMessages.length === 0) return;
+      if (!content.trim() && !validAttachments && existingMessages.length === 0) return;
 
       // 未绑定会话首次 @已打开资产 → 自动绑定其工作区 tab（不覆盖已有绑定）。
       if (sidebarTab.linkedAssetId == null && content.trim()) {
@@ -3174,15 +3315,19 @@ export const useAIStore = create<AIState>((set, get) => {
         clearPendingTabSelection(set, tabId);
       }
 
-      if (shouldSyncConversationTitleBeforeSend(convId, content)) {
-        await updateConversationTitleForMessage(convId, content);
+      const titleSource = content.trim() || validAttachments?.[0]?.name || "";
+      if (shouldSyncConversationTitleBeforeSend(convId, titleSource)) {
+        await updateConversationTitleForMessage(convId, titleSource);
       }
-      await _sendForConversation(convId, content);
+      await _sendForConversation(convId, content, validAttachments);
     },
 
-    editAndResendConversation: async (convId: number, messageIndex: number, content: string) => {
-      if (!content.trim()) return;
-
+    editAndResendConversation: async (
+      convId: number,
+      messageIndex: number,
+      content: string,
+      attachments?: ChatAttachment[]
+    ) => {
       const messages = get().conversationMessages[convId] || [];
       if (messages.length === 0) return;
       if (messageIndex < 0 || messageIndex >= messages.length) return;
@@ -3190,16 +3335,20 @@ export const useAIStore = create<AIState>((set, get) => {
       const target = messages[messageIndex];
       if (!target || target.role !== "user") return;
 
+      const effectiveAttachments = attachments ?? extractAttachmentsFromBlocks(target.blocks);
+      if (!content.trim() && effectiveAttachments.length === 0) return;
+
+      const titleSource = content.trim() || effectiveAttachments[0]?.name || "";
       const firstUserIndex = messages.findIndex((message) => message.role === "user");
       if (firstUserIndex === messageIndex && shouldAutoRenameAfterFirstTurnEdit(convId, target.content)) {
         // 只有当前标题仍等于旧首条规范化标题时，首条编辑才继续自动改名；
         // 若用户已手工改名，则保留用户自定义标题。
-        await updateConversationTitleForMessage(convId, content);
+        await updateConversationTitleForMessage(convId, titleSource);
       }
 
       const truncated = messages.slice(0, messageIndex);
       // 从被编辑消息之前的稳定历史重新发送，确保后续分支完全替换。
-      await replayConversation(convId, truncated, content);
+      await replayConversation(convId, truncated, content, effectiveAttachments);
     },
 
     stopConversation: async (convId: number) => {
@@ -3471,12 +3620,14 @@ registerTabCloseHook((tab) => {
     const { [tab.id]: _m, ...pendingModelByTab } = s.pendingModelByTab;
     const { [tab.id]: _r, ...pendingReasoningByTab } = s.pendingReasoningByTab;
     const { [tab.id]: _pm, ...pendingPermissionModeByTab } = s.pendingPermissionModeByTab;
+    const { [tab.id]: _att, ...pendingAttachmentsByTab } = s.pendingAttachmentsByTab;
     return {
       tabStates: newTabStates,
       pendingProviderByTab,
       pendingModelByTab,
       pendingReasoningByTab,
       pendingPermissionModeByTab,
+      pendingAttachmentsByTab,
     };
   });
 });
