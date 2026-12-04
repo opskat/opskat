@@ -1,8 +1,10 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
+import type { ComponentType } from "react";
 import { render, cleanup, within, screen } from "@testing-library/react";
 import { asset_entity, system } from "../../../../../wailsjs/go/models";
 import { ListDatabaseDrivers } from "../../../../../wailsjs/go/query/Query";
 import { refreshDatabaseDrivers } from "@/lib/dbDrivers";
+import type { DetailInfoCardProps } from "@/lib/assetTypes/types";
 import { BUILTIN_DRIVERS, EXT_DRIVER } from "@/__tests__/dbDriverFixtures";
 import { SSHDetailInfoCard } from "../SSHDetailInfoCard";
 import { DatabaseDetailInfoCard } from "../DatabaseDetailInfoCard";
@@ -130,12 +132,6 @@ describe("SSHDetailInfoCard", () => {
     expect(getByText("proxy.example.com:1080")).toBeInTheDocument();
     expect(getByText("proxyuser")).toBeInTheDocument();
   });
-
-  it("handles empty config without crashing", () => {
-    const asset = makeAsset("ssh", {});
-    const { container } = render(<SSHDetailInfoCard asset={asset} sshTunnelName={noopTunnel} />);
-    expect(container).toBeDefined();
-  });
 });
 
 describe("SSHDetailInfoCard Agent 认证", () => {
@@ -249,22 +245,6 @@ describe("DatabaseDetailInfoCard", () => {
     expect(getByText("bastion")).toBeInTheDocument();
   });
 
-  it("shows SSH tunnel from asset field", () => {
-    const tunnelFn = vi.fn((id?: number) => (id === 8 ? "db-bastion" : null));
-    const asset = makeAssetWithTunnel(
-      "database",
-      {
-        driver: "mysql",
-        host: "db.local",
-        port: 3306,
-        username: "root",
-      },
-      8
-    );
-    const { getByText } = render(<DatabaseDetailInfoCard asset={asset} sshTunnelName={tunnelFn} />);
-    expect(getByText("db-bastion")).toBeInTheDocument();
-  });
-
   it("lists the driver's non-password driver fields after the built-in connection info", async () => {
     vi.mocked(ListDatabaseDrivers).mockResolvedValue([...BUILTIN_DRIVERS, EXT_DRIVER]);
     const asset = makeAsset("database", {
@@ -296,12 +276,6 @@ describe("DatabaseDetailInfoCard", () => {
     // Declared but unset fields are not listed.
     expect(screen.queryByText("Fetch size")).not.toBeInTheDocument();
   });
-
-  it("handles empty config without crashing", () => {
-    const asset = makeAsset("database", {});
-    const { container } = render(<DatabaseDetailInfoCard asset={asset} sshTunnelName={noopTunnel} />);
-    expect(container).toBeDefined();
-  });
 });
 
 describe("RedisDetailInfoCard", () => {
@@ -329,19 +303,6 @@ describe("RedisDetailInfoCard", () => {
     const view = within(container);
     expect(view.getByText("\u25CF\u25CF\u25CF\u25CF\u25CF\u25CF")).toBeInTheDocument();
     expect(queryByText("topsecret")).not.toBeInTheDocument();
-  });
-
-  it("handles empty config without crashing", () => {
-    const asset = makeAsset("redis", {});
-    const { container } = render(<RedisDetailInfoCard asset={asset} sshTunnelName={noopTunnel} />);
-    expect(container).toBeDefined();
-  });
-
-  it("shows SSH tunnel from asset field when saved config omits ssh_asset_id", () => {
-    const tunnelFn = vi.fn((id?: number) => (id === 9 ? "redis-bastion" : null));
-    const asset = makeAssetWithTunnel("redis", { host: "redis.local", port: 6379 }, 9);
-    const { getByText } = render(<RedisDetailInfoCard asset={asset} sshTunnelName={tunnelFn} />);
-    expect(getByText("redis-bastion")).toBeInTheDocument();
   });
 
   it("cluster mode: shows node list instead of host, no database, no host:port line", () => {
@@ -418,19 +379,6 @@ describe("MongoDBDetailInfoCard", () => {
     expect(view.getByText("\u25CF\u25CF\u25CF\u25CF\u25CF\u25CF")).toBeInTheDocument();
     expect(queryByText("secretpw")).not.toBeInTheDocument();
   });
-
-  it("handles empty config without crashing", () => {
-    const asset = makeAsset("mongodb", {});
-    const { container } = render(<MongoDBDetailInfoCard asset={asset} sshTunnelName={noopTunnel} />);
-    expect(container).toBeDefined();
-  });
-
-  it("shows SSH tunnel from asset field when saved config omits ssh_asset_id", () => {
-    const tunnelFn = vi.fn((id?: number) => (id === 10 ? "mongo-bastion" : null));
-    const asset = makeAssetWithTunnel("mongodb", { host: "mongo.local", port: 27017 }, 10);
-    const { getByText } = render(<MongoDBDetailInfoCard asset={asset} sshTunnelName={tunnelFn} />);
-    expect(getByText("mongo-bastion")).toBeInTheDocument();
-  });
 });
 
 describe("SerialDetailInfoCard", () => {
@@ -462,12 +410,6 @@ describe("SerialDetailInfoCard", () => {
     expect(queryByText("none")).not.toBeInTheDocument();
   });
 
-  it("handles empty config without crashing", () => {
-    const asset = makeAsset("serial", {});
-    const { container } = render(<SerialDetailInfoCard asset={asset} sshTunnelName={noopTunnel} />);
-    expect(container).toBeDefined();
-  });
-
   it("handles invalid JSON safely", () => {
     const asset = makeAsset("serial", {});
     asset.Config = "{";
@@ -476,23 +418,7 @@ describe("SerialDetailInfoCard", () => {
   });
 });
 
-describe("K8sDetailInfoCard", () => {
-  it("shows SSH tunnel from asset field", () => {
-    const tunnelFn = vi.fn((id?: number) => (id === 7 ? "k8s-bastion" : null));
-    const asset = makeAssetWithTunnel("k8s", { kubeconfig: "apiVersion: v1" }, 7);
-    const { getByText } = render(<K8sDetailInfoCard asset={asset} sshTunnelName={tunnelFn} />);
-    expect(getByText("k8s-bastion")).toBeInTheDocument();
-  });
-});
-
 describe("EtcdDetailInfoCard", () => {
-  it("shows SSH tunnel from asset field", () => {
-    const tunnelFn = vi.fn((id?: number) => (id === 9 ? "etcd-bastion" : null));
-    const asset = makeAssetWithTunnel("etcd", { endpoints: ["10.0.0.10:2379"] }, 9);
-    const { getByText } = render(<EtcdDetailInfoCard asset={asset} sshTunnelName={tunnelFn} />);
-    expect(getByText("etcd-bastion")).toBeInTheDocument();
-  });
-
   it("falls back to config ssh_asset_id", () => {
     const tunnelFn = vi.fn((id?: number) => (id === 4 ? "legacy-bastion" : null));
     const asset = makeAsset("etcd", { endpoints: ["10.0.0.10:2379"], ssh_asset_id: 4 });
@@ -512,29 +438,19 @@ describe("数据库族详情卡 proxy 展示", () => {
     expect(getByText("proxyuser")).toBeInTheDocument();
   });
 
-  it("RedisDetailInfoCard 渲染 proxy", () => {
-    const asset = makeAsset("redis", { host: "r", port: 6379, proxy: PROXY });
-    const { getByText } = render(<RedisDetailInfoCard asset={asset} sshTunnelName={noopTunnel} />);
-    expect(getByText("proxy.example.com:1080")).toBeInTheDocument();
-  });
-
-  it("MongoDBDetailInfoCard 渲染 proxy", () => {
-    const asset = makeAsset("mongodb", { host: "m", port: 27017, proxy: PROXY });
-    const { getByText } = render(<MongoDBDetailInfoCard asset={asset} sshTunnelName={noopTunnel} />);
-    expect(getByText("proxy.example.com:1080")).toBeInTheDocument();
-  });
-
-  it("EtcdDetailInfoCard 渲染 proxy", () => {
-    const asset = makeAsset("etcd", { endpoints: ["10.0.0.10:2379"], proxy: PROXY });
-    const { getByText } = render(<EtcdDetailInfoCard asset={asset} sshTunnelName={noopTunnel} />);
-    expect(getByText("proxy.example.com:1080")).toBeInTheDocument();
-  });
-
-  it("KafkaDetailInfoCard 渲染 proxy", () => {
-    const asset = makeAsset("kafka", { brokers: ["b1:9092"], proxy: PROXY });
-    const { getByText } = render(<KafkaDetailInfoCard asset={asset} sshTunnelName={noopTunnel} />);
-    expect(getByText("proxy.example.com:1080")).toBeInTheDocument();
-  });
+  it.each([
+    ["RedisDetailInfoCard", "redis", RedisDetailInfoCard, { host: "r", port: 6379 }],
+    ["MongoDBDetailInfoCard", "mongodb", MongoDBDetailInfoCard, { host: "m", port: 27017 }],
+    ["EtcdDetailInfoCard", "etcd", EtcdDetailInfoCard, { endpoints: ["10.0.0.10:2379"] }],
+    ["KafkaDetailInfoCard", "kafka", KafkaDetailInfoCard, { brokers: ["b1:9092"] }],
+  ] as Array<[string, string, ComponentType<DetailInfoCardProps>, Record<string, unknown>]>)(
+    "%s 渲染 proxy",
+    (_name, type, Card, config) => {
+      const asset = makeAsset(type, { ...config, proxy: PROXY });
+      const { getByText } = render(<Card asset={asset} sshTunnelName={noopTunnel} />);
+      expect(getByText("proxy.example.com:1080")).toBeInTheDocument();
+    }
+  );
 
   it("无 proxy 不渲染代理段", () => {
     const asset = makeAsset("redis", { host: "r", port: 6379 });
@@ -592,10 +508,48 @@ describe("OSSDetailInfoCard", () => {
     expect(queryByText("42")).not.toBeInTheDocument(); // credential_id 绝不渲染
     expect(queryByText("●●●●●●")).not.toBeInTheDocument();
   });
+});
 
-  it("handles empty config without crashing", () => {
-    const asset = makeAsset("oss", {});
-    const { container } = render(<OSSDetailInfoCard asset={asset} sshTunnelName={noopTunnel} />);
-    expect(container).toBeDefined();
+// 资产的 sshTunnelId 字段是隧道的唯一来源：老配置里没写 config.ssh_asset_id 时，
+// 每张详情卡仍要按资产字段解析出隧道名（此前各卡各写一条，契约相同、失败模式相同）。
+describe("详情卡的 SSH 隧道来自资产字段", () => {
+  beforeEach(() => {
+    refreshDatabaseDrivers();
+    vi.mocked(ListDatabaseDrivers).mockResolvedValue(BUILTIN_DRIVERS);
+  });
+
+  it.each([
+    ["database", DatabaseDetailInfoCard, { driver: "mysql", host: "db.local", port: 3306, username: "root" }],
+    ["redis", RedisDetailInfoCard, { host: "redis.local", port: 6379 }],
+    ["mongodb", MongoDBDetailInfoCard, { host: "mongo.local", port: 27017 }],
+    ["k8s", K8sDetailInfoCard, { kubeconfig: "apiVersion: v1" }],
+    ["etcd", EtcdDetailInfoCard, { endpoints: ["10.0.0.10:2379"] }],
+  ] as Array<[string, ComponentType<DetailInfoCardProps>, Record<string, unknown>]>)(
+    "%s 详情卡在配置缺少 ssh_asset_id 时仍按资产的 sshTunnelId 显示隧道名",
+    (type, Card, config) => {
+      const tunnelFn = vi.fn((id?: number) => (id === 42 ? `${type}-bastion` : null));
+      const asset = makeAssetWithTunnel(type, config, 42);
+      const { getByText } = render(<Card asset={asset} sshTunnelName={tunnelFn} />);
+      expect(getByText(`${type}-bastion`)).toBeInTheDocument();
+    }
+  );
+});
+
+// 后端老数据可能缺字段：每张详情卡都必须能吞下空配置，渲染不抛错。
+describe("详情卡空配置容错", () => {
+  beforeEach(() => {
+    refreshDatabaseDrivers();
+    vi.mocked(ListDatabaseDrivers).mockResolvedValue(BUILTIN_DRIVERS);
+  });
+
+  it.each([
+    ["ssh", SSHDetailInfoCard],
+    ["database", DatabaseDetailInfoCard],
+    ["redis", RedisDetailInfoCard],
+    ["mongodb", MongoDBDetailInfoCard],
+    ["serial", SerialDetailInfoCard],
+    ["oss", OSSDetailInfoCard],
+  ] as Array<[string, ComponentType<DetailInfoCardProps>]>)("%s 详情卡渲染空配置不抛错", (type, Card) => {
+    expect(() => render(<Card asset={makeAsset(type, {})} sshTunnelName={noopTunnel} />)).not.toThrow();
   });
 });

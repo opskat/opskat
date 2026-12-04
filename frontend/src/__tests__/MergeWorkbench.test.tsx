@@ -153,19 +153,6 @@ describe("ExternalEditMergeWorkbench", () => {
     expect(container.querySelectorAll("[data-idea-pane]").length).toBe(3);
   });
 
-  it("shows save button enabled when not saving", () => {
-    const { container } = render(
-      <ExternalEditMergeWorkbench
-        mergeResult={defaultMergeResult}
-        savingSessionId={null}
-        onClose={vi.fn()}
-        onError={vi.fn()}
-      />
-    );
-
-    const saveBtn = container.querySelector('[data-testid="external-edit-merge-workbench"] button:last-of-type');
-    expect(saveBtn).toBeTruthy();
-  });
   it("orders the panes local | final | remote and labels the sides with the local and remote tones", () => {
     const { container } = render(
       <ExternalEditMergeWorkbench
