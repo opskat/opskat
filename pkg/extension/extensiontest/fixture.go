@@ -21,6 +21,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/opskat/opskat/pkg/extension"
+	"github.com/opskat/opskat/pkg/extension/internal/testwasmcache"
 )
 
 // FixtureName is the fixture extension's name: its manifest's, and the directory
@@ -251,24 +252,16 @@ var fixtureBuilds = struct {
 	byKey map[string]fixtureBuild
 }{byKey: map[string]fixtureBuild{}}
 
-// sharedWasmCacheDir is the one compiled-module cache directory a test binary
-// shares between the managers its tests build. A manager caches compiled modules
-// under <extensions dir>/.cache, and every test's extensions dir is a fresh
-// t.TempDir(), so without sharing, each test compiles the fixture again — the
-// fixtures are 7-14 MB of WASM and one compile costs seconds.
-var sharedWasmCacheDir = sync.OnceValue(func() string {
-	dir, err := os.MkdirTemp("", "opskat-wasm-cache-*")
-	if err != nil {
-		return ""
-	}
-	return dir
-})
-
 // linkCacheTree hard-links every file under src into dst, creating directories
 // as needed and leaving an existing dst file alone. Hard links, not copies: the
-// entries are megabytes of compiled code, and both trees live under the same
-// temp dir. wazero writes a new entry with create-temp + rename, which replaces
-// the link in its own tree and leaves the other one intact.
+// entries are megabytes of compiled code. wazero writes a new entry with
+// create-temp + rename, which replaces the link in its own tree and leaves the
+// other one intact.
+//
+// The shared tree (testwasmcache) is written by concurrently running test
+// binaries, so an entry only ever appears there whole: a link is atomic, a
+// copy goes through a temp file and a rename, losing a race to an identical
+// entry is fine, and wazero's own in-progress *.tmp files are skipped.
 func linkCacheTree(src, dst string) {
 	if src == "" || dst == "" {
 		return
@@ -286,25 +279,47 @@ func linkCacheTree(src, dst string) {
 			_ = os.MkdirAll(target, 0o750)
 			return nil
 		}
+		if strings.HasSuffix(d.Name(), ".tmp") {
+			return nil // an entry wazero is still writing
+		}
 		if _, err := os.Stat(target); err == nil {
 			return nil // already there: nothing to add
 		}
-		if err := os.Link(path, target); err != nil { //nolint:gosec // G122: both trees are the test's own temp cache dirs
-			// Different filesystems or no hard links: a copy still beats compiling.
-			if data, readErr := os.ReadFile(path); readErr == nil { //nolint:gosec // G304/G703: the test's own cache tree
-				_ = os.WriteFile(target, data, 0o600) //nolint:gosec // G703: the test's own cache tree
-			}
+		err = os.Link(path, target) //nolint:gosec // G122: both trees are the tests' own cache dirs
+		if err == nil || os.IsExist(err) {
+			return nil
 		}
+		// Different filesystems or no hard links: a copy still beats compiling.
+		copyCacheEntry(path, target)
 		return nil
 	})
 }
 
+// copyCacheEntry copies src to dst through a temp file and a rename, so a test
+// binary reading dst concurrently never sees a partly written entry. A failed
+// copy is a cache miss for the next test, not a test failure.
+func copyCacheEntry(src, dst string) {
+	data, err := os.ReadFile(src) //nolint:gosec // G304: the tests' own cache tree
+	if err != nil {
+		return
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(dst), filepath.Base(dst)+".*.tmp")
+	if err != nil {
+		return
+	}
+	_, writeErr := tmp.Write(data)
+	closeErr := tmp.Close()
+	if writeErr != nil || closeErr != nil || os.Rename(tmp.Name(), dst) != nil {
+		_ = os.Remove(tmp.Name())
+	}
+}
+
 // NewManager builds a Manager of the fixtures installed under root that shares
-// the test binary's compiled-module cache: it starts from what earlier tests
-// already compiled, and leaves what it compiles for the next one.
+// the tests' compiled-module cache (testwasmcache): it starts from what earlier
+// tests already compiled, and leaves what it compiles for the next one.
 func NewManager(t testing.TB, root string, newHost func(extName string) extension.HostProvider, contributions *extension.ContributionRegistry, logger *zap.Logger) *extension.Manager {
 	t.Helper()
-	seed := sharedWasmCacheDir()
+	seed := testwasmcache.Dir()
 	cacheDir := filepath.Join(root, ".cache")
 	linkCacheTree(seed, cacheDir)
 	mgr := extension.NewManager(root, newHost, contributions, logger)
