@@ -55,7 +55,6 @@ import (
 	"github.com/opskat/opskat/internal/service/custom_type_svc"
 	"github.com/opskat/opskat/internal/service/serial_svc"
 	"github.com/opskat/opskat/internal/sshagent"
-	"github.com/opskat/opskat/migrations"
 	"github.com/opskat/opskat/pkg/extension"
 	"github.com/opskat/opskat/pkg/extension/extensiontest"
 )
@@ -989,9 +988,11 @@ func setupLocalExtExec(t *testing.T, states ...*extension_state_entity.Extension
 	t.Helper()
 	ctx := context.Background()
 	dataDir := t.TempDir()
+	// 迁移链整包只跑一次（main_test.go 的 TestMain），每个用例拿一份已建好表的库：
+	// 每次重跑 40+ 条迁移要 1.4s，而用例之间只差数据。
+	copyMigratedDB(t, filepath.Join(dataDir, "opskat.db"))
 	gdb, err := gorm.Open(sqlite.Open(filepath.Join(dataDir, "opskat.db")), &gorm.Config{})
 	require.NoError(t, err)
-	require.NoError(t, migrations.RunMigrations(gdb, dataDir))
 	sqlDB, err := gdb.DB()
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = sqlDB.Close() })
