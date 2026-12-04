@@ -307,6 +307,29 @@ func AllSubCommandsAllowedWith(subCmds []string, allowRules []string, match Matc
 	return true, strings.Join(rules, ", ")
 }
 
+// UnmatchedSubCommandsWith 返回 subCmds 中未命中任何 allowRules 的子命令（去重并保持首次出现顺序），
+// 用于在审批提示中明确标出是什么子命令触发了人工确认。
+func UnmatchedSubCommandsWith(subCmds []string, allowRules []string, match MatchFunc) []string {
+	var unmatched []string
+	seen := make(map[string]struct{}, len(subCmds))
+	for _, cmd := range subCmds {
+		matched := false
+		for _, rule := range allowRules {
+			if match(rule, cmd) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			if _, ok := seen[cmd]; !ok {
+				seen[cmd] = struct{}{}
+				unmatched = append(unmatched, cmd)
+			}
+		}
+	}
+	return unmatched
+}
+
 // FindHintRules 从 allow 规则中找同程序名的规则作为提示
 func FindHintRules(command string, allowRules []string) []string {
 	tokens := stripLeadingAssigns(tokenize(command))

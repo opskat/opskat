@@ -15,12 +15,14 @@ const (
 
 // Conversation 会话实体
 type Conversation struct {
-	ID           int64  `gorm:"column:id;primaryKey;autoIncrement"`
-	Title        string `gorm:"column:title;type:varchar(255)"`
-	ProviderType string `gorm:"column:provider_type;type:varchar(50);not null"`
-	Model        string `gorm:"column:model;type:varchar(100)"`
-	ProviderID   int64  `gorm:"column:provider_id"`
-	SessionData  string `gorm:"column:session_data;type:text"`
+	ID              int64  `gorm:"column:id;primaryKey;autoIncrement"`
+	Title           string `gorm:"column:title;type:varchar(255)"`
+	ProviderType    string `gorm:"column:provider_type;type:varchar(50);not null"`
+	Model           string `gorm:"column:model;type:varchar(100)"`
+	ProviderID      int64  `gorm:"column:provider_id"`
+	ReasoningEffort string `gorm:"column:reasoning_effort;type:varchar(20);default:''"`
+	PermissionMode  string `gorm:"column:permission_mode;type:varchar(20);default:''"`
+	SessionData     string `gorm:"column:session_data;type:text"`
 	// ExternalSessionID 供第三方网关做会话路由的不透明标识（见 OpenCode 的 x-opencode-session）。
 	// 随机生成而非从 ID 派生，对端无从反推用户有多少会话。
 	ExternalSessionID string `gorm:"column:external_session_id;type:varchar(64)"`
@@ -96,7 +98,7 @@ func (Message) TableName() string {
 // 历史回放（internal/ai/message_convert.go ToAgentMessages）必须跳过 type="error"，
 // 否则错误正文会作为 assistant 历史发回给 LLM。
 type ContentBlock struct {
-	Type       string `json:"type"` // "text" | "tool" | "agent" | "approval" | "thinking" | "error" | "interjected"
+	Type       string `json:"type"` // "text" | "tool" | "agent" | "approval" | "thinking" | "error" | "interjected" | "attachment"
 	Content    string `json:"content"`
 	ToolName   string `json:"toolName,omitempty"`
 	ToolInput  string `json:"toolInput,omitempty"`
@@ -110,6 +112,12 @@ type ContentBlock struct {
 	//   ErrorDetail — 原始错误正文，UI 直接展示
 	ErrorKind   string `json:"errorKind,omitempty"`
 	ErrorDetail string `json:"errorDetail,omitempty"`
+	// attachment 块字段（仅存元信息与磁盘 ID，不把图片 base64 写进 SQLite）：
+	AttachmentID   string `json:"attachmentId,omitempty"`
+	AttachmentName string `json:"attachmentName,omitempty"`
+	AttachmentMime string `json:"attachmentMime,omitempty"`
+	AttachmentKind string `json:"attachmentKind,omitempty"` // "image" | "text" | "file"
+	AttachmentSize int64  `json:"attachmentSize,omitempty"`
 }
 
 // GetBlocks 获取前端显示块。原值语义：加载时原样返回存储的 blocks，不做脱敏；

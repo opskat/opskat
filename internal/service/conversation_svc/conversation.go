@@ -24,6 +24,8 @@ type ConversationSvc interface {
 	EnsureExternalSessionID(ctx context.Context, conv *conversation_entity.Conversation) (string, error)
 	UpdateTitle(ctx context.Context, id int64, title string) error
 	UpdateProvider(ctx context.Context, id int64, providerID int64, model string) error
+	UpdateReasoningEffort(ctx context.Context, id int64, reasoningEffort string) error
+	UpdatePermissionMode(ctx context.Context, id int64, permissionMode string) error
 	Delete(ctx context.Context, id int64) error
 
 	// 消息持久化
@@ -98,6 +100,16 @@ func newExternalSessionID() string {
 // UpdateProvider 按会话切换 Provider（模型），只改这条会话。
 func (s *conversationSvc) UpdateProvider(ctx context.Context, id int64, providerID int64, model string) error {
 	return conversation_repo.Conversation().UpdateProvider(ctx, id, providerID, model, time.Now().Unix())
+}
+
+// UpdateReasoningEffort 按会话切换思考等级，只改这条会话。
+func (s *conversationSvc) UpdateReasoningEffort(ctx context.Context, id int64, reasoningEffort string) error {
+	return conversation_repo.Conversation().UpdateReasoningEffort(ctx, id, reasoningEffort, time.Now().Unix())
+}
+
+// UpdatePermissionMode 按会话切换权限模式，只改这条会话。
+func (s *conversationSvc) UpdatePermissionMode(ctx context.Context, id int64, permissionMode string) error {
+	return conversation_repo.Conversation().UpdatePermissionMode(ctx, id, permissionMode, time.Now().Unix())
 }
 
 func (s *conversationSvc) Delete(ctx context.Context, id int64) error {

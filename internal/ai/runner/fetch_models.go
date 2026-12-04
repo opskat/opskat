@@ -13,9 +13,10 @@ import (
 	"github.com/opskat/opskat/internal/pkg/netproxy"
 )
 
-// ModelInfo 从 API 返回的模型信息
+// ModelInfo 从 API 返回的模型信息（ID 为请求名称，DisplayName 为可选显示名称）。
 type ModelInfo struct {
-	ID string `json:"id"`
+	ID          string `json:"id"`
+	DisplayName string `json:"displayName,omitempty"`
 }
 
 // FetchModelsOptions 拉取模型列表的入参。
@@ -31,13 +32,12 @@ type FetchModelsOptions struct {
 
 // FetchModels 从 API 获取可用模型列表
 func FetchModels(opts FetchModelsOptions) ([]ModelInfo, error) {
-	headers := resolveExtraHeaders(opts.ExtraHeaders, oneOffSessionID())
-	switch opts.ProviderType {
-	case "anthropic":
-		return fetchAnthropicModels(opts.APIBase, opts.APIKey, headers)
-	default:
-		return fetchOpenAIModels(opts.APIBase, opts.APIKey, headers)
+	desc, ok := LookupProtocol(opts.ProviderType)
+	if !ok {
+		return nil, fmt.Errorf("不支持的 provider 类型: %s", opts.ProviderType)
 	}
+	headers := resolveExtraHeaders(opts.ExtraHeaders, oneOffSessionID())
+	return desc.FetchModels(opts.APIBase, opts.APIKey, headers)
 }
 
 // applyExtraHeaders 在鉴权头之后写，Set 覆盖同名值；保留头已在 IPC 边界拒掉，
@@ -55,7 +55,7 @@ func newModelsClient() *http.Client {
 
 func fetchOpenAIModels(apiBase, apiKey string, headers map[string]string) ([]ModelInfo, error) {
 	if apiBase == "" {
-		apiBase = "https://api.openai.com/v1"
+		apiBase = defaultOpenAIAPIBase
 	}
 	apiBase = strings.TrimRight(apiBase, "/")
 
@@ -80,7 +80,9 @@ func fetchOpenAIModels(apiBase, apiKey string, headers map[string]string) ([]Mod
 
 	var result struct {
 		Data []struct {
-			ID string `json:"id"`
+			ID          string `json:"id"`
+			DisplayName string `json:"display_name"`
+			Name        string `json:"name"`
 		} `json:"data"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
@@ -89,7 +91,14 @@ func fetchOpenAIModels(apiBase, apiKey string, headers map[string]string) ([]Mod
 
 	models := make([]ModelInfo, 0, len(result.Data))
 	for _, m := range result.Data {
-		models = append(models, ModelInfo{ID: m.ID})
+		displayName := strings.TrimSpace(m.DisplayName)
+		if displayName == "" {
+			displayName = strings.TrimSpace(m.Name)
+		}
+		if displayName == m.ID {
+			displayName = ""
+		}
+		models = append(models, ModelInfo{ID: m.ID, DisplayName: displayName})
 	}
 	sort.Slice(models, func(i, j int) bool {
 		return models[i].ID < models[j].ID
@@ -99,7 +108,7 @@ func fetchOpenAIModels(apiBase, apiKey string, headers map[string]string) ([]Mod
 
 func fetchAnthropicModels(apiBase, apiKey string, headers map[string]string) ([]ModelInfo, error) {
 	if apiBase == "" {
-		apiBase = "https://api.anthropic.com"
+		apiBase = defaultAnthropicAPIBase
 	}
 	apiBase = strings.TrimRight(apiBase, "/")
 
@@ -125,7 +134,8 @@ func fetchAnthropicModels(apiBase, apiKey string, headers map[string]string) ([]
 
 	var result struct {
 		Data []struct {
-			ID string `json:"id"`
+			ID          string `json:"id"`
+			DisplayName string `json:"display_name"`
 		} `json:"data"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
@@ -134,7 +144,11 @@ func fetchAnthropicModels(apiBase, apiKey string, headers map[string]string) ([]
 
 	models := make([]ModelInfo, 0, len(result.Data))
 	for _, m := range result.Data {
-		models = append(models, ModelInfo{ID: m.ID})
+		displayName := strings.TrimSpace(m.DisplayName)
+		if displayName == m.ID {
+			displayName = ""
+		}
+		models = append(models, ModelInfo{ID: m.ID, DisplayName: displayName})
 	}
 	sort.Slice(models, func(i, j int) bool {
 		return models[i].ID < models[j].ID

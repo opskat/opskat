@@ -1,4 +1,4 @@
-import { memo, useCallback } from "react";
+import { memo, useCallback, useMemo } from "react";
 import { Copy, Pencil } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
@@ -6,6 +6,8 @@ import { notifyCopied } from "@/lib/notify";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "@opskat/ui";
 import type { ChatMessage } from "@/stores/aiStore";
 import { useCompact } from "@/components/ai/AIChatContentContext";
+import { MessageAttachmentList } from "@/components/ai/AttachmentDisplay";
+import { extractAttachmentsFromBlocks } from "@/lib/aiAttachments";
 import { openMentionTarget } from "@/lib/openMentionTarget";
 import { parseMentionContent } from "@/lib/mentionXml";
 
@@ -25,16 +27,19 @@ async function copyUserMessageText(text: string, copiedText: string, failedText:
 
 interface UserMessageProps {
   msg: ChatMessage;
+  convId?: number;
   // 显式传 index 而非闭包，让父组件的 onEdit 可以保持稳定引用，
   // 流式时 UserMessage 的 memo 才能真正跳过重渲染。
   index?: number;
   onEdit?: (index: number, msg: ChatMessage) => void;
 }
 
-export const UserMessage = memo(function UserMessage({ msg, index, onEdit }: UserMessageProps) {
+export const UserMessage = memo(function UserMessage({ msg, convId, index, onEdit }: UserMessageProps) {
   const compact = useCompact();
   const maxWidthClass = compact ? "max-w-[95%]" : "max-w-[85%]";
   const segments = parseMentionContent(msg.content);
+  const attachments = useMemo(() => extractAttachmentsFromBlocks(msg.blocks), [msg.blocks]);
+  const hasText = msg.content.trim().length > 0;
   const { t } = useTranslation();
 
   // 用户消息复制默认取整条内容，减少额外转换带来的偏差。
@@ -57,32 +62,39 @@ export const UserMessage = memo(function UserMessage({ msg, index, onEdit }: Use
   return (
     <div className="flex flex-col items-end gap-1.5 group/user">
       <span className="text-xs font-semibold text-muted-foreground tracking-wide">You</span>
-      <ContextMenu>
-        <ContextMenuTrigger className={`block ${maxWidthClass}`}>
-          <div
-            className={`rounded-xl rounded-br-sm bg-primary px-3.5 py-2.5 text-primary-foreground text-left shadow-sm break-words whitespace-pre-wrap ${userMessageSelectionClass}`}
-          >
-            {segments.map((s, i) =>
-              s.type === "text" ? (
-                <span key={i}>{s.text}</span>
-              ) : (
-                <button
-                  key={i}
-                  type="button"
-                  onClick={() => openMentionTarget(s.attrs)}
-                  className="inline-flex items-center rounded bg-primary-foreground/20 px-1 py-0.5 text-xs font-medium hover:bg-primary-foreground/30 hover:underline cursor-pointer"
-                >
-                  {s.text}
-                </button>
-              )
-            )}
-          </div>
-        </ContextMenuTrigger>
-        <ContextMenuContent>
-          {canEdit && <ContextMenuItem onClick={handleEdit}>{t("ai.editMessage")}</ContextMenuItem>}
-          <ContextMenuItem onClick={handleContextCopy}>{t("action.copy")}</ContextMenuItem>
-        </ContextMenuContent>
-      </ContextMenu>
+      {attachments.length > 0 && (
+        <div className={maxWidthClass}>
+          <MessageAttachmentList convId={convId ?? 0} attachments={attachments} />
+        </div>
+      )}
+      {hasText && (
+        <ContextMenu>
+          <ContextMenuTrigger className={`block ${maxWidthClass}`}>
+            <div
+              className={`rounded-xl rounded-br-sm bg-primary px-3.5 py-2.5 text-primary-foreground text-left shadow-sm break-words whitespace-pre-wrap ${userMessageSelectionClass}`}
+            >
+              {segments.map((s, i) =>
+                s.type === "text" ? (
+                  <span key={i}>{s.text}</span>
+                ) : (
+                  <button
+                    key={i}
+                    type="button"
+                    onClick={() => openMentionTarget(s.attrs)}
+                    className="inline-flex items-center rounded bg-primary-foreground/20 px-1 py-0.5 text-xs font-medium hover:bg-primary-foreground/30 hover:underline cursor-pointer"
+                  >
+                    {s.text}
+                  </button>
+                )
+              )}
+            </div>
+          </ContextMenuTrigger>
+          <ContextMenuContent>
+            {canEdit && <ContextMenuItem onClick={handleEdit}>{t("ai.editMessage")}</ContextMenuItem>}
+            <ContextMenuItem onClick={handleContextCopy}>{t("action.copy")}</ContextMenuItem>
+          </ContextMenuContent>
+        </ContextMenu>
+      )}
       <div className="flex items-center gap-2 min-h-[18px] pr-0.5">
         {canEdit && (
           <button
@@ -95,15 +107,17 @@ export const UserMessage = memo(function UserMessage({ msg, index, onEdit }: Use
             <Pencil className="h-3.5 w-3.5" />
           </button>
         )}
-        <button
-          type="button"
-          className="opacity-0 group-hover/user:opacity-100 transition-opacity text-muted-foreground/50 hover:text-primary"
-          onClick={handleCopy}
-          title={t("action.copy")}
-          aria-label={t("action.copy")}
-        >
-          <Copy className="h-3.5 w-3.5" />
-        </button>
+        {hasText && (
+          <button
+            type="button"
+            className="opacity-0 group-hover/user:opacity-100 transition-opacity text-muted-foreground/50 hover:text-primary"
+            onClick={handleCopy}
+            title={t("action.copy")}
+            aria-label={t("action.copy")}
+          >
+            <Copy className="h-3.5 w-3.5" />
+          </button>
+        )}
       </div>
     </div>
   );

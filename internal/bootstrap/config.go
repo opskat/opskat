@@ -65,8 +65,14 @@ type AppConfig struct {
 	// 命令的模型审核（辅助审批 / Autopilot）。桌面端和 opsctl 读同一份。
 	// CommandReviewTimeoutMs 是每次调用审核扩展的超时，0 为默认值。
 	CommandReviewTimeoutMs int `json:"command_review_timeout_ms,omitempty"`
-	// CommandReviewExtension 是选用的审核扩展名。空表示启用中的审核扩展只有一个时用它。
+	// CommandReviewExtension 是选用的审核器名（内置 builtin:llm 或审核扩展名）。空表示按默认规则选择。
 	CommandReviewExtension string `json:"command_review_extension,omitempty"`
+	// 内置 AI 命令审核器（builtin:llm）配置：ProviderID 为 0 时自动跟随激活或首个已配置 AI Provider。
+	CommandReviewProviderID      int64  `json:"command_review_provider_id,omitempty"`
+	CommandReviewModel           string `json:"command_review_model,omitempty"`
+	CommandReviewReasoningEffort string `json:"command_review_reasoning_effort,omitempty"`
+	// DefaultAIPermissionMode 是新建 AI 会话的默认权限模式（ask / read_only / assisted / auto）。
+	DefaultAIPermissionMode string `json:"default_ai_permission_mode,omitempty"`
 }
 
 // NetworkProxyConfig 是持久化的网络代理设置。非「自定义」模式下自定义字段也保留，便于切回。

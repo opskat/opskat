@@ -175,6 +175,65 @@ func TestConversationSvc_UpdateProvider(t *testing.T) {
 	})
 }
 
+func TestConversationSvc_UpdateReasoningEffort(t *testing.T) {
+	ctx, mockRepo := setupTest(t)
+
+	convey.Convey("按会话切换思考等级", t, func() {
+		convey.Convey("仅更新 reasoning_effort 和 updatetime", func() {
+			mockRepo.EXPECT().UpdateReasoningEffort(gomock.Any(), int64(1), "high", gomock.Any()).DoAndReturn(
+				func(_ context.Context, _ int64, _ string, updatetime int64) error {
+					assert.Greater(t, updatetime, int64(0))
+					return nil
+				},
+			)
+
+			err := Conversation().UpdateReasoningEffort(ctx, 1, "high")
+			assert.NoError(t, err)
+		})
+
+		convey.Convey("支持显式关闭 none 并落盘", func() {
+			mockRepo.EXPECT().UpdateReasoningEffort(gomock.Any(), int64(2), "none", gomock.Any()).Return(nil)
+
+			err := Conversation().UpdateReasoningEffort(ctx, 2, "none")
+			assert.NoError(t, err)
+		})
+
+		convey.Convey("会话不存在时透传 repo 错误", func() {
+			mockRepo.EXPECT().UpdateReasoningEffort(gomock.Any(), int64(999), "high", gomock.Any()).
+				Return(errors.New("record not found"))
+
+			err := Conversation().UpdateReasoningEffort(ctx, 999, "high")
+			assert.Error(t, err)
+		})
+	})
+}
+
+func TestConversationSvc_UpdatePermissionMode(t *testing.T) {
+	ctx, mockRepo := setupTest(t)
+
+	convey.Convey("按会话切换权限模式", t, func() {
+		convey.Convey("仅更新 permission_mode 和 updatetime", func() {
+			mockRepo.EXPECT().UpdatePermissionMode(gomock.Any(), int64(1), "assisted", gomock.Any()).DoAndReturn(
+				func(_ context.Context, _ int64, _ string, updatetime int64) error {
+					assert.Greater(t, updatetime, int64(0))
+					return nil
+				},
+			)
+
+			err := Conversation().UpdatePermissionMode(ctx, 1, "assisted")
+			assert.NoError(t, err)
+		})
+
+		convey.Convey("会话不存在时透传 repo 错误", func() {
+			mockRepo.EXPECT().UpdatePermissionMode(gomock.Any(), int64(999), "auto", gomock.Any()).
+				Return(errors.New("record not found"))
+
+			err := Conversation().UpdatePermissionMode(ctx, 999, "auto")
+			assert.Error(t, err)
+		})
+	})
+}
+
 func TestConversationSvc_Delete(t *testing.T) {
 	ctx, mockRepo := setupTest(t)
 

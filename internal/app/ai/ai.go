@@ -7,11 +7,13 @@ import (
 	"context"
 	"sort"
 	"sync"
+	"time"
 
 	"github.com/opskat/opskat/internal/ai/aictx"
 	"github.com/opskat/opskat/internal/ai/permission"
 	"github.com/opskat/opskat/internal/ai/runner"
 	"github.com/opskat/opskat/internal/ai/tool"
+	"github.com/opskat/opskat/internal/service/ai_attachment_svc"
 	"github.com/opskat/opskat/internal/service/extension_svc"
 	"github.com/opskat/opskat/internal/service/kafka_svc"
 	"github.com/opskat/opskat/internal/service/serial_svc"
@@ -91,12 +93,13 @@ func New(appCtx context.Context, lang LangProvider, pool *sshpool.Pool) *AI {
 	}
 }
 
-// Startup 初始化 AI provider、订阅 flush ack 事件。
+// Startup 初始化 AI provider、订阅 flush ack 事件并异步清理过期草稿附件。
 func (a *AI) Startup(ctx context.Context) {
 	a.ctx = ctx
 	a.InitAIProvider()
 	a.subscribeAIFlushAck()
 	aictx.SetDataChangeNotifier(&dataChangeNotifier{ai: a})
+	go ai_attachment_svc.Attachment().PruneStaleDrafts(ctx, 24*time.Hour)
 }
 
 // Cleanup 占位（ai service 没持有需要主动关的资源）。

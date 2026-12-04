@@ -1,6 +1,7 @@
 import { lazy, Suspense, useRef, useState, useEffect } from "react";
 import { cn, useResizeHandle } from "@opskat/ui";
 import { useShallow } from "zustand/shallow";
+import type { ChatAttachment } from "@/lib/aiAttachments";
 import { useAIStore } from "@/stores/aiStore";
 import { useFullscreen } from "@/hooks/useFullscreen";
 import { useTrailingSpace } from "@/hooks/useTrailingSpace";
@@ -114,6 +115,17 @@ export function SideAssistantPanel({ collapsed, onToggle }: SideAssistantPanelPr
     if (configured) fetchConversations();
   }, [configured, fetchConversations]);
 
+  // 侧栏由折叠态展开且尚无会话标签时，自动创建一个空白会话（并按当前左侧激活资产标签页尝试默认关联），
+  // 让用户展开即可直接提问，而不影响初始空态展示与既有渲染隔离。
+  const prevCollapsedRef = useRef(collapsed);
+  useEffect(() => {
+    const wasCollapsed = prevCollapsedRef.current;
+    prevCollapsedRef.current = collapsed;
+    if (wasCollapsed && !collapsed && configured && useAIStore.getState().sidebarTabs.length === 0) {
+      openNewSidebarTab();
+    }
+  }, [collapsed, configured, openNewSidebarTab]);
+
   // 点击历史下拉外部时关闭弹层，但触发按钮本身仍由自己的 toggle 控制。
   useEffect(() => {
     if (!historyOpen) return;
@@ -158,11 +170,11 @@ export function SideAssistantPanel({ collapsed, onToggle }: SideAssistantPanelPr
     setHistoryOpen(false);
   };
 
-  const handleSendOverride = async (content: string) => {
+  const handleSendOverride = async (content: string, attachments?: ChatAttachment[]) => {
     if (!activeSidebarTabId) {
       return;
     }
-    await sendFromSidebarTab(activeSidebarTabId, content);
+    await sendFromSidebarTab(activeSidebarTabId, content, attachments);
   };
 
   const handleStopOverride = async () => {
