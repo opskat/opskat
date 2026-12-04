@@ -642,68 +642,78 @@ func TestAsset_CanConnectEtcd(t *testing.T) {
 	})
 }
 
-func TestAsset_GetSetEtcdPolicy(t *testing.T) {
-	convey.Convey("Get/SetEtcdPolicy 往返", t, func() {
-		a := &Asset{Type: AssetTypeEtcd}
-		p := &EtcdPolicy{
-			AllowList: []string{"get *", "put *"},
-			DenyList:  []string{"member remove *"},
-		}
-		assert.NoError(t, a.SetEtcdPolicy(p))
-		got, err := a.GetEtcdPolicy()
-		assert.NoError(t, err)
-		assert.Equal(t, p.AllowList, got.AllowList)
-		assert.Equal(t, p.DenyList, got.DenyList)
-	})
+// Etcd/OSS 的 Get/Set 策略共用同一套语义：MarshalOrClear 在策略为空时清空列，
+// UnmarshalOrDefault 在列为空时给零值而不是报错。两个类型的断言完全一样，合成一张表。
+func TestAsset_GetSetPolicy(t *testing.T) {
+	type policyAccessor struct {
+		get func(*Asset) (any, []string, []string, []string, error)
+		set func(*Asset, []string, []string) error
+	}
+	cases := []struct {
+		name string
+		typ  string
+		acc  policyAccessor
+	}{
+		{
+			name: "EtcdPolicy",
+			typ:  AssetTypeEtcd,
+			acc: policyAccessor{
+				get: func(a *Asset) (any, []string, []string, []string, error) {
+					p, err := a.GetEtcdPolicy()
+					if err != nil {
+						return nil, nil, nil, nil, err
+					}
+					return p, p.AllowList, p.DenyList, p.Groups, nil
+				},
+				set: func(a *Asset, allow, deny []string) error {
+					return a.SetEtcdPolicy(&EtcdPolicy{AllowList: allow, DenyList: deny})
+				},
+			},
+		},
+		{
+			name: "OSSPolicy",
+			typ:  AssetTypeOSS,
+			acc: policyAccessor{
+				get: func(a *Asset) (any, []string, []string, []string, error) {
+					p, err := a.GetOSSPolicy()
+					if err != nil {
+						return nil, nil, nil, nil, err
+					}
+					return p, p.AllowList, p.DenyList, p.Groups, nil
+				},
+				set: func(a *Asset, allow, deny []string) error {
+					return a.SetOSSPolicy(&OSSPolicy{AllowList: allow, DenyList: deny})
+				},
+			},
+		},
+	}
 
-	convey.Convey("SetEtcdPolicy 空策略清空字段", t, func() {
-		a := &Asset{Type: AssetTypeEtcd}
-		assert.NoError(t, a.SetEtcdPolicy(&EtcdPolicy{AllowList: []string{"get *"}}))
-		assert.NotEmpty(t, a.CmdPolicy)
-		assert.NoError(t, a.SetEtcdPolicy(&EtcdPolicy{}))
-		assert.Empty(t, a.CmdPolicy)
-	})
+	for _, c := range cases {
+		convey.Convey(c.name+" 往返", t, func() {
+			a := &Asset{Type: c.typ}
+			assert.NoError(t, c.acc.set(a, []string{"get *", "put *"}, []string{"member remove *"}))
+			_, allow, deny, _, err := c.acc.get(a)
+			assert.NoError(t, err)
+			assert.Equal(t, []string{"get *", "put *"}, allow)
+			assert.Equal(t, []string{"member remove *"}, deny)
+		})
 
-	convey.Convey("CmdPolicy 为空时 GetEtcdPolicy 返回零值", t, func() {
-		a := &Asset{Type: AssetTypeEtcd}
-		got, err := a.GetEtcdPolicy()
-		assert.NoError(t, err)
-		assert.NotNil(t, got)
-		assert.Empty(t, got.AllowList)
-		assert.Empty(t, got.DenyList)
-		assert.Empty(t, got.Groups)
-	})
-}
+		convey.Convey(c.name+" 空策略清空字段", t, func() {
+			a := &Asset{Type: c.typ}
+			assert.NoError(t, c.acc.set(a, []string{"get *"}, nil))
+			assert.NotEmpty(t, a.CmdPolicy)
+			assert.NoError(t, c.acc.set(a, nil, nil))
+			assert.Empty(t, a.CmdPolicy)
+		})
 
-func TestAsset_GetSetOSSPolicy(t *testing.T) {
-	convey.Convey("Get/SetOSSPolicy 往返", t, func() {
-		a := &Asset{Type: AssetTypeOSS}
-		p := &OSSPolicy{
-			AllowList: []string{"object.read *"},
-			DenyList:  []string{"object.presign.write *"},
-		}
-		assert.NoError(t, a.SetOSSPolicy(p))
-		got, err := a.GetOSSPolicy()
-		assert.NoError(t, err)
-		assert.Equal(t, p.AllowList, got.AllowList)
-		assert.Equal(t, p.DenyList, got.DenyList)
-	})
-
-	convey.Convey("SetOSSPolicy 空策略清空字段", t, func() {
-		a := &Asset{Type: AssetTypeOSS}
-		assert.NoError(t, a.SetOSSPolicy(&OSSPolicy{AllowList: []string{"object.read *"}}))
-		assert.NotEmpty(t, a.CmdPolicy)
-		assert.NoError(t, a.SetOSSPolicy(&OSSPolicy{}))
-		assert.Empty(t, a.CmdPolicy)
-	})
-
-	convey.Convey("CmdPolicy 为空时 GetOSSPolicy 返回零值", t, func() {
-		a := &Asset{Type: AssetTypeOSS}
-		got, err := a.GetOSSPolicy()
-		assert.NoError(t, err)
-		assert.NotNil(t, got)
-		assert.Empty(t, got.AllowList)
-		assert.Empty(t, got.DenyList)
-		assert.Empty(t, got.Groups)
-	})
+		convey.Convey(c.name+" CmdPolicy 为空时返回零值", t, func() {
+			a := &Asset{Type: c.typ}
+			p, allow, deny, groups, err := c.acc.get(a)
+			assert.NoError(t, err)
+			assert.NotNil(t, p)
+			assert.Empty(t, allow)
+			assert.Empty(t, deny)
+			assert.Empty(t, groups)
+		})
+	}
 }
