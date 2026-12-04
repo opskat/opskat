@@ -6,8 +6,9 @@ import { useCustomTypeStore } from "@/stores/customTypeStore";
 import { useAssetStore } from "@/stores/assetStore";
 import { customtype } from "../../../../wailsjs/go/models";
 
-const { toastError } = vi.hoisted(() => ({ toastError: vi.fn() }));
+const { toastError, notifySuccessMock } = vi.hoisted(() => ({ toastError: vi.fn(), notifySuccessMock: vi.fn() }));
 vi.mock("sonner", () => ({ toast: { error: toastError, success: vi.fn() } }));
+vi.mock("@/lib/notify", () => ({ notifySuccess: notifySuccessMock, notifyCopied: vi.fn() }));
 
 // 全局 mock 的 t() 只回显 key;这里同时回显参数,才能断言资产名随消息带出。
 vi.mock("react-i18next", () => {
@@ -22,28 +23,53 @@ vi.mock("react-i18next", () => {
 describe("CustomTypeSection", () => {
   beforeEach(async () => {
     toastError.mockClear();
+    notifySuccessMock.mockClear();
     const mod = await import("../../../../wailsjs/go/customtype/CustomType");
     vi.mocked(mod.ListCustomTypes).mockReset();
     vi.mocked(mod.DeleteCustomType).mockReset();
     vi.mocked(mod.GetCustomTypeUsage).mockReset();
     vi.mocked(mod.ExportCustomType).mockReset();
     vi.mocked(mod.SelectImportTypeFile).mockReset();
-    useCustomTypeStore.setState({ types: [], loading: false, loaded: false });
+    useCustomTypeStore.setState({ types: [], loading: false, loaded: false, loadError: "" });
   });
 
-  it("exports a type via the per-row export button", async () => {
+  it("exports a type via the per-row export button and notifies only when a path is saved", async () => {
     const { ListCustomTypes, ExportCustomType } = await import("../../../../wailsjs/go/customtype/CustomType");
     vi.mocked(ListCustomTypes).mockResolvedValue([
       { id: 1, slug: "grafana", name: "Grafana", icon: "", execMode: "http", assetCount: 0 },
     ]);
-    vi.mocked(ExportCustomType).mockResolvedValue(undefined);
+    vi.mocked(ExportCustomType).mockResolvedValueOnce("").mockResolvedValueOnce("/tmp/grafana.opskat-type.json");
 
     render(<CustomTypeSection />);
     const user = userEvent.setup();
     await screen.findByText("Grafana");
 
+    // User cancels save dialog -> "" -> no success toast
     await user.click(screen.getByTestId("customtype-export-1"));
     expect(ExportCustomType).toHaveBeenCalledWith(1);
+    expect(notifySuccessMock).not.toHaveBeenCalled();
+
+    // User saves file -> non-empty path -> notifySuccess
+    await user.click(screen.getByTestId("customtype-export-1"));
+    await waitFor(() =>
+      expect(notifySuccessMock).toHaveBeenCalledWith(expect.stringContaining("customType.exportSuccess"))
+    );
+  });
+
+  it("renders loadError inside AsyncState with retry instead of an empty list", async () => {
+    const { ListCustomTypes } = await import("../../../../wailsjs/go/customtype/CustomType");
+    vi.mocked(ListCustomTypes)
+      .mockRejectedValueOnce(new Error("custom types load boom"))
+      .mockResolvedValueOnce([{ id: 1, slug: "grafana", name: "Grafana", icon: "", execMode: "http", assetCount: 0 }]);
+
+    render(<CustomTypeSection />);
+    const user = userEvent.setup();
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("custom types load boom");
+    expect(screen.queryByText("customType.empty")).not.toBeInTheDocument();
+
+    await user.click(screen.getByTestId("async-state-retry"));
+    expect(await screen.findByText("Grafana")).toBeInTheDocument();
   });
 
   it("opens the import preview dialog after selecting a file", async () => {

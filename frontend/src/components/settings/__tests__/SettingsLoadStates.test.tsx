@@ -1,9 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { SystemStatusSection } from "../SystemStatusSection";
 import { ExtensionSection } from "../ExtensionSection";
 import { NetworkSection } from "../NetworkSection";
 import { CommandReviewSection } from "../CommandReviewSection";
+import { useAutoBackupStore } from "@/stores/autoBackupStore";
+import { useBackupDestinationsStore } from "@/stores/backupDestinationsStore";
 import { BackupSection } from "../BackupSection";
 import { AISettingsSection } from "../AISettingsSection";
 import { system } from "../../../../wailsjs/go/models";
@@ -11,6 +13,8 @@ import {
   DetectOpsctl,
   DetectSkills,
   GetAppVersion,
+  GetAutoBackupSettings,
+  GetAutoBackupStatus,
   GetCommandReviewSettings,
   GetDataDir,
   GetGitHubToken,
@@ -21,6 +25,7 @@ import {
   GetSystemStatus,
   GetWebDAVConfig,
   ListBackupGists,
+  ListLocalAutoBackups,
   ListWebDAVBackups,
 } from "../../../../wailsjs/go/system/System";
 import { GetCommandReviewState, ListInstalledExtensions } from "../../../../wailsjs/go/extension/Extension";
@@ -109,17 +114,36 @@ describe("settings load states", () => {
 
   describe("backup lists", () => {
     beforeEach(() => {
+      useAutoBackupStore.setState(useAutoBackupStore.getInitialState());
+      useBackupDestinationsStore.setState(useBackupDestinationsStore.getInitialState());
       vi.mocked(GetGitHubToken).mockResolvedValue("tok");
       vi.mocked(GetStoredGitHubUser).mockResolvedValue("u");
       vi.mocked(GetGitHubUser).mockResolvedValue({ login: "u" } as never);
       vi.mocked(GetWebDAVConfig).mockResolvedValue(new system.WebDAVStoredConfig());
+      vi.mocked(GetAutoBackupSettings).mockResolvedValue(
+        system.AutoBackupSettings.createFrom({
+          enabled: false,
+          passwordSet: false,
+          intervalMinutes: 30,
+          keep: 10,
+          targets: [],
+          localDir: "",
+        })
+      );
+      vi.mocked(GetAutoBackupStatus).mockResolvedValue(
+        system.AutoBackupStatus.createFrom({ running: false, targets: [] })
+      );
       vi.mocked(ListBackupGists).mockResolvedValue([]);
       vi.mocked(ListWebDAVBackups).mockResolvedValue([]);
+      vi.mocked(ListLocalAutoBackups).mockResolvedValue([]);
     });
 
     it("gist list failure is shown with retry", async () => {
       vi.mocked(ListBackupGists).mockRejectedValueOnce(new Error("gist boom")).mockResolvedValueOnce([]);
       await renderAwait(<BackupSection />);
+      await act(async () => {
+        fireEvent.click(screen.getByTestId("snapshot-tab-gist"));
+      });
       expect(screen.getByRole("alert")).toHaveTextContent("gist boom");
       await act(async () => {
         fireEvent.click(screen.getByTestId("async-state-retry"));
@@ -143,20 +167,21 @@ describe("settings load states", () => {
       expect(ListWebDAVBackups).toHaveBeenCalledTimes(2);
     });
 
-    it("webdav config failure is shown with retry instead of an unconfigured form", async () => {
+    it("webdav config failure is shown with retry instead of an unconfigured destination", async () => {
       vi.mocked(GetGitHubToken).mockResolvedValue("");
       vi.mocked(GetWebDAVConfig)
         .mockRejectedValueOnce(new Error("解密 WebDAV 密码失败: bad key"))
         .mockResolvedValueOnce(system.WebDAVStoredConfig.createFrom({ url: "https://dav", configured: true }));
       await renderAwait(<BackupSection />);
-      expect(screen.getByRole("alert")).toHaveTextContent("解密 WebDAV 密码失败: bad key");
-      expect(screen.queryByDisplayValue("https://dav")).toBeNull();
+      const webdavRow = screen.getByTestId("dest-row-webdav");
+      expect(within(webdavRow).getByRole("alert")).toHaveTextContent("解密 WebDAV 密码失败: bad key");
+      expect(screen.queryByText("https://dav")).toBeNull();
 
       await act(async () => {
-        fireEvent.click(screen.getByTestId("async-state-retry"));
+        fireEvent.click(screen.getByTestId("dest-webdav-retry"));
       });
       expect(screen.queryByRole("alert")).toBeNull();
-      expect(screen.getByDisplayValue("https://dav")).toBeInTheDocument();
+      expect(screen.getByText("https://dav")).toBeInTheDocument();
       expect(GetWebDAVConfig).toHaveBeenCalledTimes(2);
     });
   });

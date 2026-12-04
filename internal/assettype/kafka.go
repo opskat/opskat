@@ -182,3 +182,61 @@ func kafkaTLSCertStore(cfg *asset_entity.KafkaConfig) tlsCertStore {
 		caPEM: &cfg.TLSCAPEM, certPEM: &cfg.TLSCertPEM, keyPEM: &cfg.TLSKeyPEM,
 	}
 }
+
+func (h *kafkaHandler) VisitBackupRefs(a *asset_entity.Asset, fn BackupRefVisitor) error {
+	if a == nil || a.Config == "" {
+		return nil
+	}
+	cfg, err := a.GetKafkaConfig()
+	if err != nil {
+		return err
+	}
+	changed := false
+	visitRef(BackupRefCredential, "credential_id", &cfg.CredentialID, fn, &changed)
+	visitRef(BackupRefCredential, "schema_registry.credential_id", &cfg.SchemaRegistry.CredentialID, fn, &changed)
+	for i := range cfg.Connect.Clusters {
+		visitRef(BackupRefCredential, fmt.Sprintf("connect.clusters[%d].credential_id", i), &cfg.Connect.Clusters[i].CredentialID, fn, &changed)
+	}
+	visitRef(BackupRefAsset, "ssh_asset_id", &cfg.SSHAssetID, fn, &changed)
+	visitProxyChainRefs("proxy_chain", &cfg.ProxyChain, fn, &changed)
+	if !changed {
+		return nil
+	}
+	return a.SetKafkaConfig(cfg)
+}
+
+func (h *kafkaHandler) VisitBackupSecrets(_ context.Context, a *asset_entity.Asset, _ BackupCodecOptions, fn BackupSecretVisitor) error {
+	if a == nil || a.Config == "" {
+		return nil
+	}
+	cfg, err := a.GetKafkaConfig()
+	if err != nil {
+		return err
+	}
+	changed := false
+	if err := visitSecretField(BackupSecret{Field: "password"}, &cfg.Password, fn, &changed); err != nil {
+		return err
+	}
+	if err := visitSecretField(BackupSecret{Field: "tls_key_pem"}, &cfg.TLSKeyPEM, fn, &changed); err != nil {
+		return err
+	}
+	if err := visitSecretField(BackupSecret{Field: "schema_registry.password"}, &cfg.SchemaRegistry.Password, fn, &changed); err != nil {
+		return err
+	}
+	for i := range cfg.Connect.Clusters {
+		field := fmt.Sprintf("connect.clusters[%d].password", i)
+		if err := visitSecretField(BackupSecret{Field: field}, &cfg.Connect.Clusters[i].Password, fn, &changed); err != nil {
+			return err
+		}
+	}
+	if err := visitProxySecrets(cfg.Proxy, fn, &changed); err != nil {
+		return err
+	}
+	if err := visitProxyChainSecrets(cfg.ProxyChain, fn, &changed); err != nil {
+		return err
+	}
+	if !changed {
+		return nil
+	}
+	return a.SetKafkaConfig(cfg)
+}

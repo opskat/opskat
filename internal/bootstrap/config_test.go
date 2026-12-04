@@ -1,10 +1,14 @@
 package bootstrap
 
 import (
+	"encoding/json"
+	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // UpdateConfig must serialize concurrent read-modify-write so no update is lost,
@@ -89,5 +93,99 @@ func TestUpdateConfig(t *testing.T) {
 	appConfig = nil
 	if err := UpdateConfig(func(c *AppConfig) { c.DebugMode = false }); err == nil {
 		t.Fatalf("expected error when config not loaded")
+	}
+}
+
+func TestSaveConfigFileAtomicPreservesKDFSaltAndCleansTempFiles(t *testing.T) {
+	dir := t.TempDir()
+	configPath = filepath.Join(dir, "config.json")
+	appConfig = &AppConfig{KDFSalt: "c2FsdC12YWx1ZQ==", WindowWidth: 1200}
+
+	if err := SaveConfig(appConfig); err != nil {
+		t.Fatalf("initial SaveConfig: %v", err)
+	}
+
+	// Concurrent reads directly from disk during rapid writes must always see valid JSON with KDFSalt intact.
+	stop := make(chan struct{})
+	errCh := make(chan error, 1)
+	var readerWG sync.WaitGroup
+	readerWG.Add(1)
+	go func() {
+		defer readerWG.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				raw, err := os.ReadFile(configPath) //nolint:gosec // test temp dir
+				if err != nil {
+					// On Windows, NTFS may briefly refuse open during MoveFileEx swap.
+					time.Sleep(2 * time.Millisecond)
+					continue
+				}
+				var parsed AppConfig
+				if err := json.Unmarshal(raw, &parsed); err != nil {
+					select {
+					case errCh <- err:
+					default:
+					}
+					return
+				}
+				if parsed.KDFSalt != "c2FsdC12YWx1ZQ==" {
+					select {
+					case errCh <- os.ErrInvalid:
+					default:
+					}
+					return
+				}
+				time.Sleep(2 * time.Millisecond)
+			}
+		}
+	}()
+
+	for i := 0; i < 40; i++ {
+		if err := UpdateConfig(func(c *AppConfig) {
+			c.WindowWidth = 1200 + i
+		}); err != nil {
+			close(stop)
+			readerWG.Wait()
+			t.Fatalf("UpdateConfig #%d: %v", i, err)
+		}
+	}
+	close(stop)
+	readerWG.Wait()
+
+	select {
+	case err := <-errCh:
+		t.Fatalf("concurrent reader observed truncated or invalid config.json: %v", err)
+	default:
+	}
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("ReadDir: %v", err)
+	}
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), ".tmp") {
+			t.Fatalf("unexpected leftover temp file: %s", e.Name())
+		}
+	}
+
+	// If rename target is an existing directory, writeFileAtomic must fail and clean up its temp file.
+	badDir := filepath.Join(dir, "occupied-as-dir")
+	if err := os.Mkdir(badDir, 0o700); err != nil {
+		t.Fatalf("Mkdir: %v", err)
+	}
+	if err := writeFileAtomic(badDir, []byte(`{"kdf_salt":"x"}`), 0o600); err == nil {
+		t.Fatalf("expected error renaming onto directory")
+	}
+	entries, err = os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("ReadDir after failed rename: %v", err)
+	}
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), ".tmp") {
+			t.Fatalf("temp file leaked after failed atomic write: %s", e.Name())
+		}
 	}
 }

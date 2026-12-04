@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Server, MessageSquare, FileCode, PanelLeft } from "lucide-react";
+import { Server, MessageSquare, FileCode, PanelLeft, Import, Archive } from "lucide-react";
 import { toast } from "sonner";
 import { Input, ScrollArea, cn } from "@opskat/ui";
 import { getIconComponent, getIconColor } from "@/components/asset/IconPicker";
@@ -14,7 +14,14 @@ import { useAssetStore } from "@/stores/assetStore";
 import { useRecentAssetStore } from "@/stores/recentAssetStore";
 import { useSnippetStore } from "@/stores/snippetStore";
 import { useLayoutStore } from "@/stores/layoutStore";
-import { openPageTab, useTabStore, type Tab, type InfoTabMeta, type PageTabMeta } from "@/stores/tabStore";
+import {
+  openPageTab,
+  openSettingsTab,
+  useTabStore,
+  type Tab,
+  type InfoTabMeta,
+  type PageTabMeta,
+} from "@/stores/tabStore";
 import { resolveTabLabel, getBuiltinPageMeta, builtinPageTabMeta } from "@/components/layout/pageTabMeta";
 import type { asset_entity, snippet_entity } from "../../../wailsjs/go/models";
 import { errorMessage } from "@/lib/errorMessage";
@@ -269,6 +276,20 @@ export function CommandPalette({ open, onClose, onConnectAsset }: CommandPalette
         icon: meta.icon,
         run: () => openPageTab(pageId),
       })),
+      {
+        kind: "action" as const,
+        id: "settings-import",
+        label: t("commandPalette.action.importFromTools"),
+        icon: Import,
+        run: () => openSettingsTab(t("nav.settings"), "import"),
+      },
+      {
+        kind: "action" as const,
+        id: "settings-backup",
+        label: t("commandPalette.action.backupRestore"),
+        icon: Archive,
+        run: () => openSettingsTab(t("nav.settings"), "backup"),
+      },
       {
         kind: "action" as const,
         id: "toggle-toolbar",

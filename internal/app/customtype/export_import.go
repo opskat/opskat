@@ -25,28 +25,34 @@ type ImportPreview struct {
 	SlugTaken bool                           `json:"slugTaken"`
 }
 
+// saveCustomTypeFileDialog 可在单元测试中替换，避免弹出原生保存对话框。
+var saveCustomTypeFileDialog = wailsRuntime.SaveFileDialog
+
 // ExportCustomType 把一个类型导出为 `<标识>.opskat-type.json`，经原生保存对话框
-// 选择位置。用户取消对话框时返回 nil（不是错误）。
-func (c *CustomType) ExportCustomType(id int64) error {
+// 选择位置。用户取消对话框时返回 ("", nil)，成功返回保存路径。
+func (c *CustomType) ExportCustomType(id int64) (string, error) {
 	ct, err := custom_type_svc.CustomType().Get(c.ctxWithLang(), id)
 	if err != nil {
-		return err
+		return "", err
 	}
 	data, err := custom_type_svc.ExportType(ct)
 	if err != nil {
-		return err
+		return "", err
 	}
-	filePath, err := wailsRuntime.SaveFileDialog(c.ctx, wailsRuntime.SaveDialogOptions{
+	filePath, err := saveCustomTypeFileDialog(c.ctx, wailsRuntime.SaveDialogOptions{
 		DefaultFilename: custom_type_svc.ExportFileName(ct.Slug),
 		Filters:         []wailsRuntime.FileFilter{{DisplayName: "OpsKat Custom Type", Pattern: "*.opskat-type.json"}},
 	})
 	if err != nil {
-		return fmt.Errorf("%s: %w", i18n.Pick(c.lang.Lang(), "保存文件对话框失败", "save file dialog failed"), err)
+		return "", fmt.Errorf("%s: %w", i18n.Pick(c.lang.Lang(), "保存文件对话框失败", "save file dialog failed"), err)
 	}
 	if filePath == "" {
-		return nil
+		return "", nil
 	}
-	return os.WriteFile(filePath, data, 0o644)
+	if err := os.WriteFile(filePath, data, 0o600); err != nil {
+		return "", err
+	}
+	return filePath, nil
 }
 
 // SelectImportTypeFile 选择一个类型导入文件并返回预览。用户取消对话框时返回

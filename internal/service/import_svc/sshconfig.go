@@ -2,20 +2,123 @@ package import_svc
 
 import (
 	"bufio"
-	"context"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 
-	"github.com/cago-frame/cago/pkg/logger"
-	"go.uber.org/zap"
-
 	"github.com/opskat/opskat/internal/model/entity/asset_entity"
-	"github.com/opskat/opskat/internal/service/asset_svc"
 )
+
+func init() {
+	RegisterImporter(sshConfigImporter{})
+}
+
+type sshConfigImporter struct{}
+
+func (sshConfigImporter) Descriptor() ImporterDescriptor {
+	return ImporterDescriptor{
+		ID:        SourceIDSSHConfig,
+		AssetType: asset_entity.AssetTypeSSH,
+		FileFilters: []FileFilter{
+			{DisplayName: "All Files", Pattern: "*"},
+		},
+		Extensions:  []string{},
+		MultiFile:   false,
+		NeedsSecret: false,
+		Order:       10,
+	}
+}
+
+func (sshConfigImporter) MatchPath(p string) bool {
+	normalized := strings.ReplaceAll(strings.TrimSpace(p), "\\", "/")
+	base := strings.ToLower(path.Base(normalized))
+	return base == "config" || base == "ssh_config"
+}
+
+func (sshConfigImporter) DetectDefaultPaths() []string {
+	homeDir, err := os.UserHomeDir()
+	if err != nil {
+		return nil
+	}
+	return detectSSHConfigPaths(homeDir, os.Stat)
+}
+
+func detectSSHConfigPaths(homeDir string, statFn func(string) (os.FileInfo, error)) []string {
+	if homeDir == "" {
+		return nil
+	}
+	path := filepath.Join(homeDir, ".ssh", "config")
+	if _, err := statFn(path); err == nil {
+		return []string{path}
+	}
+	return nil
+}
+
+func (sshConfigImporter) Parse(files []SourceFile, _ ParseOptions) (*ParsedBatch, error) {
+	if len(files) == 0 {
+		return nil, fmt.Errorf("未提供 SSH Config 文件")
+	}
+	hosts := parseSSHConfig(string(files[0].Content))
+	// 拖拽识别只能按文件名匹配 config（~/.kube/config、.git/config 也叫这个名字），
+	// 解析不出任何主机时明确报错，而不是给出一个空预览让用户误以为导入源识别正确。
+	if len(hosts) == 0 {
+		return nil, fmt.Errorf("未在文件中找到可导入的 SSH 主机（需要包含 HostName 的 Host 配置块），请确认这是 OpenSSH 客户端配置文件")
+	}
+
+	entries := make([]ParsedEntry, 0, len(hosts))
+	for idx, h := range hosts {
+		port := h.port
+		if port == 0 {
+			port = sshDefaultPort
+		}
+		user := h.user
+		warning := ""
+		if user == "" {
+			user = sshDefaultUsername
+			warning = appendWarning(warning, "未指定 User，默认使用 root")
+		}
+		if h.multiHopJump {
+			warning = appendWarning(warning, "ProxyJump 包含多跳配置，仅导入第一跳")
+		}
+		name := h.alias
+		if name == "" {
+			name = fmt.Sprintf("%s@%s:%d", user, h.hostName, port)
+		}
+
+		authType := asset_entity.AuthTypePassword
+		var privateKeys []string
+		if len(h.identityFiles) > 0 {
+			authType = asset_entity.AuthTypeKey
+			privateKeys = make([]string, 0, len(h.identityFiles))
+			for _, f := range h.identityFiles {
+				privateKeys = append(privateKeys, expandPath(f))
+			}
+		}
+
+		entries = append(entries, ParsedEntry{
+			Index:       idx,
+			Name:        name,
+			Warning:     warning,
+			RefName:     h.alias,
+			JumpHostRef: h.proxyJump,
+			payload: &sshImportPayload{
+				Host:        h.hostName,
+				Port:        port,
+				Username:    user,
+				AuthType:    authType,
+				PrivateKeys: privateKeys,
+			},
+		})
+	}
+
+	return &ParsedBatch{
+		Entries: entries,
+		target:  defaultSSHTarget,
+	}, nil
+}
 
 // sshConfigHost 解析后的 SSH Config Host 块
 type sshConfigHost struct {
@@ -25,201 +128,7 @@ type sshConfigHost struct {
 	user          string
 	identityFiles []string
 	proxyJump     string
-}
-
-// PreviewSSHConfig 解析 SSH Config 文件，返回预览（不写数据库）
-func PreviewSSHConfig(ctx context.Context, data []byte) (*PreviewResult, error) {
-	hosts := parseSSHConfig(string(data))
-
-	// 加载已有资产用于重复检测
-	existingMap, err := existingSSHAssetMap(ctx)
-	if err != nil {
-		return nil, err
-	}
-
-	var items []PreviewItem
-	for idx, h := range hosts {
-		port := h.port
-		if port == 0 {
-			port = 22
-		}
-		user := h.user
-		if user == "" {
-			user = "root"
-		}
-		name := h.alias
-		if name == "" {
-			name = fmt.Sprintf("%s@%s:%d", user, h.hostName, port)
-		}
-
-		authType := asset_entity.AuthTypePassword
-		if len(h.identityFiles) > 0 {
-			authType = asset_entity.AuthTypeKey
-		}
-
-		exists := existingMap[sshAssetKey(h.hostName, port, user)] != nil
-
-		items = append(items, PreviewItem{
-			Index:    idx,
-			Name:     name,
-			Host:     h.hostName,
-			Port:     port,
-			Username: user,
-			AuthType: authType,
-			Exists:   exists,
-		})
-	}
-
-	return &PreviewResult{Items: items}, nil
-}
-
-// ImportSSHConfigSelected 导入用户选中的 SSH Config 连接
-func ImportSSHConfigSelected(ctx context.Context, data []byte, selectedIndexes []int, opts ImportOptions) (*ImportResult, error) {
-	hosts := parseSSHConfig(string(data))
-
-	// 构建选中索引集合
-	selectedSet := make(map[int]bool, len(selectedIndexes))
-	for _, i := range selectedIndexes {
-		selectedSet[i] = true
-	}
-
-	var toImport []sshConfigHost
-	for i, h := range hosts {
-		if selectedSet[i] {
-			toImport = append(toImport, h)
-		}
-	}
-
-	result := &ImportResult{Total: len(toImport)}
-	if len(toImport) == 0 {
-		return result, nil
-	}
-
-	// 加载已有资产用于重复检测和覆盖
-	existingAssets, err := listSSHAssets(ctx)
-	if err != nil {
-		return nil, err
-	}
-	existingMap := buildSSHAssetMap(existingAssets)
-
-	// 第一轮：创建或更新资产，记录 alias → assetID
-	aliasToID := make(map[string]int64)
-	type jumpPending struct {
-		assetID   int64
-		proxyJump string
-	}
-	var pendingJumps []jumpPending
-
-	for _, h := range toImport {
-		port := h.port
-		if port == 0 {
-			port = 22
-		}
-		user := h.user
-		if user == "" {
-			user = "root"
-		}
-		name := h.alias
-		if name == "" {
-			name = fmt.Sprintf("%s@%s:%d", user, h.hostName, port)
-		}
-
-		dupKey := sshAssetKey(h.hostName, port, user)
-		existingAsset := existingMap[dupKey]
-
-		if existingAsset != nil && !opts.Overwrite {
-			result.addSkipped(name)
-			continue
-		}
-
-		authType := asset_entity.AuthTypePassword
-		var privateKeys []string
-		if len(h.identityFiles) > 0 {
-			authType = asset_entity.AuthTypeKey
-			for _, f := range h.identityFiles {
-				privateKeys = append(privateKeys, expandPath(f))
-			}
-		}
-
-		sshCfg := &asset_entity.SSHConfig{
-			Host:        h.hostName,
-			Port:        port,
-			Username:    user,
-			AuthType:    authType,
-			PrivateKeys: privateKeys,
-		}
-		if existingAsset != nil && opts.Overwrite {
-			// 覆盖模式：用旧配置补齐新数据缺失的敏感字段（密码/凭证/密钥/passphrase）
-			if oldCfg, err := existingAsset.GetSSHConfig(); err == nil {
-				preserveSSHSecretsOnOverwrite(oldCfg, sshCfg)
-			}
-			existingAsset.Name = name
-			if err := existingAsset.SetSSHConfig(sshCfg); err != nil {
-				result.addFailed(name, fmt.Sprintf("序列化配置失败: %v", err))
-				continue
-			}
-			if err := asset_svc.Asset().Update(ctx, existingAsset); err != nil {
-				result.addFailed(name, fmt.Sprintf("更新资产失败: %v", err))
-				continue
-			}
-			aliasToID[h.alias] = existingAsset.ID
-			result.Success++
-		} else {
-			asset := &asset_entity.Asset{
-				Name:    name,
-				Type:    asset_entity.AssetTypeSSH,
-				GroupID: 0,
-				Icon:    "server",
-			}
-			if err := asset.SetSSHConfig(sshCfg); err != nil {
-				result.addFailed(name, fmt.Sprintf("序列化配置失败: %v", err))
-				continue
-			}
-
-			if err := asset_svc.Asset().Create(ctx, asset); err != nil {
-				result.addFailed(name, fmt.Sprintf("创建资产失败: %v", err))
-				continue
-			}
-
-			existingMap[dupKey] = asset
-			aliasToID[h.alias] = asset.ID
-			result.Success++
-		}
-
-		if h.proxyJump != "" {
-			pendingJumps = append(pendingJumps, jumpPending{assetID: aliasToID[h.alias], proxyJump: h.proxyJump})
-		}
-	}
-
-	// 第二轮：回填 ProxyJump → JumpHostID
-	for _, p := range pendingJumps {
-		jumpAlias := p.proxyJump
-		jumpAssetID, ok := aliasToID[jumpAlias]
-		if !ok {
-			// 尝试在已有资产中按名称查找
-			jumpAssetID = findAssetIDByName(existingAssets, jumpAlias)
-		}
-		if jumpAssetID == 0 {
-			continue
-		}
-		asset, err := asset_svc.Asset().Get(ctx, p.assetID)
-		if err != nil {
-			continue
-		}
-		sshCfg, err := asset.GetSSHConfig()
-		if err != nil {
-			continue
-		}
-		sshCfg.JumpHostID = jumpAssetID
-		if err := asset.SetSSHConfig(sshCfg); err != nil {
-			continue
-		}
-		if err := asset_svc.Asset().Update(ctx, asset); err != nil {
-			logger.Default().Warn("update asset jump host after ssh config import", zap.Int64("assetID", asset.ID), zap.Error(err))
-		}
-	}
-
-	return result, nil
+	multiHopJump  bool
 }
 
 // parseSSHConfig 解析 SSH Config 文件内容
@@ -273,10 +182,12 @@ func parseSSHConfig(content string) []sshConfigHost {
 			}
 		case "proxyjump":
 			if current != nil {
-				// ProxyJump 可能是 user@host:port 格式，也可能是别名
-				// 取第一跳
-				first := strings.Split(value, ",")[0]
-				current.proxyJump = strings.TrimSpace(first)
+				// ProxyJump 可能是 user@host:port 格式，也可能是别名；取第一跳
+				hops := strings.Split(value, ",")
+				if len(hops) > 1 {
+					current.multiHopJump = true
+				}
+				current.proxyJump = strings.TrimSpace(hops[0])
 			}
 		}
 	}
@@ -322,7 +233,7 @@ func expandPath(path string) string {
 		}
 		return home
 	}
-	if strings.HasPrefix(path, "~/") {
+	if strings.HasPrefix(path, "~/") || strings.HasPrefix(path, `~\`) {
 		home, err := os.UserHomeDir()
 		if err != nil {
 			return path
@@ -330,25 +241,4 @@ func expandPath(path string) string {
 		return filepath.Join(home, path[2:])
 	}
 	return path
-}
-
-// DetectSSHConfigPath 检测 SSH Config 默认路径
-func DetectSSHConfigPath() string {
-	homeDir, err := os.UserHomeDir()
-	if err != nil {
-		return ""
-	}
-
-	var path string
-	switch runtime.GOOS {
-	case "windows":
-		path = filepath.Join(homeDir, ".ssh", "config")
-	default:
-		path = filepath.Join(homeDir, ".ssh", "config")
-	}
-
-	if _, err := os.Stat(path); err == nil {
-		return path
-	}
-	return ""
 }

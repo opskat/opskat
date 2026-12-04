@@ -67,15 +67,27 @@ func decryptTabbyVault(vault *tabbyStoredVault, passphrase string) (*tabbyVault,
 	if err != nil {
 		return nil, fmt.Errorf("解析 vault salt 失败: %w", err)
 	}
+	if len(salt) == 0 {
+		return nil, fmt.Errorf("vault salt 为空")
+	}
 
 	iv, err := hex.DecodeString(vault.IV)
 	if err != nil {
 		return nil, fmt.Errorf("解析 vault IV 失败: %w", err)
 	}
+	if len(iv) != aes.BlockSize {
+		return nil, fmt.Errorf("vault IV 长度无效: 期望 %d 字节，实际 %d 字节", aes.BlockSize, len(iv))
+	}
 
 	ciphertext, err := base64.StdEncoding.DecodeString(vault.Contents)
 	if err != nil {
 		return nil, fmt.Errorf("解析 vault 密文失败: %w", err)
+	}
+	if len(ciphertext) < aes.BlockSize {
+		return nil, fmt.Errorf("密文长度不足")
+	}
+	if len(ciphertext)%aes.BlockSize != 0 {
+		return nil, fmt.Errorf("密文长度不是块大小的整数倍")
 	}
 
 	// PBKDF2 派生密钥
@@ -85,13 +97,6 @@ func decryptTabbyVault(vault *tabbyStoredVault, passphrase string) (*tabbyVault,
 	block, err := aes.NewCipher(key)
 	if err != nil {
 		return nil, fmt.Errorf("创建 AES cipher 失败: %w", err)
-	}
-
-	if len(ciphertext) < aes.BlockSize {
-		return nil, fmt.Errorf("密文长度不足")
-	}
-	if len(ciphertext)%aes.BlockSize != 0 {
-		return nil, fmt.Errorf("密文长度不是块大小的整数倍")
 	}
 
 	mode := cipher.NewCBCDecrypter(block, iv)
