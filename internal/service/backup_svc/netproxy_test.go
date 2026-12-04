@@ -1,6 +1,8 @@
 package backup_svc
 
 import (
+	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -37,6 +39,9 @@ func proxyScenario(t *testing.T, host string, mode netproxy.Mode, h http.Handler
 func TestGitHubBackupFollowsNetworkProxy(t *testing.T) {
 	const host = "github.backup.test"
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Drain request body before replying & closing so RecordingProxy's req.Write
+		// does not race with a server-side Connection: close TCP RST on Windows.
+		_, _ = io.Copy(io.Discard, r.Body)
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case r.URL.Path == "/login/device/code":
@@ -54,13 +59,19 @@ func TestGitHubBackupFollowsNetworkProxy(t *testing.T) {
 		}
 	})
 	calls := map[string]func() error{
-		"device flow start": func() error { _, err := StartDeviceFlow(); return err },
+		"device flow start": func() error { _, err := StartDeviceFlowContext(context.Background()); return err },
 		"device flow poll":  func() error { _, _, _, err := pollOnce("dc"); return err },
-		"user":              func() error { _, err := GetGitHubUser("tok"); return err },
-		"gist create":       func() error { _, err := CreateOrUpdateGist("tok", "", []byte("x")); return err },
-		"gist update":       func() error { _, err := CreateOrUpdateGist("tok", "g1", []byte("x")); return err },
-		"gist read":         func() error { _, err := GetGistContent("tok", "g1"); return err },
-		"gist list":         func() error { _, err := ListBackupGists("tok"); return err },
+		"user":              func() error { _, err := GetGitHubUserContext(context.Background(), "tok"); return err },
+		"gist create": func() error {
+			_, err := CreateOrUpdateGistContext(context.Background(), "tok", "", []byte("x"))
+			return err
+		},
+		"gist update": func() error {
+			_, err := CreateOrUpdateGistContext(context.Background(), "tok", "g1", []byte("x"))
+			return err
+		},
+		"gist read": func() error { _, err := GetGistContentContext(context.Background(), "tok", "g1"); return err },
+		"gist list": func() error { _, err := ListBackupGistsContext(context.Background(), "tok"); return err },
 	}
 	for name, call := range calls {
 		for _, mode := range []netproxy.Mode{netproxy.ModeCustom, netproxy.ModeDirect} {
@@ -86,13 +97,14 @@ func TestGitHubBackupFollowsNetworkProxy(t *testing.T) {
 func TestWebDAVBackupFollowsNetworkProxy(t *testing.T) {
 	const host = "dav.backup.test"
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
 		w.WriteHeader(http.StatusCreated)
 	})
 	cfg := WebDAVConfig{URL: "http://" + host + "/dav/opskat/"}
 
 	t.Run("custom proxy carries the request", func(t *testing.T) {
 		proxy := proxyScenario(t, host, netproxy.ModeCustom, handler)
-		_, err := CreateOrUpdateWebDAVBackup(cfg, []byte("payload"))
+		_, err := CreateOrUpdateWebDAVBackupContext(context.Background(), cfg, []byte("payload"))
 		require.NoError(t, err)
 		require.NotEmpty(t, proxy.Requests())
 		for _, r := range proxy.Requests() {
@@ -101,7 +113,7 @@ func TestWebDAVBackupFollowsNetworkProxy(t *testing.T) {
 	})
 	t.Run("direct never touches the proxy", func(t *testing.T) {
 		proxy := proxyScenario(t, host, netproxy.ModeDirect, handler)
-		_, err := CreateOrUpdateWebDAVBackup(cfg, []byte("payload"))
+		_, err := CreateOrUpdateWebDAVBackupContext(context.Background(), cfg, []byte("payload"))
 		require.Error(t, err)
 		assert.Empty(t, proxy.Requests())
 	})

@@ -23,6 +23,7 @@ import {
   RotateCcw,
   ExternalLink,
   Settings2,
+  Import,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
@@ -70,7 +71,7 @@ import { useAssetTypeOptions, matchSelectedTypes } from "@/lib/assetTypes/option
 import { AssetTypeFilterButton } from "@/components/asset/AssetTypeFilterButton";
 import { selectLoadError, useAssetStore } from "@/stores/assetStore";
 import { eventMatchesBinding, formatBinding, useShortcutStore } from "@/stores/shortcutStore";
-import { useTabStore } from "@/stores/tabStore";
+import { openSettingsTab, useTabStore } from "@/stores/tabStore";
 import { useTerminalStore } from "@/stores/terminalStore";
 import { findExistingAssetTabs } from "@/lib/openAsset";
 import { useActiveAssetIds } from "@/hooks/useActiveAssetIds";
@@ -1014,10 +1015,21 @@ export function AssetTree({
                         )}
                       </div>
                     ) : (
-                      <Button variant="outline" size="xs" onClick={() => onAddAsset()}>
-                        <Plus className="h-3 w-3" />
-                        {t("asset.addAsset")}
-                      </Button>
+                      <div className="flex flex-wrap justify-center gap-1.5">
+                        <Button variant="outline" size="xs" onClick={() => onAddAsset()}>
+                          <Plus className="h-3 w-3" />
+                          {t("asset.addAsset")}
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="xs"
+                          data-testid="asset-tree-empty-import"
+                          onClick={() => openSettingsTab(t("nav.settings"), "import")}
+                        >
+                          <Import className="h-3 w-3" />
+                          {t("import.fromOtherTools")}
+                        </Button>
+                      </div>
                     )}
                   </div>
                 ) : undefined

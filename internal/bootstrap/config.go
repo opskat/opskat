@@ -5,7 +5,9 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
+	"time"
 )
 
 // AppConfig 应用持久化配置（config.json）
@@ -25,6 +27,7 @@ type AppConfig struct {
 	WebDAVUsername                  string `json:"webdav_username,omitempty"`                   // WebDAV 用户名（非敏感，仅 basic）
 	WebDAVPassword                  string `json:"webdav_password,omitempty"`                   // 加密后的 WebDAV 密码（仅 basic）
 	WebDAVToken                     string `json:"webdav_token,omitempty"`                      // 加密后的 Bearer token（仅 bearer）
+	WebDAVMoveUnsupportedURL        string `json:"webdav_move_unsupported_url,omitempty"`       // 连接测试明确答复不支持 MOVE 的地址；等于 WebDAVURL 时不能用于自动备份
 	WebDAVExportDefaultsConfigured  bool   `json:"webdav_export_defaults_configured,omitempty"` // 是否已保存 WebDAV 导出默认项
 	WebDAVExportPassword            string `json:"webdav_export_password,omitempty"`            // 加密后的 WebDAV 备份密码
 	WebDAVExportIncludeCredentials  bool   `json:"webdav_export_include_credentials,omitempty"`
@@ -201,5 +204,63 @@ func saveConfigFile() error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(configPath, data, 0600)
+	return writeFileAtomic(configPath, data, 0o600)
+}
+
+// writeFileAtomic 通过同目录临时文件 + Sync + Close + os.Rename 原子落盘，
+// 避免进程崩溃或断电截断 config.json（其中保存着主密钥派生的 KDFSalt）。
+func writeFileAtomic(dst string, data []byte, perm os.FileMode) error {
+	dir := filepath.Dir(dst)
+	tmp, err := os.CreateTemp(dir, "."+filepath.Base(dst)+".*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	if err := tmp.Chmod(perm); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := renameAtomic(tmpPath, dst); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
+}
+
+// renameAtomic replaces dst with src. On Windows, NTFS MoveFileEx can transiently fail with
+// access/sharing errors while another process (e.g. opsctl or antivirus) reads dst, so retry briefly
+// unless dst is a directory.
+func renameAtomic(src, dst string) error {
+	err := os.Rename(src, dst)
+	if err == nil || runtime.GOOS != "windows" {
+		return err
+	}
+	if info, statErr := os.Stat(dst); statErr == nil && info.IsDir() {
+		return err
+	}
+	for attempt := range 6 {
+		time.Sleep(time.Duration(5<<attempt) * time.Millisecond)
+		if err = os.Rename(src, dst); err == nil {
+			return nil
+		}
+	}
+	return err
 }

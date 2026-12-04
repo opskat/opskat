@@ -149,6 +149,18 @@ func (a *Asset) IsPowerShellSSH() bool {
 	return err == nil && cfg.IsPowerShell()
 }
 
+// RDP 未指定分辨率时的默认宽高
+const (
+	RDPDefaultWidth  = 1280
+	RDPDefaultHeight = 720
+)
+
+// 新建资产的类型默认图标（与前端 AssetForm 的类型默认图标一致）
+const (
+	SSHDefaultIcon = "server"
+	RDPDefaultIcon = "monitor-up"
+)
+
 // RDPConfig RDP 类型的特定配置。
 type RDPConfig struct {
 	Host         string            `json:"host"`

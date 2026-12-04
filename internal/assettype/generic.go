@@ -328,3 +328,140 @@ func requirePasswordCredential(ctx context.Context, id int64) error {
 	_, err := credential_mgr_svc.RequireType(ctx, id, []string{credential_entity.TypePassword})
 	return err
 }
+
+// VisitBackupRefs: a generic asset holds a managed credential per secret value and routes
+// through its proxy chain (its single SSH tunnel is the asset's SSHTunnelID column).
+func (h *genericHandler) VisitBackupRefs(a *asset_entity.Asset, fn BackupRefVisitor) error {
+	if a == nil || a.Config == "" {
+		return nil
+	}
+	cfg, err := a.GetGenericConfig()
+	if err != nil {
+		return err
+	}
+	names := make([]string, 0, len(cfg.Values))
+	for name := range cfg.Values {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	changed := false
+	for _, name := range names {
+		v := cfg.Values[name]
+		visitRef(BackupRefCredential, "values."+name+".credential_id", &v.CredentialID, fn, &changed)
+		cfg.Values[name] = v
+	}
+	visitProxyChainRefs("proxy_chain", &cfg.ProxyChain, fn, &changed)
+	if !changed {
+		return nil
+	}
+	return a.SetGenericConfig(cfg)
+}
+
+// BackupCustomTypeSlug reports the custom type the generic asset is bound to.
+func (h *genericHandler) BackupCustomTypeSlug(a *asset_entity.Asset) (string, error) {
+	if a == nil || a.Config == "" {
+		return "", nil
+	}
+	cfg, err := a.GetGenericConfig()
+	if err != nil {
+		return "", err
+	}
+	return cfg.CustomType, nil
+}
+
+func (h *genericHandler) VisitBackupSecrets(ctx context.Context, a *asset_entity.Asset, opts BackupCodecOptions, fn BackupSecretVisitor) error {
+	if a == nil || a.Config == "" {
+		return nil
+	}
+	cfg, err := a.GetGenericConfig()
+	if err != nil {
+		return err
+	}
+	changed := false
+	if err := visitSecretField(BackupSecret{Field: "tls_key_pem"}, &cfg.TLSKeyPEM, fn, &changed); err != nil {
+		return err
+	}
+	if err := visitProxyChainSecrets(cfg.ProxyChain, fn, &changed); err != nil {
+		return err
+	}
+	ct, err := backupCustomType(ctx, cfg.CustomType, opts)
+	if err != nil {
+		return err
+	}
+	// Without the custom type the secret fields are unknown, so every value is visited as
+	// Unclassified; otherwise only the fields the type declares secret are visited.
+	names := make([]string, 0, len(cfg.Values))
+	for name := range cfg.Values {
+		if ct == nil {
+			names = append(names, name)
+		} else if f, ok := ct.FieldByName(name); ok && f.Secret {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	for _, name := range names {
+		v := cfg.Values[name]
+		if v.CredentialID > 0 || v.Value == "" {
+			continue
+		}
+		next, visitErr := fn(BackupSecret{Field: "values." + name, Unclassified: ct == nil}, v.Value)
+		if visitErr != nil {
+			return fmt.Errorf("field values.%s: %w", name, visitErr)
+		}
+		if next != v.Value {
+			v.Value = next
+			cfg.Values[name] = v
+			changed = true
+		}
+	}
+	if !changed {
+		return nil
+	}
+	return a.SetGenericConfig(cfg)
+}
+
+// ReconcileBackupImport drops values the custom type the asset is stored under no longer
+// accepts: fields it does not define, and managed credential references on fields it defines
+// as plain (a plain field only ever holds a plaintext value).
+func (h *genericHandler) ReconcileBackupImport(ctx context.Context, a *asset_entity.Asset, opts BackupCodecOptions) error {
+	if a.Config == "" {
+		return nil
+	}
+	cfg, err := a.GetGenericConfig()
+	if err != nil {
+		return err
+	}
+	ct, err := backupCustomType(ctx, cfg.CustomType, opts)
+	if err != nil || ct == nil {
+		return err
+	}
+	changed := false
+	for name, v := range cfg.Values {
+		f, ok := ct.FieldByName(name)
+		if !ok || (v.CredentialID > 0 && !f.Secret) {
+			delete(cfg.Values, name)
+			changed = true
+		}
+	}
+	if !changed {
+		return nil
+	}
+	return a.SetGenericConfig(cfg)
+}
+
+// backupCustomType resolves the custom type a generic asset's values are read against:
+// opts.CustomType when the caller supplies one, otherwise the stored definition. A missing
+// type yields nil (the values cannot be classified).
+func backupCustomType(ctx context.Context, slug string, opts BackupCodecOptions) (*custom_type_entity.CustomType, error) {
+	if opts.CustomType != nil {
+		return opts.CustomType(slug)
+	}
+	if slug == "" {
+		return nil, nil
+	}
+	ct, err := custom_type_svc.CustomType().GetBySlug(ctx, slug)
+	if custom_type_svc.IsNotFound(err) {
+		return nil, nil
+	}
+	return ct, err
+}

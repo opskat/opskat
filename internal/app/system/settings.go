@@ -3,6 +3,7 @@ package system
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -18,7 +19,6 @@ import (
 	"github.com/opskat/opskat/internal/pkg/executil"
 	"github.com/opskat/opskat/internal/service/backup_svc"
 	"github.com/opskat/opskat/internal/service/credential_svc"
-	"github.com/opskat/opskat/internal/service/import_svc"
 	"github.com/opskat/opskat/internal/service/update_svc"
 
 	"github.com/cago-frame/cago/configs"
@@ -31,19 +31,23 @@ import (
 
 // SaveGitHubToken 加密保存 GitHub token
 func (s *System) SaveGitHubToken(token, user string) error {
-	cfg := bootstrap.GetConfig()
-	if token == "" {
-		cfg.GitHubToken = ""
-		cfg.GitHubUser = ""
-	} else {
-		encrypted, err := credential_svc.Default().Encrypt(token)
+	var encrypted string
+	if token != "" {
+		var err error
+		encrypted, err = credential_svc.Default().Encrypt(token)
 		if err != nil {
 			return fmt.Errorf("加密 GitHub Token 失败: %w", err)
 		}
+	}
+	if err := bootstrap.UpdateConfig(func(cfg *bootstrap.AppConfig) {
+		if token == "" {
+			cfg.GitHubToken = ""
+			cfg.GitHubUser = ""
+			return
+		}
 		cfg.GitHubToken = encrypted
 		cfg.GitHubUser = user
-	}
-	if err := bootstrap.SaveConfig(cfg); err != nil {
+	}); err != nil {
 		return err
 	}
 	s.notifyAutoBackupAvailability()
@@ -70,433 +74,44 @@ func (s *System) ClearGitHubToken() error {
 	return s.SaveGitHubToken("", "")
 }
 
-// --- 导入导出 ---
-
-// PreviewTabbyConfig 预览 Tabby 配置（不写入数据库）
-// 自动检测默认路径，找不到则弹出文件选择框
-func (s *System) PreviewTabbyConfig() (*import_svc.PreviewResult, error) {
-	data, err := s.readTabbyConfig()
-	if err != nil {
-		return nil, err
-	}
-	if data == nil {
-		return nil, nil
-	}
-	return import_svc.PreviewTabbyConfig(i18n.Ctx(s.ctx, s.Lang()), data)
-}
-
-// ImportTabbySelected 导入用户选中的 Tabby 连接
-func (s *System) ImportTabbySelected(selectedIndexes []int, passphrase string, overwrite bool) (*import_svc.ImportResult, error) {
-	data, err := s.readTabbyConfig()
-	if err != nil {
-		return nil, err
-	}
-	if data == nil {
-		return nil, nil
-	}
-	return import_svc.ImportTabbySelected(i18n.Ctx(s.ctx, s.Lang()), data, selectedIndexes, import_svc.ImportOptions{
-		Passphrase: passphrase,
-		Overwrite:  overwrite,
-	})
-}
-
-// PreviewSSHConfig 预览 SSH Config 文件（不写入数据库）
-// 自动检测 ~/.ssh/config，找不到则弹出文件选择框
-func (s *System) PreviewSSHConfig() (*import_svc.PreviewResult, error) {
-	data, err := s.readSSHConfig()
-	if err != nil {
-		return nil, err
-	}
-	if data == nil {
-		return nil, nil
-	}
-	return import_svc.PreviewSSHConfig(i18n.Ctx(s.ctx, s.Lang()), data)
-}
-
-// ImportSSHConfigSelected 导入用户选中的 SSH Config 连接
-func (s *System) ImportSSHConfigSelected(selectedIndexes []int, overwrite bool) (*import_svc.ImportResult, error) {
-	data, err := s.readSSHConfig()
-	if err != nil {
-		return nil, err
-	}
-	if data == nil {
-		return nil, nil
-	}
-	return import_svc.ImportSSHConfigSelected(i18n.Ctx(s.ctx, s.Lang()), data, selectedIndexes, import_svc.ImportOptions{
-		Overwrite: overwrite,
-	})
-}
-
-// PreviewWindTermConfig 预览 WindTerm 配置（不写入数据库）
-// 用户自行选择 WindTerm profile 下的 terminal/user.sessions 文件
-func (s *System) PreviewWindTermConfig() (*import_svc.WindTermPreviewResult, error) {
-	data, err := s.readWindTermConfig()
-	if err != nil {
-		return nil, err
-	}
-	if data == nil {
-		return nil, nil
-	}
-
-	preview, err := import_svc.PreviewWindTermConfig(i18n.Ctx(s.ctx, s.Lang()), data)
-	if err != nil {
-		return nil, err
-	}
-	sourceID, err := import_svc.NewWindTermImportSession(data)
-	if err != nil {
-		return nil, err
-	}
-	return &import_svc.WindTermPreviewResult{Preview: preview, SourceID: sourceID}, nil
-}
-
-// ImportWindTermSelected 导入用户选中的 WindTerm 连接
-func (s *System) ImportWindTermSelected(sourceID string, selectedIndexes []int, overwrite bool) (*import_svc.ImportResult, error) {
-	data, ok := import_svc.WindTermImportSessionData(sourceID)
-	if !ok {
-		return nil, fmt.Errorf("请先选择 WindTerm user.sessions 文件并完成预览")
-	}
-	result, err := import_svc.ImportWindTermSelected(i18n.Ctx(s.ctx, s.Lang()), data, selectedIndexes, import_svc.ImportOptions{
-		Overwrite: overwrite,
-	})
-	if err == nil {
-		import_svc.DeleteWindTermImportSession(sourceID)
-	}
-	return result, err
-}
-
-// PreviewRDPFiles 预览用户选中的 .rdp 文件（不写数据库）
-func (s *System) PreviewRDPFiles() (*import_svc.RDPFilePreviewResult, error) {
-	files, err := s.readRDPFiles()
-	if err != nil {
-		return nil, err
-	}
-	if files == nil {
-		return nil, nil
-	}
-	ctx := i18n.Ctx(s.ctx, s.Lang())
-	log := logger.Ctx(ctx)
-	log.Info("rdp file import preview start", zap.Int("fileCount", len(files)))
-	preview, err := import_svc.PreviewRDPFiles(ctx, files)
-	if err != nil {
-		log.Error("rdp file import preview failed", zap.Int("fileCount", len(files)), zap.Error(err))
-		return nil, err
-	}
-	log.Info("rdp file import preview end",
-		zap.Int("fileCount", len(files)),
-		zap.Int("itemCount", len(preview.Preview.Items)))
-	return preview, nil
-}
-
-// ImportRDPSelected 导入用户选中的 .rdp 条目
-func (s *System) ImportRDPSelected(sourceID string, selectedIndexes []int, overwrite bool) (*import_svc.ImportResult, error) {
-	files, ok := import_svc.RDPImportSessionData(sourceID)
-	if !ok {
-		return nil, fmt.Errorf("请先选择 .rdp 文件并完成预览")
-	}
-	ctx := i18n.Ctx(s.ctx, s.Lang())
-	log := logger.Ctx(ctx)
-	log.Info("rdp file import start",
-		zap.String("sourceID", sourceID),
-		zap.Int("selected", len(selectedIndexes)),
-		zap.Bool("overwrite", overwrite))
-	result, err := import_svc.ImportRDPSelected(ctx, files, selectedIndexes, import_svc.ImportOptions{
-		Overwrite: overwrite,
-	})
-	if err != nil {
-		log.Error("rdp file import failed", zap.String("sourceID", sourceID), zap.Error(err))
-		return nil, err
-	}
-	log.Info("rdp file import end",
-		zap.String("sourceID", sourceID),
-		zap.Int("total", result.Total),
-		zap.Int("success", result.Success),
-		zap.Int("skipped", result.Skipped),
-		zap.Int("failed", result.Failed))
-	import_svc.DeleteRDPImportSession(sourceID)
-	return result, nil
-}
-
-// readRDPFiles 多选 .rdp 文件并读入内存；用户取消时返回 nil
-func (s *System) readRDPFiles() ([]import_svc.RDPFileData, error) {
-	paths, err := wailsRuntime.OpenMultipleFilesDialog(s.ctx, wailsRuntime.OpenDialogOptions{
-		Title: "选择 RDP 连接文件",
-		Filters: []wailsRuntime.FileFilter{
-			{DisplayName: "RDP Files", Pattern: "*.rdp"},
-			{DisplayName: "All Files", Pattern: "*"},
-		},
-	})
-	if err != nil {
-		return nil, fmt.Errorf("打开文件对话框失败: %w", err)
-	}
-	if len(paths) == 0 {
-		return nil, nil
-	}
-	files := make([]import_svc.RDPFileData, 0, len(paths))
-	for _, path := range paths {
-		content, err := os.ReadFile(path) //nolint:gosec // path is from file dialog
-		if err != nil {
-			return nil, fmt.Errorf("读取文件 %s 失败: %w", path, err)
-		}
-		files = append(files, import_svc.RDPFileData{Filename: path, Content: content})
-	}
-	return files, nil
-}
-
-// PreviewRDPExcel 预览用户选中的 RDP 批量导入 Excel（不写数据库）
-func (s *System) PreviewRDPExcel() (*import_svc.RDPExcelPreviewResult, error) {
-	// 仅支持 OOXML 的 .xlsx；旧式二进制 .xls 不在解析能力内，不提供选择
-	data, err := s.readImportFile("选择 RDP 批量导入 Excel", []wailsRuntime.FileFilter{
-		{DisplayName: "Excel Files", Pattern: "*.xlsx"},
-		{DisplayName: "All Files", Pattern: "*"},
-	})
-	if err != nil {
-		return nil, err
-	}
-	if data == nil {
-		return nil, nil
-	}
-	ctx := i18n.Ctx(s.ctx, s.Lang())
-	log := logger.Ctx(ctx)
-	log.Info("rdp excel import preview start", zap.Int("sizeBytes", len(data)))
-	result, err := import_svc.PreviewRDPExcel(ctx, data)
-	if err != nil {
-		log.Error("rdp excel import preview failed", zap.Int("sizeBytes", len(data)), zap.Error(err))
-		return nil, err
-	}
-	log.Info("rdp excel import preview end",
-		zap.Int("sizeBytes", len(data)),
-		zap.Int("itemCount", len(result.Preview.Items)))
-	return result, nil
-}
-
-// ImportRDPExcelSelected 导入用户选中的 Excel 行
-func (s *System) ImportRDPExcelSelected(sourceID string, selectedIndexes []int, overwrite bool) (*import_svc.ImportResult, error) {
-	data, ok := import_svc.RDPExcelImportSessionData(sourceID)
-	if !ok {
-		return nil, fmt.Errorf("请先选择 RDP 导入 Excel 并完成预览")
-	}
-	ctx := i18n.Ctx(s.ctx, s.Lang())
-	log := logger.Ctx(ctx)
-	log.Info("rdp excel import start",
-		zap.String("sourceID", sourceID),
-		zap.Int("selected", len(selectedIndexes)),
-		zap.Bool("overwrite", overwrite))
-	result, err := import_svc.ImportRDPExcelSelected(ctx, data, selectedIndexes, import_svc.ImportOptions{
-		Overwrite: overwrite,
-	})
-	if err != nil {
-		log.Error("rdp excel import failed", zap.String("sourceID", sourceID), zap.Error(err))
-		return nil, err
-	}
-	log.Info("rdp excel import end",
-		zap.String("sourceID", sourceID),
-		zap.Int("total", result.Total),
-		zap.Int("success", result.Success),
-		zap.Int("skipped", result.Skipped),
-		zap.Int("failed", result.Failed))
-	import_svc.DeleteRDPExcelImportSession(sourceID)
-	return result, nil
-}
-
-// DownloadRDPExcelTemplate 生成并保存 RDP 批量导入模板
-func (s *System) DownloadRDPExcelTemplate() (string, error) {
-	ctx := i18n.Ctx(s.ctx, s.Lang())
-	log := logger.Ctx(ctx)
-	log.Info("rdp excel template download start")
-	data, err := import_svc.BuildRDPExcelTemplate()
-	if err != nil {
-		err = fmt.Errorf("生成模板失败: %w", err)
-		log.Error("rdp excel template download failed", zap.Error(err))
-		return "", err
-	}
-	path, err := wailsRuntime.SaveFileDialog(s.ctx, wailsRuntime.SaveDialogOptions{
-		Title:           "保存 RDP 导入模板",
-		DefaultFilename: "rdp-import-template.xlsx",
-		Filters: []wailsRuntime.FileFilter{
-			{DisplayName: "Excel Files", Pattern: "*.xlsx"},
-		},
-	})
-	if err != nil {
-		err = fmt.Errorf("打开保存对话框失败: %w", err)
-		log.Error("rdp excel template download failed", zap.Error(err))
-		return "", err
-	}
-	if path == "" {
-		log.Info("rdp excel template download end", zap.Bool("saved", false))
-		return "", nil
-	}
-	if err := os.WriteFile(path, data, 0o600); err != nil {
-		err = fmt.Errorf("写入模板文件失败: %w", err)
-		log.Error("rdp excel template download failed", zap.Bool("saved", false), zap.Error(err))
-		return "", err
-	}
-	// 不记录用户选择的保存路径，只记录大小
-	log.Info("rdp excel template download end",
-		zap.Bool("saved", true),
-		zap.Int("sizeBytes", len(data)))
-	return path, nil
-}
-
-// readImportFile 通用导入文件选择：用户取消时返回 nil
-func (s *System) readImportFile(title string, filters []wailsRuntime.FileFilter) ([]byte, error) {
-	filePath, err := wailsRuntime.OpenFileDialog(s.ctx, wailsRuntime.OpenDialogOptions{
-		Title:   title,
-		Filters: filters,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("打开文件对话框失败: %w", err)
-	}
-	if filePath == "" {
-		return nil, nil
-	}
-	data, err := os.ReadFile(filePath) //nolint:gosec // filePath is from file dialog
-	if err != nil {
-		return nil, fmt.Errorf("读取文件失败: %w", err)
-	}
-	return data, nil
-}
-
-// readSSHConfig 读取 SSH Config 文件
-func (s *System) readSSHConfig() ([]byte, error) {
-	filePath := import_svc.DetectSSHConfigPath()
-	if filePath == "" {
-		var err error
-		filePath, err = wailsRuntime.OpenFileDialog(s.ctx, wailsRuntime.OpenDialogOptions{
-			Title: "选择 SSH Config 文件",
-			Filters: []wailsRuntime.FileFilter{
-				{DisplayName: "All Files", Pattern: "*"},
-			},
-		})
-		if err != nil {
-			return nil, fmt.Errorf("打开文件对话框失败: %w", err)
-		}
-		if filePath == "" {
-			return nil, nil
-		}
-	}
-	data, err := os.ReadFile(filePath) //nolint:gosec // filePath is from file dialog or known config path
-	if err != nil {
-		return nil, fmt.Errorf("读取文件失败: %w", err)
-	}
-	return data, nil
-}
-
-// readWindTermConfig 读取 WindTerm user.sessions 文件内容
-func (s *System) readWindTermConfig() ([]byte, error) {
-	filePath, err := wailsRuntime.OpenFileDialog(s.ctx, wailsRuntime.OpenDialogOptions{
-		Title: "选择 WindTerm 配置文件：profiles/default.v10/terminal/user.sessions",
-		Filters: []wailsRuntime.FileFilter{
-			{DisplayName: "WindTerm user.sessions", Pattern: "user.sessions"},
-			{DisplayName: "All Files", Pattern: "*"},
-		},
-	})
-	if err != nil {
-		return nil, fmt.Errorf("打开文件对话框失败: %w", err)
-	}
-	if filePath == "" {
-		return nil, nil
-	}
-	data, err := os.ReadFile(filePath) //nolint:gosec // filePath is from file dialog
-	if err != nil {
-		return nil, fmt.Errorf("读取文件失败: %w", err)
-	}
-	return data, nil
-}
-
-// readTabbyConfig 读取 Tabby 配置文件内容
-func (s *System) readTabbyConfig() ([]byte, error) {
-	filePath := detectTabbyConfigPath()
-	if filePath == "" {
-		var err error
-		filePath, err = wailsRuntime.OpenFileDialog(s.ctx, wailsRuntime.OpenDialogOptions{
-			Title: "选择 Tabby 配置文件",
-			Filters: []wailsRuntime.FileFilter{
-				{DisplayName: "YAML Files", Pattern: "*.yaml;*.yml"},
-				{DisplayName: "All Files", Pattern: "*"},
-			},
-		})
-		if err != nil {
-			return nil, fmt.Errorf("打开文件对话框失败: %w", err)
-		}
-		if filePath == "" {
-			return nil, nil
-		}
-	}
-	data, err := os.ReadFile(filePath) //nolint:gosec // filePath is from file dialog or known config path
-	if err != nil {
-		return nil, fmt.Errorf("读取文件失败: %w", err)
-	}
-	return data, nil
-}
-
-// detectTabbyConfigPath 检测 Tabby 配置文件默认路径
-func detectTabbyConfigPath() string {
-	homeDir, err := os.UserHomeDir()
-	if err != nil {
-		return ""
-	}
-
-	var candidates []string
-	switch runtime.GOOS {
-	case "darwin":
-		candidates = []string{
-			filepath.Join(homeDir, "Library", "Application Support", "tabby", "config.yaml"),
-		}
-	case "windows":
-		appData := os.Getenv("APPDATA")
-		if appData != "" {
-			candidates = []string{
-				filepath.Join(appData, "Tabby", "config.yaml"),
-			}
-		}
-	case "linux":
-		candidates = []string{
-			filepath.Join(homeDir, ".config", "tabby", "config.yaml"),
-		}
-	}
-
-	for _, path := range candidates {
-		if _, err := os.Stat(path); err == nil { //nolint:gosec // path is from known config locations
-			return path
-		}
-	}
-	return ""
-}
-
-// ExportData 导出所有资产和分组为 JSON（剪贴板用，不含凭据）
-func (s *System) ExportData() (string, error) {
-	opts := &backup_svc.ExportOptions{}
-	data, err := backup_svc.Export(i18n.Ctx(s.ctx, s.Lang()), opts, nil)
-	if err != nil {
-		return "", err
-	}
-	result, err := json.Marshal(data)
-	if err != nil {
-		return "", err
-	}
-	return string(result), nil
-}
-
 // --- 备份操作 ---
 
-// ExportToFile 导出备份到文件
-func (s *System) ExportToFile(password string, opts backup_svc.ExportOptions) error {
+// 可在单元测试中替换的备份导出/保存对话框钩子。
+var (
+	saveBackupFileDialog = wailsRuntime.SaveFileDialog
+	exportBackupData     = backup_svc.Export
+)
+
+// exportBackup 按当前界面语言生成备份数据。有凭据无法用本机密钥解密时整次导出失败，
+// 错误换成写明是哪个凭据、该怎么处理的本地化提示（原始解密错误记入日志）。
+func (s *System) exportBackup(ctx context.Context, opts *backup_svc.ExportOptions) (*backup_svc.BackupData, error) {
+	data, err := exportBackupData(i18n.Ctx(ctx, s.Lang()), opts, credential_svc.Default())
+	var undecryptable *backup_svc.UndecryptableCredentialError
+	if errors.As(err, &undecryptable) {
+		logger.Ctx(ctx).Warn("backup export failed: credential cannot be decrypted",
+			zap.Int64("credentialID", undecryptable.ID), zap.Error(err))
+		return nil, errors.New(i18n.Pick(s.Lang(),
+			fmt.Sprintf("凭据「%s」(ID %d) 无法用本机密钥解密，备份已中止。请到「密钥管理」中删除它，或重新填写它的密码/私钥后再试。",
+				undecryptable.Name, undecryptable.ID),
+			fmt.Sprintf("Credential %q (ID %d) can't be decrypted with this device's key, so the backup was stopped. Delete it or re-enter its password/key in Credentials, then try again.",
+				undecryptable.Name, undecryptable.ID)))
+	}
+	return data, err
+}
+
+// ExportToFile 导出备份到文件；用户取消对话框时返回 ("", nil)，成功返回保存路径。
+func (s *System) ExportToFile(password string, opts backup_svc.ExportOptions) (string, error) {
 	if opts.IncludeCredentials && password == "" {
-		return fmt.Errorf("包含凭据时必须设置备份密码")
+		return "", fmt.Errorf("包含凭据时必须设置备份密码")
 	}
 
-	var crypto backup_svc.CredentialCrypto
-	if opts.IncludeCredentials {
-		crypto = credential_svc.Default()
-	}
-
-	data, err := backup_svc.Export(i18n.Ctx(s.ctx, s.Lang()), &opts, crypto)
+	data, err := s.exportBackup(s.requestCtx(), &opts)
 	if err != nil {
-		return err
+		return "", err
 	}
 	jsonData, err := json.MarshalIndent(data, "", "  ")
 	if err != nil {
-		return err
+		return "", err
 	}
 
 	var output []byte
@@ -504,7 +119,7 @@ func (s *System) ExportToFile(password string, opts backup_svc.ExportOptions) er
 	if password != "" {
 		output, err = backup_svc.EncryptBackup(jsonData, password)
 		if err != nil {
-			return err
+			return "", err
 		}
 		defaultName = fmt.Sprintf("opskat-backup-%s.encrypted.json", time.Now().Format("20060102"))
 	} else {
@@ -512,20 +127,23 @@ func (s *System) ExportToFile(password string, opts backup_svc.ExportOptions) er
 		defaultName = fmt.Sprintf("opskat-backup-%s.json", time.Now().Format("20060102"))
 	}
 
-	filePath, err := wailsRuntime.SaveFileDialog(s.ctx, wailsRuntime.SaveDialogOptions{
+	filePath, err := saveBackupFileDialog(s.ctx, wailsRuntime.SaveDialogOptions{
 		DefaultFilename: defaultName,
 		Filters: []wailsRuntime.FileFilter{
 			{DisplayName: "JSON Files", Pattern: "*.json"},
 		},
 	})
 	if err != nil {
-		return fmt.Errorf("保存文件对话框失败: %w", err)
+		return "", fmt.Errorf("保存文件对话框失败: %w", err)
 	}
 	if filePath == "" {
-		return nil
+		return "", nil
 	}
 
-	return os.WriteFile(filePath, output, 0644)
+	if err := os.WriteFile(filePath, output, 0o600); err != nil {
+		return "", err
+	}
+	return filePath, nil
 }
 
 // ImportFileInfo 导入文件信息
@@ -624,30 +242,46 @@ func (s *System) ExecuteImportFile(filePath, password string, opts backup_svc.Im
 
 // StartGitHubDeviceFlow 发起 GitHub Device Flow 认证
 func (s *System) StartGitHubDeviceFlow() (*backup_svc.DeviceFlowInfo, error) {
-	return backup_svc.StartDeviceFlow()
+	return backup_svc.StartDeviceFlowContext(s.requestCtx())
 }
 
 // WaitGitHubDeviceAuth 等待用户完成 GitHub 授权，返回 access_token
 func (s *System) WaitGitHubDeviceAuth(deviceCode string, interval int) (string, error) {
-	ctx, cancel := context.WithTimeout(s.ctx, 15*time.Minute)
+	ctx, cancel := context.WithTimeout(s.requestCtx(), 15*time.Minute)
+	s.githubAuthMu.Lock()
+	prev := s.githubAuthCancel
+	s.githubAuthGen++
+	gen := s.githubAuthGen
 	s.githubAuthCancel = cancel
+	s.githubAuthMu.Unlock()
+	if prev != nil {
+		prev()
+	}
 	defer func() {
+		s.githubAuthMu.Lock()
+		if s.githubAuthGen == gen {
+			s.githubAuthCancel = nil
+		}
+		s.githubAuthMu.Unlock()
 		cancel()
-		s.githubAuthCancel = nil
 	}()
 	return backup_svc.PollDeviceAuth(ctx, deviceCode, interval)
 }
 
 // CancelGitHubAuth 取消 GitHub 授权等待
 func (s *System) CancelGitHubAuth() {
-	if s.githubAuthCancel != nil {
-		s.githubAuthCancel()
+	s.githubAuthMu.Lock()
+	cancel := s.githubAuthCancel
+	s.githubAuthCancel = nil
+	s.githubAuthMu.Unlock()
+	if cancel != nil {
+		cancel()
 	}
 }
 
 // GetGitHubUser 获取 GitHub 用户信息
 func (s *System) GetGitHubUser(token string) (*backup_svc.GitHubUser, error) {
-	return backup_svc.GetGitHubUser(token)
+	return backup_svc.GetGitHubUserContext(s.requestCtx(), token)
 }
 
 // WebDAVStoredConfig 是前端可读取的 WebDAV 配置；password / token 解密后明文回填，
@@ -696,12 +330,11 @@ func (in WebDAVSaveInput) toServiceConfig() backup_svc.WebDAVConfig {
 
 // ExportToGist 加密并上传备份到 Gist
 func (s *System) ExportToGist(password, token, gistID string, opts backup_svc.ExportOptions) (*backup_svc.GistInfo, error) {
-	var crypto backup_svc.CredentialCrypto
-	if opts.IncludeCredentials {
-		crypto = credential_svc.Default()
+	if password == "" {
+		return nil, fmt.Errorf("备份到 Gist 必须设置备份密码")
 	}
-
-	data, err := backup_svc.Export(i18n.Ctx(s.ctx, s.Lang()), &opts, crypto)
+	reqCtx := s.requestCtx()
+	data, err := s.exportBackup(reqCtx, &opts)
 	if err != nil {
 		return nil, err
 	}
@@ -715,12 +348,12 @@ func (s *System) ExportToGist(password, token, gistID string, opts backup_svc.Ex
 		return nil, err
 	}
 
-	return backup_svc.CreateOrUpdateGist(token, gistID, encrypted)
+	return backup_svc.CreateOrUpdateGistContext(reqCtx, token, gistID, encrypted)
 }
 
 // ListBackupGists 列出用户的备份 Gist
 func (s *System) ListBackupGists(token string) ([]*backup_svc.GistInfo, error) {
-	return backup_svc.ListBackupGists(token)
+	return backup_svc.ListBackupGistsContext(s.requestCtx(), token)
 }
 
 // decodeRemoteBackup 解密并解析远程（Gist / WebDAV）备份；远程备份总是加密的。
@@ -749,7 +382,7 @@ func remoteBackupSummary(content []byte, password string) (*backup_svc.BackupSum
 
 // PreviewGistBackup 预览 Gist 备份概览
 func (s *System) PreviewGistBackup(gistID, password, token string) (*backup_svc.BackupSummary, error) {
-	content, err := backup_svc.GetGistContent(token, gistID)
+	content, err := backup_svc.GetGistContentContext(s.requestCtx(), token, gistID)
 	if err != nil {
 		return nil, err
 	}
@@ -758,7 +391,8 @@ func (s *System) PreviewGistBackup(gistID, password, token string) (*backup_svc.
 
 // ImportFromGist 从 Gist 导入备份
 func (s *System) ImportFromGist(gistID, password, token string, opts backup_svc.ImportOptions) (*backup_svc.ImportResult, error) {
-	content, err := backup_svc.GetGistContent(token, gistID)
+	reqCtx := s.requestCtx()
+	content, err := backup_svc.GetGistContentContext(reqCtx, token, gistID)
 	if err != nil {
 		return nil, err
 	}
@@ -766,46 +400,47 @@ func (s *System) ImportFromGist(gistID, password, token string, opts backup_svc.
 	if err != nil {
 		return nil, err
 	}
-	return backup_svc.Import(i18n.Ctx(s.ctx, s.Lang()), data, &opts, credential_svc.Default())
+	return backup_svc.Import(i18n.Ctx(reqCtx, s.Lang()), data, &opts, credential_svc.Default())
 }
 
 // --- WebDAV 备份 ---
 
 // SaveWebDAVConfig 保存 WebDAV 备份配置。按 AuthType 持久化对应字段，并清空其他类型字段以避免历史秘密残留。
 func (s *System) SaveWebDAVConfig(in WebDAVSaveInput) error {
-	cfg := bootstrap.GetConfig()
-	if cfg == nil {
-		return fmt.Errorf("config not loaded")
-	}
 	svcCfg := in.toServiceConfig()
 	if err := backup_svc.ValidateWebDAVConfig(svcCfg); err != nil {
 		return err
 	}
 
-	cfg.WebDAVURL = svcCfg.URL
-	cfg.WebDAVAuthType = string(svcCfg.AuthType)
-
-	// 清空所有 type 字段，再按当前 type 写回。避免切换鉴权方式后旧凭据仍留在 config.json。
-	cfg.WebDAVUsername = ""
-	cfg.WebDAVPassword = ""
-	cfg.WebDAVToken = ""
-
+	var (
+		username string
+		encPass  string
+		encToken string
+	)
 	switch svcCfg.AuthType {
 	case backup_svc.WebDAVAuthBasic:
-		cfg.WebDAVUsername = svcCfg.Username
+		username = svcCfg.Username
 		encrypted, err := credential_svc.Default().Encrypt(svcCfg.Password)
 		if err != nil {
 			return fmt.Errorf("加密 WebDAV 密码失败: %w", err)
 		}
-		cfg.WebDAVPassword = encrypted
+		encPass = encrypted
 	case backup_svc.WebDAVAuthBearer:
 		encrypted, err := credential_svc.Default().Encrypt(svcCfg.Token)
 		if err != nil {
 			return fmt.Errorf("加密 WebDAV token 失败: %w", err)
 		}
-		cfg.WebDAVToken = encrypted
+		encToken = encrypted
 	}
-	if err := bootstrap.SaveConfig(cfg); err != nil {
+
+	if err := bootstrap.UpdateConfig(func(cfg *bootstrap.AppConfig) {
+		cfg.WebDAVURL = svcCfg.URL
+		cfg.WebDAVAuthType = string(svcCfg.AuthType)
+		// 清空所有 type 字段，再按当前 type 写回。避免切换鉴权方式后旧凭据仍留在 config.json。
+		cfg.WebDAVUsername = username
+		cfg.WebDAVPassword = encPass
+		cfg.WebDAVToken = encToken
+	}); err != nil {
 		return err
 	}
 	s.notifyAutoBackupAvailability()
@@ -862,31 +497,46 @@ func (s *System) GetWebDAVConfig() (*WebDAVStoredConfig, error) {
 
 // ClearWebDAVConfig 清除 WebDAV 备份配置。
 func (s *System) ClearWebDAVConfig() error {
-	cfg := bootstrap.GetConfig()
-	if cfg == nil {
-		return fmt.Errorf("config not loaded")
-	}
-	cfg.WebDAVURL = ""
-	cfg.WebDAVAuthType = ""
-	cfg.WebDAVUsername = ""
-	cfg.WebDAVPassword = ""
-	cfg.WebDAVToken = ""
-	clearWebDAVExportDefaults(cfg)
-	if err := bootstrap.SaveConfig(cfg); err != nil {
+	if err := bootstrap.UpdateConfig(func(cfg *bootstrap.AppConfig) {
+		cfg.WebDAVURL = ""
+		cfg.WebDAVAuthType = ""
+		cfg.WebDAVUsername = ""
+		cfg.WebDAVPassword = ""
+		cfg.WebDAVToken = ""
+		cfg.WebDAVMoveUnsupportedURL = ""
+		clearWebDAVExportDefaults(cfg)
+	}); err != nil {
 		return err
 	}
 	s.notifyAutoBackupAvailability()
 	return nil
 }
 
-// TestWebDAVConfig 用入参里的字段测试 WebDAV 目录连通性与写权限。
+// TestWebDAVConfig 用入参里的字段测试 WebDAV 目录连通性与写权限，并探测是否支持 MOVE。
 // 完全使用入参字段，不再回退到已存配置——前端已回填明文凭据。
-func (s *System) TestWebDAVConfig(in WebDAVSaveInput) error {
+// MOVE 的明确答复按地址记进配置：自动备份设置据此拒绝勾选不支持 MOVE 的服务器（见 webdavTarget.Validate）。
+func (s *System) TestWebDAVConfig(in WebDAVSaveInput) (*backup_svc.WebDAVTestResult, error) {
 	svcCfg := in.toServiceConfig()
 	if err := backup_svc.ValidateWebDAVConfig(svcCfg); err != nil {
-		return err
+		return nil, err
 	}
-	return backup_svc.TestWebDAVConnection(svcCfg)
+	ctx := s.requestCtx()
+	res, err := backup_svc.TestWebDAVConnectionContext(ctx, svcCfg)
+	if err != nil {
+		logger.Ctx(ctx).Warn("WebDAV connection test failed", zap.Error(err))
+		return nil, err
+	}
+	logger.Ctx(ctx).Info("WebDAV connection test passed", zap.Bool("moveSupported", res.MoveSupported))
+	if err := bootstrap.UpdateConfig(func(cfg *bootstrap.AppConfig) {
+		if !res.MoveSupported {
+			cfg.WebDAVMoveUnsupportedURL = svcCfg.URL
+		} else if cfg.WebDAVMoveUnsupportedURL == svcCfg.URL {
+			cfg.WebDAVMoveUnsupportedURL = ""
+		}
+	}); err != nil {
+		return nil, err
+	}
+	return res, nil
 }
 
 // ListWebDAVBackups 列出 WebDAV 目录中的 OpsKat 备份。
@@ -895,7 +545,7 @@ func (s *System) ListWebDAVBackups() ([]*backup_svc.WebDAVBackupInfo, error) {
 	if err != nil {
 		return nil, err
 	}
-	return backup_svc.ListWebDAVBackups(cfg)
+	return backup_svc.ListWebDAVBackupsContext(s.requestCtx(), cfg)
 }
 
 // ExportToWebDAV 加密并上传备份到 WebDAV。
@@ -908,12 +558,8 @@ func (s *System) ExportToWebDAV(password string, opts backup_svc.ExportOptions) 
 		return nil, err
 	}
 
-	var crypto backup_svc.CredentialCrypto
-	if opts.IncludeCredentials {
-		crypto = credential_svc.Default()
-	}
-
-	data, err := backup_svc.Export(i18n.Ctx(s.ctx, s.Lang()), &opts, crypto)
+	reqCtx := s.requestCtx()
+	data, err := s.exportBackup(reqCtx, &opts)
 	if err != nil {
 		return nil, err
 	}
@@ -927,7 +573,7 @@ func (s *System) ExportToWebDAV(password string, opts backup_svc.ExportOptions) 
 		return nil, err
 	}
 
-	info, err := backup_svc.CreateOrUpdateWebDAVBackup(cfg, encrypted)
+	info, err := backup_svc.CreateOrUpdateWebDAVBackupContext(reqCtx, cfg, encrypted)
 	if err != nil {
 		return nil, err
 	}
@@ -940,22 +586,19 @@ func (s *System) ExportToWebDAV(password string, opts backup_svc.ExportOptions) 
 }
 
 func (s *System) saveWebDAVExportDefaults(password string, opts backup_svc.ExportOptions) error {
-	cfg := bootstrap.GetConfig()
-	if cfg == nil {
-		return fmt.Errorf("config not loaded")
-	}
 	encrypted, err := credential_svc.Default().Encrypt(password)
 	if err != nil {
 		return fmt.Errorf("加密 WebDAV 备份密码失败: %w", err)
 	}
-	cfg.WebDAVExportDefaultsConfigured = true
-	cfg.WebDAVExportPassword = encrypted
-	cfg.WebDAVExportIncludeCredentials = opts.IncludeCredentials
-	cfg.WebDAVExportIncludeForwards = opts.IncludeForwards
-	cfg.WebDAVExportIncludePolicyGroups = opts.IncludePolicyGroups
-	cfg.WebDAVExportIncludeShortcuts = opts.IncludeShortcuts
-	cfg.WebDAVExportIncludeThemes = opts.IncludeThemes
-	return bootstrap.SaveConfig(cfg)
+	return bootstrap.UpdateConfig(func(cfg *bootstrap.AppConfig) {
+		cfg.WebDAVExportDefaultsConfigured = true
+		cfg.WebDAVExportPassword = encrypted
+		cfg.WebDAVExportIncludeCredentials = opts.IncludeCredentials
+		cfg.WebDAVExportIncludeForwards = opts.IncludeForwards
+		cfg.WebDAVExportIncludePolicyGroups = opts.IncludePolicyGroups
+		cfg.WebDAVExportIncludeShortcuts = opts.IncludeShortcuts
+		cfg.WebDAVExportIncludeThemes = opts.IncludeThemes
+	})
 }
 
 func clearWebDAVExportDefaults(cfg *bootstrap.AppConfig) {
@@ -987,7 +630,7 @@ func (s *System) ImportFromWebDAV(name, password string, opts backup_svc.ImportO
 	if err != nil {
 		return nil, err
 	}
-	return backup_svc.Import(i18n.Ctx(s.ctx, s.Lang()), data, &opts, credential_svc.Default())
+	return backup_svc.Import(i18n.Ctx(s.requestCtx(), s.Lang()), data, &opts, credential_svc.Default())
 }
 
 func (s *System) webDAVBackupContent(name string) ([]byte, error) {
@@ -995,7 +638,7 @@ func (s *System) webDAVBackupContent(name string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return backup_svc.GetWebDAVBackupContent(cfg, name)
+	return backup_svc.GetWebDAVBackupContentContext(s.requestCtx(), cfg, name)
 }
 
 func (s *System) webDAVConfigFromStorage() (backup_svc.WebDAVConfig, error) {
@@ -1843,7 +1486,6 @@ func (s *System) startAutoUpdateCheck() {
 		if !s.onlineChecksDue(time.Now()) {
 			return
 		}
-		cfg := bootstrap.GetConfig()
 		now := time.Now().Unix()
 		go s.refreshExtensionStore()
 
@@ -1853,8 +1495,9 @@ func (s *System) startAutoUpdateCheck() {
 			return
 		}
 
-		cfg.LastUpdateCheck = now
-		if err := bootstrap.SaveConfig(cfg); err != nil {
+		if err := bootstrap.UpdateConfig(func(cfg *bootstrap.AppConfig) {
+			cfg.LastUpdateCheck = now
+		}); err != nil {
 			logger.Default().Warn("save last update check time", zap.Error(err))
 		}
 

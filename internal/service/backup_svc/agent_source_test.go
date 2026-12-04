@@ -14,12 +14,18 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/opskat/opskat/internal/model/entity/asset_entity"
+	"github.com/opskat/opskat/internal/model/entity/credential_entity"
 	"github.com/opskat/opskat/internal/model/entity/custom_type_entity"
+	"github.com/opskat/opskat/internal/model/entity/forward_entity"
 	"github.com/opskat/opskat/internal/model/entity/group_entity"
+	"github.com/opskat/opskat/internal/model/entity/policy_group_entity"
 	"github.com/opskat/opskat/internal/model/entity/ssh_agent_source_entity"
 	"github.com/opskat/opskat/internal/repository/asset_repo"
+	"github.com/opskat/opskat/internal/repository/credential_repo"
 	"github.com/opskat/opskat/internal/repository/custom_type_repo"
+	"github.com/opskat/opskat/internal/repository/forward_repo"
 	"github.com/opskat/opskat/internal/repository/group_repo"
+	"github.com/opskat/opskat/internal/repository/policy_group_repo"
 	"github.com/opskat/opskat/internal/repository/ssh_agent_source_repo"
 
 	. "github.com/smartystreets/goconvey/convey"
@@ -42,12 +48,19 @@ func setupBackupTest(t *testing.T) context.Context {
 	require.NoError(t, gdb.AutoMigrate(
 		&asset_entity.Asset{},
 		&group_entity.Group{},
+		&credential_entity.Credential{},
+		&policy_group_entity.PolicyGroup{},
+		&forward_entity.ForwardConfig{},
+		&forward_entity.ForwardRule{},
 		&ssh_agent_source_entity.SSHAgentSource{},
 		&custom_type_entity.CustomType{},
 	))
 	db.SetDefault(gdb)
 	asset_repo.RegisterAsset(asset_repo.NewAsset())
 	group_repo.RegisterGroup(group_repo.NewGroup())
+	credential_repo.RegisterCredential(credential_repo.NewCredential())
+	policy_group_repo.RegisterPolicyGroup(policy_group_repo.NewPolicyGroup())
+	forward_repo.RegisterForward(forward_repo.NewForward())
 	ssh_agent_source_repo.RegisterSSHAgentSource(ssh_agent_source_repo.New())
 	custom_type_repo.RegisterCustomType(custom_type_repo.New())
 	return context.Background()
@@ -204,7 +217,7 @@ func TestImport_AgentSources_Precheck(t *testing.T) {
 			src := func(id int64) *ssh_agent_source_entity.SSHAgentSource {
 				return &ssh_agent_source_entity.SSHAgentSource{ID: id, Name: "x", EndpointType: "environment", Endpoint: "SSH_AUTH_SOCK"}
 			}
-			data := &BackupData{AgentSources: []*ssh_agent_source_entity.SSHAgentSource{src(7), src(7)}}
+			data := &BackupData{Version: BackupFormatVersion, AgentSources: []*ssh_agent_source_entity.SSHAgentSource{src(7), src(7)}}
 			_, err := Import(ctx, data, &ImportOptions{ImportAssets: true, Mode: "merge"}, nil)
 			So(err, ShouldNotBeNil)
 			So(err.Error(), ShouldContainSubstring, "重复")
@@ -217,7 +230,7 @@ func TestImport_AgentSources_Precheck(t *testing.T) {
 			ctx := setupBackupTest(t)
 			asset := &asset_entity.Asset{Name: "orphan", Type: asset_entity.AssetTypeSSH, Status: asset_entity.StatusActive,
 				Config: agentAssetConfig(99, testFingerprint())}
-			data := &BackupData{Assets: []*asset_entity.Asset{asset}}
+			data := &BackupData{Version: BackupFormatVersion, Assets: []*asset_entity.Asset{asset}}
 			_, err := Import(ctx, data, &ImportOptions{ImportAssets: true, Mode: "merge"}, nil)
 			So(err, ShouldNotBeNil)
 			So(err.Error(), ShouldContainSubstring, "引用")
@@ -231,7 +244,7 @@ func TestImport_AgentSources_Precheck(t *testing.T) {
 			src := &ssh_agent_source_entity.SSHAgentSource{ID: 1, Name: "x", EndpointType: "environment", Endpoint: "SSH_AUTH_SOCK"}
 			asset := &asset_entity.Asset{Name: "bad", Type: asset_entity.AssetTypeSSH, Status: asset_entity.StatusActive,
 				Config: agentAssetConfig(1, "SHA256:not-a-valid-base64!")}
-			data := &BackupData{AgentSources: []*ssh_agent_source_entity.SSHAgentSource{src}, Assets: []*asset_entity.Asset{asset}}
+			data := &BackupData{Version: BackupFormatVersion, AgentSources: []*ssh_agent_source_entity.SSHAgentSource{src}, Assets: []*asset_entity.Asset{asset}}
 			_, err := Import(ctx, data, &ImportOptions{ImportAssets: true, Mode: "merge"}, nil)
 			So(err, ShouldNotBeNil)
 			So(err.Error(), ShouldContainSubstring, "畸形")
@@ -241,7 +254,7 @@ func TestImport_AgentSources_Precheck(t *testing.T) {
 			ctx := setupBackupTest(t)
 			asset := &asset_entity.Asset{Name: "leak", Type: asset_entity.AssetTypeSSH, Status: asset_entity.StatusActive,
 				Config: fmt.Sprintf(`{"host":"h","port":22,"username":"u","auth_type":"key","agent_source_id":1,"agent_key_fingerprint":%q}`, testFingerprint())}
-			data := &BackupData{Assets: []*asset_entity.Asset{asset}}
+			data := &BackupData{Version: BackupFormatVersion, Assets: []*asset_entity.Asset{asset}}
 			_, err := Import(ctx, data, &ImportOptions{ImportAssets: true, Mode: "merge"}, nil)
 			So(err, ShouldNotBeNil)
 			So(err.Error(), ShouldContainSubstring, "畸形")
@@ -250,7 +263,7 @@ func TestImport_AgentSources_Precheck(t *testing.T) {
 		Convey("畸形来源字段：未知端点类型", func() {
 			ctx := setupBackupTest(t)
 			src := &ssh_agent_source_entity.SSHAgentSource{ID: 1, Name: "x", EndpointType: "banana", Endpoint: "whatever"}
-			data := &BackupData{AgentSources: []*ssh_agent_source_entity.SSHAgentSource{src}}
+			data := &BackupData{Version: BackupFormatVersion, AgentSources: []*ssh_agent_source_entity.SSHAgentSource{src}}
 			_, err := Import(ctx, data, &ImportOptions{ImportAssets: true, Mode: "merge"}, nil)
 			So(err, ShouldNotBeNil)
 		})
@@ -267,7 +280,7 @@ func TestImport_AgentSources_NoMergeByName(t *testing.T) {
 		src := &ssh_agent_source_entity.SSHAgentSource{ID: 50, Name: "work", EndpointType: "environment", Endpoint: "SSH_AUTH_SOCK"}
 		asset := &asset_entity.Asset{Name: "newbox", Type: asset_entity.AssetTypeSSH, Status: asset_entity.StatusActive,
 			Config: agentAssetConfig(50, testFingerprint())}
-		data := &BackupData{AgentSources: []*ssh_agent_source_entity.SSHAgentSource{src}, Assets: []*asset_entity.Asset{asset}}
+		data := &BackupData{Version: BackupFormatVersion, AgentSources: []*ssh_agent_source_entity.SSHAgentSource{src}, Assets: []*asset_entity.Asset{asset}}
 
 		_, err := Import(ctx, data, &ImportOptions{ImportAssets: true, Mode: "merge"}, nil)
 		So(err, ShouldBeNil)
@@ -332,6 +345,7 @@ func TestImport_AgentSources_Rollback(t *testing.T) {
 			ctx := setupBackupTest(t)
 			src := &ssh_agent_source_entity.SSHAgentSource{ID: 1, Name: "x", EndpointType: "environment", Endpoint: "SSH_AUTH_SOCK"}
 			data := &BackupData{
+				Version:      BackupFormatVersion,
 				AgentSources: []*ssh_agent_source_entity.SSHAgentSource{src},
 				Credentials:  []*BackupCredential{{PlainPassword: "secret"}},
 			}
@@ -352,7 +366,7 @@ func TestImport_AgentSources_Rollback(t *testing.T) {
 			assetX := createAgentAsset(t, ctx, "boxX", srcA)
 
 			dup := &ssh_agent_source_entity.SSHAgentSource{ID: 7, Name: "x", EndpointType: "environment", Endpoint: "SSH_AUTH_SOCK"}
-			data := &BackupData{AgentSources: []*ssh_agent_source_entity.SSHAgentSource{dup, {ID: 7, Name: "y", EndpointType: "environment", Endpoint: "SSH_AUTH_SOCK"}}}
+			data := &BackupData{Version: BackupFormatVersion, AgentSources: []*ssh_agent_source_entity.SSHAgentSource{dup, {ID: 7, Name: "y", EndpointType: "environment", Endpoint: "SSH_AUTH_SOCK"}}}
 
 			_, err := Import(ctx, data, &ImportOptions{ImportAssets: true, Mode: "replace"}, nil)
 			So(err, ShouldNotBeNil)

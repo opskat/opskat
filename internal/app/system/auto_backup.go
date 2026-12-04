@@ -3,7 +3,12 @@ package system
 import (
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
+	"sort"
+	"strings"
+	"time"
 
 	"github.com/cago-frame/cago/pkg/logger"
 	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
@@ -12,6 +17,7 @@ import (
 	"github.com/opskat/opskat/internal/app/i18n"
 	"github.com/opskat/opskat/internal/bootstrap"
 	"github.com/opskat/opskat/internal/service/auto_backup_svc"
+	"github.com/opskat/opskat/internal/service/backup_svc"
 	"github.com/opskat/opskat/internal/service/credential_svc"
 )
 
@@ -77,9 +83,14 @@ func (s *System) startAutoBackup() {
 	svc.Start(s.appCtx)
 }
 
-// notifyAutoBackupAvailability 在 WebDAV / GitHub 配置变化后通知前端刷新位置的可用性。
+// notifyAutoBackupAvailability 在 WebDAV / GitHub 配置变化后联动自动备份重调度，并通知前端刷新位置可用性。
 // Startup 之前没有前端在听，不发事件。
 func (s *System) notifyAutoBackupAvailability() {
+	if s.autoBackup != nil {
+		s.autoBackup.Reschedule()
+	} else if s.ctx != nil {
+		s.autoBackupService().Reschedule()
+	}
 	if s.ctx == nil && s.emit == nil {
 		return
 	}
@@ -127,7 +138,7 @@ func (s *System) SaveAutoBackupSettings(in AutoBackupSaveInput) error {
 	for _, t := range auto_backup_svc.Targets() {
 		byID[t.ID()] = t
 	}
-	settings := auto_backup_svc.Settings{LocalDir: in.LocalDir}
+	settings := auto_backup_svc.Settings{Enabled: in.Enabled, LocalDir: in.LocalDir}
 	for _, id := range in.Targets {
 		t, ok := byID[id]
 		if !ok {
@@ -186,6 +197,24 @@ func (s *System) SaveAutoBackupSettings(in AutoBackupSaveInput) error {
 	return nil
 }
 
+// SetAutoBackupLocalDir 只设置本地自动备份文件夹（设置页「存储位置」卡片选择文件夹时调用）。
+// 开关、勾选的位置、间隔、份数与密码保持不变，因此不受「至少选择一个备份位置」等整体校验约束：
+// 选文件夹是在配置一个位置，不是在修改自动备份方案。
+func (s *System) SetAutoBackupLocalDir(dir string) error {
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		return s.localizeAutoBackupErr(&auto_backup_svc.Error{Code: auto_backup_svc.ErrCodeFolderRequired})
+	}
+	if err := bootstrap.UpdateConfig(func(c *bootstrap.AppConfig) {
+		c.AutoBackupLocalDir = dir
+	}); err != nil {
+		return err
+	}
+	logger.Ctx(s.appCtx).Info("auto backup local dir saved")
+	s.autoBackupService().Reschedule()
+	return nil
+}
+
 // GetAutoBackupStatus 返回各位置的状态与可用性。
 func (s *System) GetAutoBackupStatus() (*AutoBackupStatus, error) {
 	cfg := bootstrap.GetConfig()
@@ -239,6 +268,82 @@ func (s *System) RequestAutoBackupCheck() {
 	s.autoBackupService().Nudge()
 }
 
+// LocalAutoBackupInfo 本地自动备份文件夹中的单个加密快照元数据。
+type LocalAutoBackupInfo struct {
+	Name      string `json:"name"`
+	Path      string `json:"path"`
+	Size      int64  `json:"size"`
+	UpdatedAt string `json:"updatedAt"`
+}
+
+// ListLocalAutoBackups 列出本地自动备份目录内的全部自动备份快照，按修改时间倒序排列。
+// 未配置目录或目录不存在时返回空切片而非报错。
+func (s *System) ListLocalAutoBackups() ([]*LocalAutoBackupInfo, error) {
+	cfg := bootstrap.GetConfig()
+	if cfg == nil {
+		return []*LocalAutoBackupInfo{}, nil
+	}
+	dir := strings.TrimSpace(cfg.AutoBackupLocalDir)
+	if dir == "" {
+		return []*LocalAutoBackupInfo{}, nil
+	}
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return []*LocalAutoBackupInfo{}, nil
+		}
+		return nil, err
+	}
+
+	type snapshotItem struct {
+		info    *LocalAutoBackupInfo
+		modTime time.Time
+		stamp   time.Time
+	}
+	var items []snapshotItem
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		stamp, ok := backup_svc.ParseAutoBackupName(entry.Name())
+		if !ok {
+			continue
+		}
+		fi, err := entry.Info()
+		if err != nil || !fi.Mode().IsRegular() {
+			continue
+		}
+		modTime := fi.ModTime().UTC()
+		items = append(items, snapshotItem{
+			info: &LocalAutoBackupInfo{
+				Name:      entry.Name(),
+				Path:      filepath.Join(dir, entry.Name()),
+				Size:      fi.Size(),
+				UpdatedAt: modTime.Format(time.RFC3339),
+			},
+			modTime: modTime,
+			stamp:   stamp,
+		})
+	}
+
+	sort.Slice(items, func(i, j int) bool {
+		if !items[i].modTime.Equal(items[j].modTime) {
+			return items[i].modTime.After(items[j].modTime)
+		}
+		if !items[i].stamp.Equal(items[j].stamp) {
+			return items[i].stamp.After(items[j].stamp)
+		}
+		return items[i].info.Name > items[j].info.Name
+	})
+
+	out := make([]*LocalAutoBackupInfo, len(items))
+	for i, item := range items {
+		out[i] = item.info
+	}
+	return out, nil
+}
+
 // SelectAutoBackupDirectory 打开系统目录选择对话框；取消时返回空字符串。
 func (s *System) SelectAutoBackupDirectory() (string, error) {
 	return wailsRuntime.OpenDirectoryDialog(s.ctx, wailsRuntime.OpenDialogOptions{
@@ -259,6 +364,10 @@ func (s *System) localizeAutoBackupErr(err error) error {
 		return fmt.Errorf("%s", i18n.Pick(s.Lang(), "请选择备份文件夹", "choose a folder"))
 	case auto_backup_svc.ErrCodeDisabled:
 		return fmt.Errorf("%s", i18n.Pick(s.Lang(), "自动备份未开启", "automatic backup is off"))
+	case auto_backup_svc.ErrCodeWebDAVMoveUnsupported:
+		return fmt.Errorf("%s", i18n.Pick(s.Lang(),
+			"这个 WebDAV 服务器不支持 MOVE，没法用来自动备份（手动备份和恢复不受影响）。请取消勾选 WebDAV，或换一个支持 MOVE 的服务器并重新测试连接。",
+			"This WebDAV server doesn't support MOVE, which automatic backup needs (manual backup and restore still work). Untick WebDAV, or switch to a server that supports MOVE and test the connection again."))
 	}
 	return err
 }

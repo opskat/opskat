@@ -464,3 +464,92 @@ func (h *databaseHandler) ApplyUpdateArgs(_ context.Context, a *asset_entity.Ass
 	}
 	return a.SetDatabaseConfig(cfg)
 }
+
+func (h *databaseHandler) VisitBackupRefs(a *asset_entity.Asset, fn BackupRefVisitor) error {
+	if a == nil || a.Config == "" {
+		return nil
+	}
+	cfg, err := a.GetDatabaseConfig()
+	if err != nil {
+		return err
+	}
+	changed := false
+	visitRef(BackupRefCredential, "credential_id", &cfg.CredentialID, fn, &changed)
+	visitRef(BackupRefAsset, "ssh_asset_id", &cfg.SSHAssetID, fn, &changed)
+	visitProxyChainRefs("proxy_chain", &cfg.ProxyChain, fn, &changed)
+	if !changed {
+		return nil
+	}
+	return a.SetDatabaseConfig(cfg)
+}
+
+func (h *databaseHandler) VisitBackupSecrets(_ context.Context, a *asset_entity.Asset, _ BackupCodecOptions, fn BackupSecretVisitor) error {
+	if a == nil || a.Config == "" {
+		return nil
+	}
+	cfg, err := a.GetDatabaseConfig()
+	if err != nil {
+		return err
+	}
+	changed := false
+	if err := visitSecretField(BackupSecret{Field: "password"}, &cfg.Password, fn, &changed); err != nil {
+		return err
+	}
+	if err := visitSecretField(BackupSecret{Field: "tls_key_pem"}, &cfg.TLSKeyPEM, fn, &changed); err != nil {
+		return err
+	}
+	if err := visitSecretField(BackupSecret{Field: "krb_password"}, &cfg.KrbPassword, fn, &changed); err != nil {
+		return err
+	}
+	if err := visitDriverOptionSecrets(cfg, fn, &changed); err != nil {
+		return err
+	}
+	if err := visitProxySecrets(cfg.Proxy, fn, &changed); err != nil {
+		return err
+	}
+	if err := visitProxyChainSecrets(cfg.ProxyChain, fn, &changed); err != nil {
+		return err
+	}
+	if !changed {
+		return nil
+	}
+	return a.SetDatabaseConfig(cfg)
+}
+
+// visitDriverOptionSecrets visits the password-typed driver_options the driver's descriptor
+// declares. When the driver is not registered (e.g. its extension is disabled or not yet
+// installed) the secret keys are unknown, so every string option is visited as Unclassified
+// and backup_svc classifies each value itself, instead of failing the backup or dropping the
+// non-secret options.
+func visitDriverOptionSecrets(cfg *asset_entity.DatabaseConfig, fn BackupSecretVisitor, changed *bool) error {
+	if len(cfg.DriverOptions) == 0 {
+		return nil
+	}
+	drv, err := dbregistry.Lookup(cfg.Driver)
+	if err != nil {
+		keys := make([]string, 0, len(cfg.DriverOptions))
+		for key := range cfg.DriverOptions {
+			keys = append(keys, key)
+		}
+		slices.Sort(keys)
+		for _, key := range keys {
+			keyChanged, visitErr := visitConfigMapString(cfg.DriverOptions, key, BackupSecret{Field: "driver_options." + key, Unclassified: true}, fn)
+			if visitErr != nil {
+				return visitErr
+			}
+			*changed = *changed || keyChanged
+		}
+		return nil
+	}
+	for _, f := range drv.Descriptor().DriverFields {
+		if f.Type != dbdriver.FieldTypePassword {
+			continue
+		}
+		keyChanged, visitErr := visitConfigMapString(cfg.DriverOptions, f.Key, BackupSecret{Field: "driver_options." + f.Key}, fn)
+		if visitErr != nil {
+			return visitErr
+		}
+		*changed = *changed || keyChanged
+	}
+	return nil
+}

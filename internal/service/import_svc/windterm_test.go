@@ -16,7 +16,7 @@ func TestWindTermWindowsKeyPath(t *testing.T) {
 	Convey("WindTerm 密钥路径按当前系统可用性处理", t, func() {
 		Convey("非 Windows 跳过 Windows 绝对密钥路径，回退 password", func() {
 			for _, p := range []string{`C:\Users\foo\.ssh\id_rsa`, `C:/Users/foo/.ssh/id_rsa`, `\\server\share\id_rsa`} {
-				entry := normalizeWindTermSession(windTermSession{Protocol: "SSH", Target: "10.0.0.1", IdentityFileWindows: p})
+				entry := normalizeWindTermSessionForOS(windTermSession{Protocol: "SSH", Target: "10.0.0.1", IdentityFileWindows: p}, runtime.GOOS)
 				if runtime.GOOS == "windows" {
 					So(entry.AuthType, ShouldEqual, asset_entity.AuthTypeKey)
 					So(len(entry.PrivateKeys), ShouldEqual, 1)
@@ -28,9 +28,30 @@ func TestWindTermWindowsKeyPath(t *testing.T) {
 		})
 
 		Convey("Unix 风格路径在任何系统都按 key 导入", func() {
-			entry := normalizeWindTermSession(windTermSession{Protocol: "SSH", Target: "10.0.0.1", IdentityFileWindows: "~/.ssh/id_rsa"})
+			entry := normalizeWindTermSessionForOS(windTermSession{Protocol: "SSH", Target: "10.0.0.1", IdentityFileWindows: "~/.ssh/id_rsa"}, runtime.GOOS)
 			So(entry.AuthType, ShouldEqual, asset_entity.AuthTypeKey)
 			So(len(entry.PrivateKeys), ShouldEqual, 1)
+		})
+
+		Convey("解析 macOS / Linux / 通用密钥路径及 target 中的用户名", func() {
+			data := []byte(`[
+  {"session.label":"mac-box","session.protocol":"SSH","session.target":"deploy@10.0.0.2","ssh.identityFilePath.macos":"~/.ssh/id_mac"},
+  {"session.label":"linux-box","session.protocol":"SSH","session.target":"10.0.0.3","ssh.identityFilePath.linux":"~/.ssh/id_linux"}
+]`)
+			sessions, err := parseWindTermSessions(data)
+			So(err, ShouldBeNil)
+			So(sessions, ShouldHaveLength, 2)
+
+			mac := normalizeWindTermSessionForOS(sessions[0], runtime.GOOS)
+			So(mac.Host, ShouldEqual, "10.0.0.2")
+			So(mac.Username, ShouldEqual, "deploy")
+			So(mac.AuthType, ShouldEqual, asset_entity.AuthTypeKey)
+			So(mac.PrivateKeys, ShouldHaveLength, 1)
+
+			lin := normalizeWindTermSessionForOS(sessions[1], runtime.GOOS)
+			So(lin.Host, ShouldEqual, "10.0.0.3")
+			So(lin.AuthType, ShouldEqual, asset_entity.AuthTypeKey)
+			So(lin.PrivateKeys, ShouldHaveLength, 1)
 		})
 	})
 }
@@ -68,7 +89,7 @@ func TestWindTermConfigParsing(t *testing.T) {
 		So(err, ShouldBeNil)
 		So(len(sessions), ShouldEqual, 2)
 
-		first := normalizeWindTermSession(sessions[0])
+		first := normalizeWindTermSessionForOS(sessions[0], runtime.GOOS)
 		So(first.Name, ShouldEqual, "CVM-CLD")
 		So(first.Host, ShouldEqual, "127.0.0.1")
 		So(first.Port, ShouldEqual, 22)
@@ -76,7 +97,7 @@ func TestWindTermConfigParsing(t *testing.T) {
 		So(first.AuthType, ShouldEqual, asset_entity.AuthTypePassword)
 		So(first.GroupID, ShouldEqual, "Dogyun")
 
-		second := normalizeWindTermSession(sessions[1])
+		second := normalizeWindTermSessionForOS(sessions[1], runtime.GOOS)
 		So(second.Name, ShouldEqual, "root@192.168.31.1:22")
 		So(second.Port, ShouldEqual, 22)
 		So(second.AuthType, ShouldEqual, asset_entity.AuthTypeKey)
@@ -85,7 +106,7 @@ func TestWindTermConfigParsing(t *testing.T) {
 	})
 }
 
-func TestPreviewWindTermConfig(t *testing.T) {
+func TestWindTermPreview(t *testing.T) {
 	ctx := context.Background()
 	assetRepo := &windTermAssetRepo{}
 	groupRepo := &windTermGroupRepo{}
@@ -98,7 +119,7 @@ func TestPreviewWindTermConfig(t *testing.T) {
   {"session.group":"Shell sessions","session.label":"Local","session.protocol":"Shell"}
 ]`)
 
-		preview, err := PreviewWindTermConfig(ctx, data)
+		preview, err := runPreview(ctx, SourceIDWindTerm, []SourceFile{{Name: "user.sessions", Content: data}})
 		So(err, ShouldBeNil)
 		So(len(preview.Items), ShouldEqual, 1)
 		So(preview.Items[0].Name, ShouldEqual, "K3S")
@@ -114,7 +135,7 @@ func TestPreviewWindTermConfig(t *testing.T) {
 	Convey("分组路径含空格时归一化，item.GroupID 必须能在 Groups 中命中", t, func() {
 		data := []byte(`[{"session.group":"Dogyun > 物理服务器","session.label":"K3S","session.protocol":"SSH","session.target":"127.0.0.1"}]`)
 
-		preview, err := PreviewWindTermConfig(ctx, data)
+		preview, err := runPreview(ctx, SourceIDWindTerm, []SourceFile{{Name: "user.sessions", Content: data}})
 		So(err, ShouldBeNil)
 		So(len(preview.Items), ShouldEqual, 1)
 		So(preview.Items[0].GroupID, ShouldEqual, "Dogyun>物理服务器")
@@ -131,8 +152,8 @@ func TestPreviewWindTermConfig(t *testing.T) {
 	})
 }
 
-func TestImportWindTermSelected(t *testing.T) {
-	ctx := context.Background()
+func TestWindTermImport(t *testing.T) {
+	ctx := testTxCtx()
 
 	Convey("WindTerm 导入", t, func() {
 		Convey("创建嵌套分组并导入 key 资产", func() {
@@ -146,7 +167,7 @@ func TestImportWindTermSelected(t *testing.T) {
   {"session.group":"Oracle","session.label":"Tokyo","session.protocol":"SSH","session.target":"tokyo.example.com"}
 ]`)
 
-			result, err := ImportWindTermSelected(ctx, data, []int{0}, ImportOptions{})
+			result, err := runImport(ctx, SourceIDWindTerm, []SourceFile{{Name: "user.sessions", Content: data}}, []int{0}, ImportOptions{})
 			So(err, ShouldBeNil)
 			So(result.Success, ShouldEqual, 1)
 			So(result.Failed, ShouldEqual, 0)
@@ -176,7 +197,7 @@ func TestImportWindTermSelected(t *testing.T) {
 			group_repo.RegisterGroup(groupRepo)
 
 			data := []byte(`[{"session.label":"Dup","session.protocol":"SSH","session.target":"dup.example.com"}]`)
-			result, err := ImportWindTermSelected(ctx, data, []int{0}, ImportOptions{})
+			result, err := runImport(ctx, SourceIDWindTerm, []SourceFile{{Name: "user.sessions", Content: data}}, []int{0}, ImportOptions{})
 			So(err, ShouldBeNil)
 			So(result.Skipped, ShouldEqual, 1)
 			So(len(assetRepo.assets), ShouldEqual, 1)
@@ -193,7 +214,7 @@ func TestImportWindTermSelected(t *testing.T) {
 			group_repo.RegisterGroup(groupRepo)
 
 			data := []byte(`[{"session.group":"Router","session.label":"Updated","session.protocol":"SSH","session.target":"dup.example.com","ssh.identityFilePath.windows":"~/.ssh/id_ed25519"}]`)
-			result, err := ImportWindTermSelected(ctx, data, []int{0}, ImportOptions{Overwrite: true})
+			result, err := runImport(ctx, SourceIDWindTerm, []SourceFile{{Name: "user.sessions", Content: data}}, []int{0}, ImportOptions{ConflictPolicy: ConflictPolicyOverwrite})
 			So(err, ShouldBeNil)
 			So(result.Success, ShouldEqual, 1)
 			So(assetRepo.assets[0].Name, ShouldEqual, "Updated")
@@ -219,7 +240,7 @@ func TestImportWindTermSelected(t *testing.T) {
 
 			// WindTerm 常态：session 只有 host/port/group，不携带任何密钥
 			data := []byte(`[{"session.label":"Updated","session.protocol":"SSH","session.target":"dup.example.com"}]`)
-			result, err := ImportWindTermSelected(ctx, data, []int{0}, ImportOptions{Overwrite: true})
+			result, err := runImport(ctx, SourceIDWindTerm, []SourceFile{{Name: "user.sessions", Content: data}}, []int{0}, ImportOptions{ConflictPolicy: ConflictPolicyOverwrite})
 			So(err, ShouldBeNil)
 			So(result.Success, ShouldEqual, 1)
 			cfg, err := assetRepo.assets[0].GetSSHConfig()
@@ -239,7 +260,7 @@ func TestImportWindTermSelected(t *testing.T) {
 			group_repo.RegisterGroup(groupRepo)
 
 			data := []byte(`[{"session.label":"Updated","session.protocol":"SSH","session.target":"dup.example.com"}]`)
-			result, err := ImportWindTermSelected(ctx, data, []int{0}, ImportOptions{Overwrite: true})
+			result, err := runImport(ctx, SourceIDWindTerm, []SourceFile{{Name: "user.sessions", Content: data}}, []int{0}, ImportOptions{ConflictPolicy: ConflictPolicyOverwrite})
 			So(err, ShouldBeNil)
 			So(result.Success, ShouldEqual, 1)
 			So(assetRepo.assets[0].GroupID, ShouldEqual, 7)

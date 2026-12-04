@@ -384,3 +384,62 @@ func (h *extensionHandler) decodeConfig(a *asset_entity.Asset) map[string]any {
 	}
 	return cfg
 }
+
+// defaultExtensionConnectionKey matches pkg/extension.HostConnectionConfigKey without
+// importing pkg/extension (see package-level comment on ExtensionTypeSpec).
+const defaultExtensionConnectionKey = "__opskat_connection"
+
+// VisitBackupRefs: an extension asset references other entities only through the proxy chain
+// of its host-owned connection config (its single SSH tunnel is the asset's SSHTunnelID column).
+// connectionKey is the Config key holding the host-owned connection config.
+func (h *extensionHandler) connectionKey() string {
+	if h.spec.Connection.ConfigKey == "" {
+		return defaultExtensionConnectionKey
+	}
+	return h.spec.Connection.ConfigKey
+}
+
+func (h *extensionHandler) VisitBackupRefs(a *asset_entity.Asset, fn BackupRefVisitor) error {
+	if a == nil || a.Config == "" {
+		return nil
+	}
+	var cfg map[string]any
+	if err := json.Unmarshal([]byte(a.Config), &cfg); err != nil {
+		return fmt.Errorf("decode extension config: %w", err)
+	}
+	changed, err := visitExtensionConnectionRefs(cfg, h.connectionKey(), fn)
+	if err != nil || !changed {
+		return err
+	}
+	return h.storeConfig(a, cfg)
+}
+
+func (h *extensionHandler) VisitBackupSecrets(_ context.Context, a *asset_entity.Asset, _ BackupCodecOptions, fn BackupSecretVisitor) error {
+	if a == nil || a.Config == "" {
+		return nil
+	}
+	var cfg map[string]any
+	if err := json.Unmarshal([]byte(a.Config), &cfg); err != nil {
+		return fmt.Errorf("decode extension config: %w", err)
+	}
+	changed := false
+	secretFields := sortedUnique(h.spec.SecretFields)
+	for _, field := range secretFields {
+		fieldChanged, err := visitConfigMapString(cfg, field, BackupSecret{Field: field}, fn)
+		if err != nil {
+			return err
+		}
+		changed = changed || fieldChanged
+	}
+	connChanged, err := visitExtensionConnectionMap(cfg, h.connectionKey(), fn)
+	if err != nil {
+		return err
+	}
+	if connChanged {
+		changed = true
+	}
+	if !changed {
+		return nil
+	}
+	return h.storeConfig(a, cfg)
+}
