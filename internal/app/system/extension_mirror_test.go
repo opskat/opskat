@@ -6,17 +6,36 @@ import (
 	"github.com/opskat/opskat/internal/bootstrap"
 )
 
-func TestExtensionMirrorDefaultsToGhcrIo(t *testing.T) {
-	initBootstrapForSystemTest(t)
-	if err := bootstrap.SaveConfig(&bootstrap.AppConfig{}); err != nil {
-		t.Fatalf("SaveConfig: %v", err)
-	}
-	s := New(t.Context(), SkillContent{})
-	if got := s.GetExtensionMirror(); got != "" {
-		t.Fatalf("stored mirror = %q, want empty (direct)", got)
-	}
-	if got := bootstrap.ExtensionRegistry(); got != "ghcr.io" {
-		t.Fatalf("effective registry = %q, want ghcr.io", got)
+// 未配置与显式清空走同一条回退：存下来的镜像为空，生效 registry 回到 ghcr.io。
+func TestExtensionMirrorEmptyFallsBackToGhcrIo(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		stored string
+		clear  bool
+	}{
+		{name: "unset config"},
+		{name: "explicitly cleared", stored: "ghcr.nju.edu.cn", clear: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			initBootstrapForSystemTest(t)
+			if err := bootstrap.SaveConfig(&bootstrap.AppConfig{ExtensionMirror: tc.stored}); err != nil {
+				t.Fatalf("SaveConfig: %v", err)
+			}
+			s := New(t.Context(), SkillContent{})
+			if tc.clear {
+				if err := s.SetExtensionMirror(""); err != nil {
+					t.Fatalf("SetExtensionMirror: %v", err)
+				}
+				if got := s.GetExtensionMirror(); got != "" {
+					t.Fatalf("stored mirror after clearing = %q, want empty", got)
+				}
+			} else if got := s.GetExtensionMirror(); got != "" {
+				t.Fatalf("stored mirror = %q, want empty (direct)", got)
+			}
+			if got := bootstrap.ExtensionRegistry(); got != "ghcr.io" {
+				t.Fatalf("effective registry = %q, want ghcr.io", got)
+			}
+		})
 	}
 }
 
@@ -40,20 +59,6 @@ func TestSetExtensionMirrorRoundTrips(t *testing.T) {
 		if got := bootstrap.ExtensionRegistry(); got != host {
 			t.Fatalf("effective registry = %q, want %q", got, host)
 		}
-	}
-}
-
-func TestSetExtensionMirrorEmptyResetsToDirect(t *testing.T) {
-	initBootstrapForSystemTest(t)
-	if err := bootstrap.SaveConfig(&bootstrap.AppConfig{ExtensionMirror: "ghcr.nju.edu.cn"}); err != nil {
-		t.Fatalf("SaveConfig: %v", err)
-	}
-	s := New(t.Context(), SkillContent{})
-	if err := s.SetExtensionMirror(""); err != nil {
-		t.Fatalf("SetExtensionMirror: %v", err)
-	}
-	if got := bootstrap.ExtensionRegistry(); got != "ghcr.io" {
-		t.Fatalf("effective registry = %q, want ghcr.io", got)
 	}
 }
 
