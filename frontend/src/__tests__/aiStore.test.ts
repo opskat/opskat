@@ -5,9 +5,16 @@ vi.mock("../i18n", () => ({
   default: { t: (key: string, fallback: string) => fallback || key },
 }));
 
-import { useAIStore, getAISendOnEnter, setAISendOnEnter } from "../stores/aiStore";
+import {
+  useAIStore,
+  getAISendOnEnter,
+  setAISendOnEnter,
+  loadLastSelectedModel,
+  resolveConversationSelection,
+} from "../stores/aiStore";
 import { useTabStore, type AITabMeta } from "../stores/tabStore";
-import { CreateConversation } from "../../wailsjs/go/ai/AI";
+import { CreateConversation, SetConversationModel } from "../../wailsjs/go/ai/AI";
+import { ai, conversation_entity } from "../../wailsjs/go/models";
 import {
   GetActiveAIProvider,
   ListConversations,
@@ -50,6 +57,12 @@ describe("aiStore", () => {
       tabStates: {},
       conversations: [],
       configured: false,
+      providers: [],
+      activeProviderId: 0,
+      pendingProviderByTab: {},
+      pendingModelByTab: {},
+      pendingReasoningByTab: {},
+      lastSelectedModel: null,
     });
   });
 
@@ -2742,5 +2755,222 @@ describe("stop while a tool does not respond", () => {
       "第二条",
     ]);
     expect(s.conversationStreaming[convId].pendingQueue.map((q) => q.text)).toEqual(["第一条"]);
+  });
+});
+
+describe("lastSelectedModel default selection", () => {
+  function makeProvider(overrides: Partial<ai.AIProviderInfo> & { id: number; name: string }) {
+    return ai.AIProviderInfo.createFrom({
+      type: "openai",
+      apiBase: "https://api.openai.com/v1",
+      apiKey: "sk-test",
+      model: "",
+      models: [],
+      maxOutputTokens: 0,
+      contextWindow: 0,
+      reasoningEnabled: false,
+      reasoningEffort: "none",
+      isActive: false,
+      extraHeaders: [],
+      ...overrides,
+    });
+  }
+
+  function makeConversation(overrides: Partial<conversation_entity.Conversation> & { ID: number }) {
+    return conversation_entity.Conversation.createFrom({
+      Title: "新对话",
+      ProviderType: "openai",
+      Model: "gpt-5",
+      ProviderID: 1,
+      ReasoningEffort: "none",
+      SessionData: "",
+      ExternalSessionID: "",
+      WorkDir: "",
+      Status: 1,
+      Createtime: 0,
+      Updatetime: 0,
+      ...overrides,
+    });
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    localStorage.clear();
+    useTabStore.setState({ tabs: [], activeTabId: null });
+    useAIStore.setState({
+      tabStates: {},
+      conversations: [],
+      conversationMessages: {},
+      conversationStreaming: {},
+      providers: [],
+      activeProviderId: 0,
+      pendingProviderByTab: {},
+      pendingModelByTab: {},
+      pendingReasoningByTab: {},
+      defaultReasoningEffort: "none",
+      lastSelectedModel: null,
+      sidebarTabs: [],
+      activeSidebarTabId: null,
+    });
+  });
+
+  it("safely parses valid localStorage entries and returns null for corrupted or malformed values", () => {
+    expect(loadLastSelectedModel()).toBeNull();
+
+    localStorage.setItem("ai_last_selected_model", "{bad json");
+    expect(loadLastSelectedModel()).toBeNull();
+
+    localStorage.setItem("ai_last_selected_model", JSON.stringify({ providerId: 0, model: "gpt-5" }));
+    expect(loadLastSelectedModel()).toBeNull();
+
+    localStorage.setItem("ai_last_selected_model", JSON.stringify({ providerId: 2, model: "  claude-opus-4-6  " }));
+    expect(loadLastSelectedModel()).toEqual({ providerId: 2, model: "claude-opus-4-6" });
+  });
+
+  it("persists lastSelectedModel on selectConversationProvider and ignores failed backend updates", async () => {
+    const openAI = makeProvider({
+      id: 1,
+      name: "OpenAI",
+      type: "openai_responses",
+      models: [ai.ProviderModelInput.createFrom({ id: "gpt-5", maxOutputTokens: 0, contextWindow: 0 })],
+    });
+    const anthropic = makeProvider({
+      id: 2,
+      name: "Anthropic",
+      type: "anthropic",
+      models: [ai.ProviderModelInput.createFrom({ id: "claude-opus-4-6", maxOutputTokens: 0, contextWindow: 0 })],
+    });
+    const conv = makeConversation({ ID: 10, ProviderID: 1, Model: "gpt-5" });
+
+    useAIStore.setState({ providers: [openAI, anthropic], conversations: [conv] });
+
+    vi.mocked(SetConversationModel).mockRejectedValueOnce(new Error("network fail"));
+    await useAIStore.getState().selectConversationProvider({
+      conversationId: 10,
+      hostTabId: "ai-10",
+      providerId: 2,
+      model: "claude-opus-4-6",
+    });
+    expect(useAIStore.getState().lastSelectedModel).toBeNull();
+    expect(localStorage.getItem("ai_last_selected_model")).toBeNull();
+
+    vi.mocked(SetConversationModel).mockResolvedValueOnce(undefined as any);
+    await useAIStore.getState().selectConversationProvider({
+      conversationId: 10,
+      hostTabId: "ai-10",
+      providerId: 2,
+      model: "claude-opus-4-6",
+    });
+    expect(useAIStore.getState().lastSelectedModel).toEqual({ providerId: 2, model: "claude-opus-4-6" });
+    expect(JSON.parse(localStorage.getItem("ai_last_selected_model")!)).toEqual({
+      providerId: 2,
+      model: "claude-opus-4-6",
+    });
+  });
+
+  it("resolves blank tab default from valid lastSelectedModel and falls back to first valid provider model when stale", () => {
+    const emptyProvider = makeProvider({ id: 1, name: "Empty", models: [] });
+    const openAI = makeProvider({
+      id: 2,
+      name: "OpenAI",
+      type: "openai_responses",
+      models: [
+        ai.ProviderModelInput.createFrom({ id: "gpt-5", maxOutputTokens: 0, contextWindow: 0 }),
+        ai.ProviderModelInput.createFrom({ id: "gpt-4o", maxOutputTokens: 0, contextWindow: 0 }),
+      ],
+    });
+    const anthropic = makeProvider({
+      id: 3,
+      name: "Anthropic",
+      type: "anthropic",
+      models: [ai.ProviderModelInput.createFrom({ id: "claude-sonnet-4-6", maxOutputTokens: 0, contextWindow: 0 })],
+    });
+
+    const baseState = {
+      providers: [emptyProvider, openAI, anthropic],
+      activeProviderId: 3,
+      conversations: [],
+      pendingProviderByTab: {},
+      pendingModelByTab: {},
+      pendingReasoningByTab: {},
+      defaultReasoningEffort: "none" as const,
+    };
+
+    // Valid lastSelectedModel wins over provider list order and legacy activeProviderId.
+    const fromLast = resolveConversationSelection(
+      { ...baseState, lastSelectedModel: { providerId: 3, model: "claude-sonnet-4-6" } },
+      null,
+      "sidebar-new"
+    );
+    expect(fromLast.providerId).toBe(3);
+    expect(fromLast.model).toBe("claude-sonnet-4-6");
+
+    // Stale model on existing provider falls back to first valid provider's first model.
+    const staleModel = resolveConversationSelection(
+      { ...baseState, lastSelectedModel: { providerId: 3, model: "deleted-model" } },
+      null,
+      "sidebar-new"
+    );
+    expect(staleModel.providerId).toBe(2);
+    expect(staleModel.model).toBe("gpt-5");
+
+    // Deleted provider falls back to first valid provider's first model.
+    const staleProvider = resolveConversationSelection(
+      { ...baseState, lastSelectedModel: { providerId: 99, model: "claude-sonnet-4-6" } },
+      null,
+      "sidebar-new"
+    );
+    expect(staleProvider.providerId).toBe(2);
+    expect(staleProvider.model).toBe("gpt-5");
+  });
+
+  it("applies lastSelectedModel to newly created conversations when backend CreateConversation returns a different default", async () => {
+    const openAI = makeProvider({
+      id: 1,
+      name: "OpenAI",
+      type: "openai_responses",
+      model: "gpt-5",
+      models: [ai.ProviderModelInput.createFrom({ id: "gpt-5", maxOutputTokens: 0, contextWindow: 0 })],
+      isActive: true,
+    });
+    const anthropic = makeProvider({
+      id: 2,
+      name: "Anthropic",
+      type: "anthropic",
+      model: "claude-sonnet-4-6",
+      models: [
+        ai.ProviderModelInput.createFrom({ id: "claude-sonnet-4-6", maxOutputTokens: 0, contextWindow: 0 }),
+        ai.ProviderModelInput.createFrom({ id: "claude-opus-4-6", maxOutputTokens: 0, contextWindow: 0 }),
+      ],
+    });
+    const tabId = "ai-new-500";
+
+    vi.mocked(CreateConversation).mockResolvedValue(
+      makeConversation({ ID: 500, ProviderID: 1, ProviderType: "openai_responses", Model: "gpt-5" })
+    );
+    vi.mocked(SetConversationModel).mockResolvedValue(undefined as any);
+    vi.mocked(SendAIMessage).mockResolvedValue(undefined as any);
+    vi.mocked(UpdateConversationTitle).mockResolvedValue(undefined as any);
+    // Keep ListConversations pending so we inspect the local conversation updated by createConversationForEmptyHost.
+    vi.mocked(ListConversations).mockReturnValue(new Promise(() => {}) as any);
+
+    useTabStore.setState({
+      tabs: [{ id: tabId, type: "ai", label: "新对话", meta: { type: "ai", conversationId: null, title: "新对话" } }],
+      activeTabId: tabId,
+    });
+    useAIStore.setState({
+      tabStates: { [tabId]: {} },
+      providers: [openAI, anthropic],
+      activeProviderId: 1,
+      lastSelectedModel: { providerId: 2, model: "claude-opus-4-6" },
+    });
+
+    await useAIStore.getState().sendToTab(tabId, "hello");
+
+    expect(SetConversationModel).toHaveBeenCalledWith(500, 2, "claude-opus-4-6");
+    const created = useAIStore.getState().conversations.find((c) => c.ID === 500);
+    expect(created?.ProviderID).toBe(2);
+    expect(created?.Model).toBe("claude-opus-4-6");
+    expect(created?.ProviderType).toBe("anthropic");
   });
 });
