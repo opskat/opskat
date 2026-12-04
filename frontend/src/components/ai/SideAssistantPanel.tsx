@@ -19,9 +19,10 @@ const MAIN_AREA_RESERVE = 360;
 interface SideAssistantPanelProps {
   collapsed: boolean;
   onToggle: () => void;
+  topBarHidden?: boolean;
 }
 
-export function SideAssistantPanel({ collapsed, onToggle }: SideAssistantPanelProps) {
+export function SideAssistantPanel({ collapsed, onToggle, topBarHidden = false }: SideAssistantPanelProps) {
   const isFullscreen = useFullscreen();
   const {
     sidebarTabs,
@@ -174,12 +175,12 @@ export function SideAssistantPanel({ collapsed, onToggle }: SideAssistantPanelPr
   return (
     <div
       ref={panelRef}
-      className="relative overflow-hidden shrink-0 transition-[width] duration-200"
+      className={cn("relative overflow-hidden shrink-0", !resizing && "transition-[width] duration-200")}
       style={{ width: collapsed ? 0 : width }}
     >
       <div
-        className="relative flex h-full shrink-0 flex-col border-l border-panel-divider bg-sidebar"
-        style={{ width }}
+        className="relative flex h-full w-full shrink-0 flex-col border-l border-panel-divider bg-sidebar"
+        style={collapsed ? { width } : undefined}
       >
         {!collapsed && (
           <div
@@ -189,10 +190,9 @@ export function SideAssistantPanel({ collapsed, onToggle }: SideAssistantPanelPr
         )}
         {resizing && <div className="fixed inset-0 z-50 cursor-col-resize" />}
 
-        <div
-          className={cn("w-full shrink-0", isFullscreen ? "h-0" : "h-8")}
-          style={{ "--wails-draggable": "drag" } as React.CSSProperties}
-        />
+        {topBarHidden && !isFullscreen && (
+          <div className="h-8 w-full shrink-0" style={{ "--wails-draggable": "drag" } as React.CSSProperties} />
+        )}
 
         <div className="relative">
           <SideAssistantHeader
@@ -201,6 +201,7 @@ export function SideAssistantPanel({ collapsed, onToggle }: SideAssistantPanelPr
             onNewChat={handleNewChat}
             onPromoteToTab={handlePromote}
             canPromote={activeConversationId != null}
+            showCollapse={topBarHidden}
           />
           {historyOpen && (
             <SideAssistantHistoryDropdown
@@ -215,7 +216,7 @@ export function SideAssistantPanel({ collapsed, onToggle }: SideAssistantPanelPr
         <div className="flex min-h-0 flex-1" data-ai-session-layout="rail-right">
           <div className="flex min-w-0 flex-1 flex-col">
             <SideAssistantContextBar
-              key={activeConversationId ?? "empty"}
+              key={activeSidebarTab?.id ?? activeConversationId ?? "empty"}
               conversationId={activeConversationId}
               sidebarTabId={activeSidebarTab?.id ?? null}
             />

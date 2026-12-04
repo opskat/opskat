@@ -10,7 +10,7 @@ import {
   DropdownMenuSeparator,
   Switch,
 } from "@opskat/ui";
-import { Check, ChevronDown, CircleDashed, Link2, X } from "lucide-react";
+import { Check, ChevronDown, Link2, X } from "lucide-react";
 import { useAIStore } from "@/stores/aiStore";
 import { useAssetStore } from "@/stores/assetStore";
 import { useTabStore } from "@/stores/tabStore";
@@ -46,53 +46,57 @@ export function LinkedAssetControl({ sidebarTabId }: { sidebarTabId: string | nu
   const tabLive = tab?.linkedTabId != null && tabs.some((wt) => wt.id === tab.linkedTabId);
   const syncing = !!tab?.syncTab;
   const syncTitle = syncing ? t("ai.sidebar.syncing") : undefined;
+  const fullName = tab?.linkedAssetName || "";
+  const shortName = fullName.includes(" / ") ? fullName.split(" / ").pop() || fullName : fullName;
 
   const bindToTab = (item: OpenTab) => bindTab(sidebarTabId, { workspaceTabId: item.tabId });
 
   const triggerLabel = bound
     ? syncTitle
-      ? `${tab?.linkedAssetName} · ${syncTitle}`
-      : tab?.linkedAssetName || undefined
+      ? `${fullName} · ${syncTitle}`
+      : fullName || undefined
     : t("ai.sidebar.linkedAsset.pickPlaceholder");
 
   return (
-    <div className="flex items-center gap-2" data-testid="linked-asset-chip">
+    <div className="flex shrink-0 items-center" data-testid="linked-asset-chip">
       <DropdownMenu modal={false}>
         <DropdownMenuTrigger asChild>
           <button
             type="button"
             data-testid="linked-asset-menu-trigger"
-            title={syncTitle}
+            title={syncTitle ?? (bound ? fullName || undefined : undefined)}
             aria-label={triggerLabel}
             className={cn(
-              "inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs",
+              "inline-flex h-6 shrink-0 items-center gap-1 rounded-md border px-1.5 text-[11px] leading-none transition-colors",
               bound
-                ? "border-primary/40 bg-primary/10 text-foreground"
-                : "border-border bg-muted/30 text-muted-foreground"
+                ? "border-primary/35 bg-primary/10 text-foreground hover:bg-primary/15"
+                : "border-dashed border-border/80 bg-transparent text-muted-foreground hover:border-border hover:bg-muted/40 hover:text-foreground"
             )}
           >
             {bound ? (
               <>
-                {syncing && <Link2 className="h-3 w-3 text-primary" />}
-                <span className={cn("h-1.5 w-1.5 rounded-full", tabLive ? "bg-success" : "bg-muted-foreground/50")} />
+                {syncing && <Link2 className="h-3 w-3 shrink-0 text-primary" />}
+                <span
+                  className={cn("h-1.5 w-1.5 shrink-0 rounded-full", tabLive ? "bg-success" : "bg-muted-foreground/50")}
+                />
                 <AssetIcon
                   assets={assets}
                   assetId={tab?.linkedAssetId}
                   fallbackType={tab?.linkedAssetType}
-                  className="h-3.5 w-3.5"
+                  className="h-3 w-3 shrink-0"
                 />
-                <span className="max-w-[140px] truncate">{tab?.linkedAssetName}</span>
+                <span className="max-w-[96px] truncate">{shortName}</span>
               </>
             ) : (
               <>
-                <CircleDashed className="h-3.5 w-3.5" />
-                <span className="max-w-[160px] truncate">{t("ai.sidebar.linkedAsset.pickPlaceholder")}</span>
+                <Link2 className="h-3 w-3 shrink-0 opacity-70" />
+                <span className="max-w-[84px] truncate">{t("ai.sidebar.linkedAsset.pickPlaceholder")}</span>
               </>
             )}
-            <ChevronDown className="h-3 w-3 opacity-60" />
+            <ChevronDown className="h-3 w-3 shrink-0 opacity-60" />
           </button>
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="start" className="min-w-[220px]" onCloseAutoFocus={(e) => e.preventDefault()}>
+        <DropdownMenuContent align="end" className="min-w-[220px]" onCloseAutoFocus={(e) => e.preventDefault()}>
           <DropdownMenuLabel className="px-2 py-1 text-[11px] font-semibold text-muted-foreground/70">
             {t("ai.sidebar.linkedAsset.openTabs")}
           </DropdownMenuLabel>

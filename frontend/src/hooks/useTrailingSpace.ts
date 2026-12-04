@@ -12,7 +12,7 @@ export function useTrailingSpace(ref: RefObject<HTMLElement | null>): number {
     const previous = ref.current?.previousElementSibling ?? null;
     const measure = () => {
       const start = (previous ?? parent).getBoundingClientRect().left;
-      setSpace(parent.getBoundingClientRect().right - start);
+      setSpace(Math.round(parent.getBoundingClientRect().right - start));
     };
     measure();
     const observer = new ResizeObserver(measure);
