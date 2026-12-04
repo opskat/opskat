@@ -56,11 +56,11 @@ func TestRegistry(t *testing.T) {
 		})
 
 		convey.Convey("Register and Get works", func() {
-			Register(&stubHandler{typ: "test", port: 9999})
+			stub := &stubHandler{typ: "test", port: 9999}
+			Register(stub)
 			h, ok := Get("test")
 			convey.So(ok, convey.ShouldBeTrue)
-			convey.So(h.Type(), convey.ShouldEqual, "test")
-			convey.So(h.DefaultPort(), convey.ShouldEqual, 9999)
+			convey.So(h, convey.ShouldEqual, stub)
 		})
 
 		convey.Convey("All returns handlers in stable type order", func() {
