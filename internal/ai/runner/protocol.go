@@ -5,7 +5,9 @@ import (
 	"strings"
 
 	cagoProvider "github.com/cago-frame/agents/provider"
+	cagoAnthropics "github.com/cago-frame/agents/provider/anthropics"
 	cagoOpenAI "github.com/cago-frame/agents/provider/openai"
+	cagoOpenAIResponse "github.com/cago-frame/agents/provider/openai_response"
 	"github.com/sashabaranov/go-openai"
 
 	"github.com/opskat/opskat/internal/pkg/netproxy"
@@ -117,9 +119,19 @@ func buildOpenAIProvider(opts ProviderOptions, headers map[string]string) (cagoP
 }
 
 func buildOpenAIResponsesProvider(opts ProviderOptions, headers map[string]string) (cagoProvider.Provider, error) {
-	return newOpenAIResponsesProvider(opts.Entity.APIBase, opts.APIKey, headers), nil
+	return cagoOpenAIResponse.NewProvider(cagoOpenAIResponse.Config{
+		BaseURL:    opts.Entity.APIBase,
+		APIKey:     opts.APIKey,
+		Headers:    headers,
+		HTTPClient: &http.Client{Transport: netproxy.Transport()},
+	}), nil
 }
 
 func buildAnthropicProvider(opts ProviderOptions, headers map[string]string) (cagoProvider.Provider, error) {
-	return newAnthropicProvider(opts.Entity.APIBase, opts.APIKey, headers), nil
+	return cagoAnthropics.NewProvider(cagoAnthropics.Config{
+		BaseURL:    opts.Entity.APIBase,
+		APIKey:     opts.APIKey,
+		Headers:    headers,
+		HTTPClient: &http.Client{Transport: netproxy.Transport()},
+	}), nil
 }
