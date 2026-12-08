@@ -361,6 +361,20 @@ func TestEventTranslator_Error(t *testing.T) {
 	})
 }
 
+func TestEventTranslator_Error_FlushesThinking(t *testing.T) {
+	Convey("思考中途出错：先发 thinking_done 再发 error，否则前端思考块一直停在「思考中」", t, func() {
+		out := drain(NewStreamTranslator(),
+			agent.Event{Kind: agent.EventThinkingDelta, Delta: "..."},
+			agent.Event{Kind: agent.EventError, Error: errors.New("overloaded")},
+		)
+		So(out, ShouldHaveLength, 3)
+		So(out[0].Type, ShouldEqual, "thinking")
+		So(out[1].Type, ShouldEqual, "thinking_done")
+		So(out[2].Type, ShouldEqual, "error")
+		So(out[2].Error, ShouldEqual, "overloaded")
+	})
+}
+
 func TestEventTranslator_Compacted(t *testing.T) {
 	Convey("EventCompacted → compacted（新 type）", t, func() {
 		out := drain(NewStreamTranslator(), agent.Event{Kind: agent.EventCompacted})
