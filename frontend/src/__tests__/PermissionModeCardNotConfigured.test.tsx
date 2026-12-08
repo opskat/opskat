@@ -1,7 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { PermissionModeCard } from "@/components/asset/PermissionModeCard";
-import { BUILTIN_LLM_REVIEWER } from "@/lib/commandReview";
 import { useAssetStore } from "@/stores/assetStore";
 import { useSettingsUiStore } from "@/stores/settingsUiStore";
 import { useTabStore } from "@/stores/tabStore";
@@ -31,7 +30,7 @@ describe("PermissionModeCard：审核器未配置", () => {
     vi.mocked(GetCommandReviewState).mockResolvedValue(notConfigured as never);
     useAssetStore.setState({ groups: [] });
     useTabStore.setState({ tabs: [], activeTabId: null });
-    useSettingsUiStore.setState({ activeTab: "ai", extensionDetail: null, focusSection: null });
+    useSettingsUiStore.setState({ activeTab: "ai", extensionDetail: null });
   });
 
   it.each(["assisted", "autopilot"])("%s 模式下提示审核器未配置，并能打开它的设置", async (mode) => {
@@ -49,33 +48,5 @@ describe("PermissionModeCard：审核器未配置", () => {
   it("默认模式下不提示", async () => {
     await renderCard("default");
     expect(screen.queryByTestId("permission-mode-reviewer-not-configured")).toBeNull();
-  });
-
-  it("内置 AI 审核器未配置时点击打开设置跳到 AI 设置的供应商区块而非扩展详情", async () => {
-    vi.mocked(GetCommandReviewState).mockResolvedValue({
-      reviewers: [
-        {
-          name: BUILTIN_LLM_REVIEWER,
-          displayName: "Built-in AI",
-          version: "builtin",
-          usable: true,
-          signed: true,
-          questions: [],
-        },
-      ],
-      selected: BUILTIN_LLM_REVIEWER,
-      active: BUILTIN_LLM_REVIEWER,
-      problem: "not_configured",
-    } as never);
-    useSettingsUiStore.setState({ activeTab: "about", extensionDetail: null, focusSection: null });
-
-    await renderCard("assisted");
-    const notice = screen.getByTestId("permission-mode-reviewer-not-configured");
-    fireEvent.click(within(notice).getByRole("button", { name: "commandReview.settings.openReviewerSettings" }));
-
-    expect(useSettingsUiStore.getState().activeTab).toBe("ai");
-    expect(useSettingsUiStore.getState().focusSection).toBe("ai-providers");
-    expect(useSettingsUiStore.getState().extensionDetail).toBeNull();
-    expect(useTabStore.getState().activeTabId).toBe("settings");
   });
 });

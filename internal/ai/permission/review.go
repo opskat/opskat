@@ -20,7 +20,8 @@ import (
 //   - 默认 / ask / read_only：原样保留，问人；
 //   - 辅助审批（assisted）：模型审核通过就放行，否则仍然问人；
 //   - Autopilot：模型审核通过就放行，否则直接拒绝，不等人；
-//   - 会话自动执行（auto）：除不可自动放行条件（skipReason 非空、删除确认）外，自动放行并记为 SourceSessionAutoAllow。
+//   - 会话自动执行（auto）：同样先交给模型审核，通过就放行、未通过直接拒绝（不打扰人）；没有可用审核器、
+//     审核失败或不送审时退回问人，删除确认始终问人——任何命令都不会未经审核就自动执行。
 //
 // 规则已经放行或拒绝的结果原样保留。需要审核的命令一次交给审核端口（见 Reviewer）；shell
 // 命令送审前先限长，并判断是否既解码又执行代码，是就不送审（见 reviewRequestFor）。
@@ -37,20 +38,10 @@ func applyReviews(ctx context.Context, reqs []PermissionRequest, results []aictx
 			continue
 		}
 		mode := resolveEffectiveMode(ctx, reqs[i].AssetID)
-		if mode == policyent.SessionPermissionModeAuto {
-			if reason := skipReason(r, reqs[i]); reason != "" {
-				logger.Ctx(ctx).Info("session auto mode kept confirmation for unreviewable command",
-					zap.Int64("assetID", reqs[i].AssetID), zap.String("assetType", reqs[i].AssetType), zap.String("reason", reason))
-				continue
-			}
-			if ApprovalKindFor(ctx, reqs[i].AssetID, ApprovalTypeFor(reqs[i].AssetType), reqs[i].Command) == ApprovalKindDelete {
-				logger.Ctx(ctx).Info("session auto mode kept confirmation for delete operation",
-					zap.Int64("assetID", reqs[i].AssetID), zap.String("assetType", reqs[i].AssetType))
-				continue
-			}
-			logger.Ctx(ctx).Info("permission allowed by session auto mode",
+		if mode == policyent.SessionPermissionModeAuto &&
+			ApprovalKindFor(ctx, reqs[i].AssetID, ApprovalTypeFor(reqs[i].AssetType), reqs[i].Command) == ApprovalKindDelete {
+			logger.Ctx(ctx).Info("session auto mode kept confirmation for delete operation",
 				zap.Int64("assetID", reqs[i].AssetID), zap.String("assetType", reqs[i].AssetType))
-			results[i] = aictx.CheckResult{Decision: aictx.Allow, DecisionSource: aictx.SourceSessionAutoAllow}
 			continue
 		}
 		if !reviewedMode(mode) {
@@ -140,14 +131,30 @@ func applyReview(ctx context.Context, req PermissionRequest, result aictx.CheckR
 
 	if info.Outcome == aictx.ReviewPass {
 		source := aictx.SourceAssistedAllow
-		if mode == policyent.PermissionModeAutopilot {
+		switch mode {
+		case policyent.PermissionModeAutopilot:
 			source = aictx.SourceAutopilotAllow
+		case policyent.SessionPermissionModeAuto:
+			source = aictx.SourceSessionAutoAllow
 		}
 		return aictx.CheckResult{Decision: aictx.Allow, DecisionSource: source, Review: info}
 	}
 	if mode == policyent.PermissionModeAssisted {
 		result.Review = info
 		return result
+	}
+	// 会话自动执行：只有审核明确不通过才直接拒绝；没有审核器、审核失败或不送审时退回问人。
+	if mode == policyent.SessionPermissionModeAuto {
+		if info.Outcome != aictx.ReviewReject {
+			result.Review = info
+			return result
+		}
+		return aictx.CheckResult{
+			Decision:       aictx.Deny,
+			DecisionSource: aictx.SourceSessionAutoDeny,
+			Message:        autopilotDenyMessage(ctx, info),
+			Review:         info,
+		}
 	}
 	return aictx.CheckResult{
 		Decision:       aictx.Deny,
@@ -159,7 +166,8 @@ func applyReview(ctx context.Context, req PermissionRequest, result aictx.CheckR
 
 // reviewedMode 判断这种权限模式下，原本要问人的命令会不会先交给模型审核。
 func reviewedMode(mode string) bool {
-	return mode == policyent.PermissionModeAssisted || mode == policyent.PermissionModeAutopilot
+	return mode == policyent.PermissionModeAssisted || mode == policyent.PermissionModeAutopilot ||
+		mode == policyent.SessionPermissionModeAuto
 }
 
 // ReviewsCommands 判断这台资产上原本要问人的命令会不会交给模型审核：生效的权限模式需要审核。
@@ -173,10 +181,8 @@ func ReviewsCommands(ctx context.Context, assetID int64) bool {
 func resolveEffectiveMode(ctx context.Context, assetID int64) string {
 	if sessionMode := aictx.GetSessionPermissionMode(ctx); sessionMode != "" {
 		asset, err := asset_svc.Asset().Get(ctx, assetID)
-		if err != nil || asset == nil {
-			if err != nil {
-				logger.Ctx(ctx).Warn("get asset for effective permission mode", zap.Int64("assetID", assetID), zap.Error(err))
-			}
+		if err != nil {
+			logger.Ctx(ctx).Warn("get asset for effective permission mode", zap.Int64("assetID", assetID), zap.Error(err))
 			return policyent.EffectiveSessionPermissionMode(sessionMode, policyent.PermissionModeDefault)
 		}
 		return policyent.EffectiveSessionPermissionMode(sessionMode, explicitPermissionModeOf(ctx, asset))
@@ -188,10 +194,8 @@ func resolveEffectiveMode(ctx context.Context, assetID int64) string {
 // 第一个设置了的；都没有就是默认。资产读取失败时按默认处理（问人），不会因此放宽。
 func resolvePermissionMode(ctx context.Context, assetID int64) string {
 	asset, err := asset_svc.Asset().Get(ctx, assetID)
-	if err != nil || asset == nil {
-		if err != nil {
-			logger.Ctx(ctx).Warn("get asset for permission mode", zap.Int64("assetID", assetID), zap.Error(err))
-		}
+	if err != nil {
+		logger.Ctx(ctx).Warn("get asset for permission mode", zap.Int64("assetID", assetID), zap.Error(err))
 		return policyent.PermissionModeDefault
 	}
 	return permissionModeOf(ctx, asset)
@@ -206,7 +210,7 @@ func splitAutopilotGrants(ctx context.Context, items []GrantItem) (rest []GrantI
 			asset, err := asset_svc.Asset().Get(ctx, item.AssetID)
 			if err != nil {
 				logger.Ctx(ctx).Warn("get asset for grant permission mode", zap.Int64("assetID", item.AssetID), zap.Error(err))
-			} else if asset != nil && effectivePermissionModeOf(ctx, asset) == policyent.PermissionModeAutopilot {
+			} else if effectivePermissionModeOf(ctx, asset) == policyent.PermissionModeAutopilot {
 				autopilot = append(autopilot, asset.Name)
 				continue
 			}
@@ -226,9 +230,6 @@ func autopilotGrantMessage(ctx context.Context, assets []string) string {
 
 // explicitPermissionModeOf 返回资产或其分组链上显式设置的权限模式；若均未设置返回空串（PermissionModeInherit）。
 func explicitPermissionModeOf(ctx context.Context, asset *asset_entity.Asset) string {
-	if asset == nil {
-		return policyent.PermissionModeDefault
-	}
 	if asset.PermissionMode != policyent.PermissionModeInherit {
 		return asset.PermissionMode
 	}

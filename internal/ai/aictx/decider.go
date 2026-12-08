@@ -26,7 +26,7 @@ var deciderSources = map[string][]string{
 	DeciderGrant:       {SourceGrantAllow, SourceGrantDeny},
 	DeciderAssisted:    {SourceAssistedAllow},
 	DeciderAutopilot:   {SourceAutopilotAllow, SourceAutopilotDeny},
-	DeciderSessionAuto: {SourceSessionAutoAllow},
+	DeciderSessionAuto: {SourceSessionAutoAllow, SourceSessionAutoDeny},
 	DeciderExecGate: {
 		SourceExecUnsupportedType, SourceExecGateBlocked, SourceExecPrecheckFailed,
 		SourceExecCanonicalizeError, SourceExecTypeMismatch, SourceExecResolveFailed,

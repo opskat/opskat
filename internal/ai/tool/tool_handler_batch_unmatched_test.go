@@ -42,7 +42,7 @@ func TestHandleBatchCommand_PropagatesUnmatchedSubCmds(t *testing.T) {
 	ctx := permission.WithPolicyChecker(context.Background(), checker)
 
 	_, err = handleBatchCommand(ctx, map[string]any{
-		"commands": `[{"asset":"web-1","command":"du -sh * | sort -hr | awk '{print $1}'"}]`,
+		"commands": `[{"asset":"web-1","command":"du -sh * | sort | awk '{print $1}'"}]`,
 	})
 	require.NoError(t, err)
 	require.Len(t, shown, 1)

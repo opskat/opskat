@@ -5,12 +5,7 @@ import { AlertTriangle, Sparkles } from "lucide-react";
 import { toast } from "sonner";
 import { notifySuccess } from "@/lib/notify";
 import { Segmented, type SegmentedOption } from "@/components/asset/fields";
-import {
-  BUILTIN_LLM_REVIEWER,
-  resolveInheritedPermissionMode,
-  type EffectivePermissionMode,
-  type PermissionMode,
-} from "@/lib/commandReview";
+import { resolveInheritedPermissionMode, type EffectivePermissionMode, type PermissionMode } from "@/lib/commandReview";
 import { openGroupDetail } from "@/lib/infoTab";
 import { useAssetStore } from "@/stores/assetStore";
 import { useSettingsUiStore } from "@/stores/settingsUiStore";
@@ -161,11 +156,6 @@ export function PermissionModeCard({ value, subject, parentGroupId, onChange }: 
               <button
                 type="button"
                 onClick={() => {
-                  if (notConfigured.name === BUILTIN_LLM_REVIEWER) {
-                    useSettingsUiStore.getState().openSettingsSection("ai", "ai-providers");
-                    openSettingsTab(t("nav.settings"), "ai");
-                    return;
-                  }
                   useSettingsUiStore.getState().openExtensionDetail(notConfigured.name);
                   openSettingsTab(t("nav.settings"));
                 }}

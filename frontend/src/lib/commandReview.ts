@@ -3,9 +3,6 @@ import type { TFunction } from "i18next";
 // 命令的模型审核（辅助审批 / Autopilot）在前端用到的类型与纯函数。
 // 取值与后端 internal/model/entity/policy/permission_mode.go、internal/ai/aictx/review.go 一致。
 
-/** 内置 AI 命令审核器的唯一标识，与后端 builtinllm.Name 一致。 */
-export const BUILTIN_LLM_REVIEWER = "builtin:llm";
-
 /** 资产 / 分组上的权限模式；空字符串表示沿用上级分组。 */
 export type PermissionMode = "" | "default" | "assisted" | "autopilot";
 /** 生效的权限模式（沿用已经解析过）。 */

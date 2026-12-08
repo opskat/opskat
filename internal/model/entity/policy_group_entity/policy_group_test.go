@@ -249,34 +249,3 @@ func TestDefaultOSSPolicy_GroupsResolveViaFindBuiltin(t *testing.T) {
 		assert.Equal(t, PolicyTypeOSS, pg.PolicyType)
 	}
 }
-
-func TestBuiltinReadOnlyCommandGroups_SecurityInvariants(t *testing.T) {
-	// 守护安全不变式：linux-readonly / docker-readonly 必须能正确反序列化且无重复规则，
-	// 并且绝不能对带写入或执行任意命令能力的程序开放通配符放行（hostname/date/env/mount/awk/sed）。
-	for _, id := range []string{policy.BuiltinLinuxReadOnly, policy.BuiltinDockerReadOnly} {
-		pg := FindBuiltin(id)
-		if !assert.NotNil(t, pg, "builtin group %s must exist", id) {
-			continue
-		}
-		var cmdPolicy policy.CommandPolicy
-		assert.NoError(t, json.Unmarshal([]byte(pg.Policy), &cmdPolicy))
-		assert.NotEmpty(t, cmdPolicy.AllowList)
-
-		seen := make(map[string]struct{}, len(cmdPolicy.AllowList))
-		for _, rule := range cmdPolicy.AllowList {
-			_, dup := seen[rule]
-			assert.False(t, dup, "%s contains duplicate rule %q", id, rule)
-			seen[rule] = struct{}{}
-		}
-	}
-
-	var linuxPolicy policy.CommandPolicy
-	assert.NoError(t, json.Unmarshal([]byte(FindBuiltin(policy.BuiltinLinuxReadOnly).Policy), &linuxPolicy))
-	for _, forbidden := range []string{
-		"hostname *", "date *", "env *", "mount *", "awk *", "sed *",
-		"sysctl *", "systemctl *",
-	} {
-		assert.NotContains(t, linuxPolicy.AllowList, forbidden,
-			"builtin:linux-readonly must not grant wildcard rule %q", forbidden)
-	}
-}

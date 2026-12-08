@@ -381,8 +381,13 @@ func TestResolveSessionPermissionMode(t *testing.T) {
 		runner.AIContext{PermissionMode: policy.SessionPermissionModeAssisted},
 	))
 
-	// 会话与 aiCtx 都未提供合法模式时回退全局默认
-	assert.Equal(t, bootstrap.DefaultAIPermissionMode(), resolveSessionPermissionMode(
+	// 会话与 aiCtx 都未提供合法模式时回退设置里的全局默认
+	_, err := bootstrap.LoadConfig(t.TempDir())
+	require.NoError(t, err)
+	require.NoError(t, bootstrap.UpdateConfig(func(c *bootstrap.AppConfig) {
+		c.DefaultAIPermissionMode = policy.SessionPermissionModeAsk
+	}))
+	assert.Equal(t, policy.SessionPermissionModeAsk, resolveSessionPermissionMode(
 		&conversation_entity.Conversation{},
 		runner.AIContext{PermissionMode: "invalid"},
 	))

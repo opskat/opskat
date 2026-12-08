@@ -123,15 +123,17 @@ func init() {
 				AllowList: []string{
 					// 文件与目录只读查看
 					"ls *", "cat *", "head *", "tail *",
-					"grep *", "egrep *", "fgrep *", "rg *",
+					"grep *", "egrep *", "fgrep *",
 					"zcat *", "zgrep *", "bzcat *", "xzcat *",
-					"find *", "tree *", "pwd *", "wc *",
+					"find *", "pwd *", "wc *",
 					"which *", "file *", "stat *",
 					"dirname *", "basename *", "realpath *", "readlink *",
-					// 管道文本处理与只读输出（不包含 awk / sed；输出重定向到真实文件由 shell AST 拦截）
-					"sort *", "uniq *", "cut *", "tr *", "column *", "numfmt *",
+					// 管道文本处理与只读输出（不包含 awk / sed；输出重定向到真实文件由 shell AST 拦截）。
+					// 能靠参数写文件或执行程序的不给通配：sort -o、uniq IN OUT、tree -o、xxd -r IN OUT、
+					// rg --pre、dmesg -C、docker compose config -o；sort / uniq / dmesg 只放行不带文件参数的写法。
+					"sort", "uniq", "uniq -c", "cut *", "tr *", "column *", "numfmt *",
 					"nl *", "rev *", "paste *", "comm *", "diff *", "cmp *",
-					"strings *", "hexdump *", "od *", "xxd *",
+					"strings *", "hexdump *", "od *",
 					"echo *", "printf *", "seq *",
 					// 身份与基础系统信息（hostname/date/env/mount 保留无 * 形式，防止写入或执行任意命令）
 					"whoami", "hostname", "hostname -f", "hostname -I", "hostname -i", "hostname -s",
@@ -141,7 +143,7 @@ func init() {
 					"df *", "du *", "free *",
 					"mount", "mount -l", "findmnt *", "lsblk *", "blkid *",
 					"lvs *", "vgs *", "pvs *",
-					"dmesg *", "lscpu *", "lsmem *", "lspci *", "lsusb *",
+					"dmesg", "dmesg -T", "lscpu *", "lsmem *", "lspci *", "lsusb *",
 					"sysctl -a", "sysctl -n *",
 					// 进程、网络与服务状态
 					"ps *", "top -b -n 1 *",
@@ -243,7 +245,7 @@ func init() {
 					"docker info *", "docker version *", "docker system df *",
 					"docker network ls *", "docker network inspect *",
 					"docker volume ls *", "docker volume inspect *",
-					"docker compose ps *", "docker compose logs *", "docker compose config *",
+					"docker compose ps *", "docker compose logs *",
 				},
 			}),
 		},

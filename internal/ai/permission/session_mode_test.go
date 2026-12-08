@@ -61,7 +61,7 @@ func TestBuiltinReadOnlyExpansion_PipelinesAndSafetyInvariants(t *testing.T) {
 	}, nil).AnyTimes()
 
 	allowed := []string{
-		"du -sh /* 2>/dev/null | sort -hr | head -n 20",
+		"du -sh /* 2>/dev/null | sort | head -n 20",
 		"df -hT && lsblk -f && findmnt -D",
 		"systemctl list-units --type=service",
 		"systemctl list-unit-files --state=enabled && systemctl is-active nginx && systemctl is-enabled nginx && systemctl show nginx -p ActiveState",
@@ -69,11 +69,11 @@ func TestBuiltinReadOnlyExpansion_PipelinesAndSafetyInvariants(t *testing.T) {
 		"zgrep -i error /var/log/app.log.gz | nl | tail -n 20",
 		"hostname && hostname -f && hostname -I && hostname -i && hostname -s",
 		"uptime -p && id -u && pwd -P && nproc && lscpu && lsmem && lspci && lsusb && getconf PAGE_SIZE",
-		"sysctl -a && sysctl -n vm.swappiness && mount && mount -l && dmesg -T | tail -n 50",
-		"tree -L 2 /etc && lvs && vgs && pvs",
+		"sysctl -a && sysctl -n vm.swappiness && mount && mount -l && dmesg -T | tail -n 50 && dmesg | grep -i oom",
+		"lvs && vgs && pvs",
 		"echo hello | tr a-z A-Z | rev",
 		"docker system df -v",
-		"docker info --format '{{json .}}' && docker version --format '{{.Server.Version}}' && docker compose config --services",
+		"docker info --format '{{json .}}' && docker version --format '{{.Server.Version}}'",
 	}
 	for _, cmd := range allowed {
 		t.Run("allow/"+cmd, func(t *testing.T) {
@@ -94,6 +94,14 @@ func TestBuiltinReadOnlyExpansion_PipelinesAndSafetyInvariants(t *testing.T) {
 		"sysctl -w vm.swappiness=10",
 		"docker system prune -f",
 		"systemctl restart nginx",
+		// 能靠参数写文件或执行程序：不能因为程序名在只读组里就放行
+		"sort -o /etc/passwd /tmp/x",
+		"uniq /tmp/a /etc/hosts",
+		"tree -o /etc/crontab /",
+		"xxd -r /tmp/a /usr/bin/ls",
+		"rg --pre /tmp/evil.sh x /",
+		"dmesg -C",
+		"docker compose config -o /etc/passwd",
 	}
 	for _, cmd := range mustConfirm {
 		t.Run("need_confirm/"+cmd, func(t *testing.T) {
@@ -114,7 +122,7 @@ func TestUnmatchedSubCmds_DiagnosticsAndPropagation(t *testing.T) {
 	mockAsset.EXPECT().Find(gomock.Any(), int64(1)).Return(linuxReadOnlySSHAsset(1, "", 0), nil).AnyTimes()
 
 	t.Run("mixed pipeline reports only unmatched sub-commands", func(t *testing.T) {
-		cmd := "du -sh * | sort -hr | awk '{print $1}'"
+		cmd := "du -sh * | sort | awk '{print $1}'"
 		res := CheckPermission(ctx, asset_entity.AssetTypeSSH, 1, cmd)
 		assert.Equal(t, aictx.NeedConfirm, res.Decision)
 		assert.Equal(t, []string{"awk '{print $1}'"}, res.UnmatchedSubCmds)
@@ -134,7 +142,7 @@ func TestUnmatchedSubCmds_DiagnosticsAndPropagation(t *testing.T) {
 	})
 
 	t.Run("handleConfirm propagates UnmatchedSubCmds to ApprovalItem and round-trips through wire structs", func(t *testing.T) {
-		cmd := "du -sh * | sort -hr | awk '{print $1}'"
+		cmd := "du -sh * | sort | awk '{print $1}'"
 		var shown []ApprovalItem
 		checker := NewCommandPolicyChecker(func(_ context.Context, _ string, items []ApprovalItem) ApprovalResponse {
 			shown = items
@@ -327,7 +335,7 @@ func TestSessionPermissionMode_ReadOnlyAssistedAutoAndCeilings(t *testing.T) {
 		assert.Equal(t, aictx.SourceAutopilotDeny, r4.DecisionSource)
 	})
 
-	t.Run("auto allows normal writes with SourceSessionAutoAllow, keeps Deny/unparseable/piped/secret/delete/ceilings safe", func(t *testing.T) {
+	t.Run("auto sends writes to the reviewer (reject → Deny), keeps Deny/unparseable/piped/secret/delete/ceilings safe", func(t *testing.T) {
 		ctx, mockAsset, groups := setupPolicyTest(t)
 		groups.groups[10] = &group_entity.Group{ID: 10, ParentID: 20}
 		groups.groups[20] = &group_entity.Group{ID: 20, PermissionMode: policyent.PermissionModeDefault}
@@ -342,16 +350,18 @@ func TestSessionPermissionMode_ReadOnlyAssistedAutoAndCeilings(t *testing.T) {
 		autoCtx := aictx.WithSessionPermissionMode(ctx, policyent.SessionPermissionModeAuto)
 		f := registerFakeReviewer(t, reviewReject)
 
-		// Unset ceiling: allow-listed stays SourcePolicyAllow, writes become SourceSessionAutoAllow
+		// Unset ceiling: allow-listed stays SourcePolicyAllow; writes go to the reviewer, a rejection blocks without asking
 		readRes := CheckPermission(autoCtx, asset_entity.AssetTypeSSH, 1, "ls -la")
 		assert.Equal(t, aictx.Allow, readRes.Decision)
 		assert.Equal(t, aictx.SourcePolicyAllow, readRes.DecisionSource)
 
 		writeRes := CheckPermission(autoCtx, asset_entity.AssetTypeSSH, 1, writeCmd)
-		assert.Equal(t, aictx.Allow, writeRes.Decision)
-		assert.Equal(t, aictx.SourceSessionAutoAllow, writeRes.DecisionSource)
-		assert.Empty(t, f.calls)
-		assert.False(t, ReviewsCommands(autoCtx, 1))
+		assert.Equal(t, aictx.Deny, writeRes.Decision)
+		assert.Equal(t, aictx.SourceSessionAutoDeny, writeRes.DecisionSource)
+		require.NotNil(t, writeRes.Review)
+		assert.Equal(t, policyent.SessionPermissionModeAuto, writeRes.Review.Mode)
+		assert.Len(t, f.calls, 1)
+		assert.True(t, ReviewsCommands(autoCtx, 1))
 
 		// DenyList still hard-denies in auto mode
 		denyRes := CheckPermission(autoCtx, asset_entity.AssetTypeSSH, 1, "rm -rf /")
@@ -399,6 +409,32 @@ func TestSessionPermissionMode_ReadOnlyAssistedAutoAndCeilings(t *testing.T) {
 
 		// Asset lookup error fails closed to read_only (does NOT auto-allow)
 		assert.Equal(t, aictx.NeedConfirm, CheckPermission(autoCtx, asset_entity.AssetTypeSSH, 999, writeCmd).Decision)
+	})
+
+	t.Run("auto runs a write only when the reviewer passes it; no reviewer or a failed review asks the user", func(t *testing.T) {
+		ctx, mockAsset, _ := setupPolicyTest(t)
+		mockAsset.EXPECT().Find(gomock.Any(), int64(1)).Return(linuxReadOnlySSHAsset(1, "", 0), nil).AnyTimes()
+		autoCtx := aictx.WithSessionPermissionMode(ctx, policyent.SessionPermissionModeAuto)
+
+		f := registerFakeReviewer(t, reviewPass)
+		pass := CheckPermission(autoCtx, asset_entity.AssetTypeSSH, 1, writeCmd)
+		assert.Equal(t, aictx.Allow, pass.Decision)
+		assert.Equal(t, aictx.SourceSessionAutoAllow, pass.DecisionSource)
+		assert.Len(t, f.calls, 1)
+
+		registerFakeReviewer(t, reviewFail)
+		failed := CheckPermission(autoCtx, asset_entity.AssetTypeSSH, 1, writeCmd)
+		assert.Equal(t, aictx.NeedConfirm, failed.Decision)
+		require.NotNil(t, failed.Review)
+		assert.Equal(t, aictx.ReviewFail, failed.Review.Outcome)
+
+		orig := reviewer
+		SetReviewer(nil)
+		t.Cleanup(func() { SetReviewer(orig) })
+		noReviewer := CheckPermission(autoCtx, asset_entity.AssetTypeSSH, 1, writeCmd)
+		assert.Equal(t, aictx.NeedConfirm, noReviewer.Decision)
+		require.NotNil(t, noReviewer.Review)
+		assert.Equal(t, aictx.ReviewReasonNoReviewer, noReviewer.Review.Reason)
 	})
 
 	t.Run("auto mode never auto-allows reading generic secret_value", func(t *testing.T) {

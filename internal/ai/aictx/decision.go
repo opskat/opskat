@@ -21,7 +21,8 @@ const (
 	SourceAssistedAllow    = "assisted_allow"     // 辅助审批：模型审核通过，自动放行
 	SourceAutopilotAllow   = "autopilot_allow"    // Autopilot：模型审核通过，自动放行
 	SourceAutopilotDeny    = "autopilot_deny"     // Autopilot：模型审核未通过或审核失败，直接拒绝
-	SourceSessionAutoAllow = "session_auto_allow" // 会话自动执行模式：未命中拒绝规则与不可自动放行条件，自动放行
+	SourceSessionAutoAllow = "session_auto_allow" // 会话自动执行模式：模型审核通过，自动放行
+	SourceSessionAutoDeny  = "session_auto_deny"  // 会话自动执行模式：模型审核未通过，直接拒绝
 )
 
 // 统一 exec 的短路来源：命令在触达权限检查之前就已经确定不会执行。

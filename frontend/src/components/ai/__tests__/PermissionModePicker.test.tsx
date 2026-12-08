@@ -61,8 +61,8 @@ describe("PermissionModePicker", () => {
     vi.mocked(GetCommandReviewState).mockResolvedValue(
       command_review_svc.State.createFrom({
         reviewers: [],
-        selected: "builtin:llm",
-        active: "builtin:llm",
+        selected: "jev",
+        active: "jev",
         problem: "",
       })
     );
