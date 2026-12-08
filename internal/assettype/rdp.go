@@ -75,10 +75,10 @@ func (h *rdpHandler) ApplyCreateArgs(_ context.Context, a *asset_entity.Asset, a
 		cfg.Clipboard = true
 	}
 	if cfg.Width == 0 {
-		cfg.Width = 1280
+		cfg.Width = asset_entity.RDPDefaultWidth
 	}
 	if cfg.Height == 0 {
-		cfg.Height = 720
+		cfg.Height = asset_entity.RDPDefaultHeight
 	}
 	if password := ArgString(args, "password"); password != "" {
 		encrypted, err := credential_svc.Default().Encrypt(password)
@@ -142,6 +142,48 @@ func (h *rdpHandler) ApplyUpdateArgs(_ context.Context, a *asset_entity.Asset, a
 	}
 	if err := applyProxyChainArg(a, args, &cfg.ProxyChain, &cfg.SSHAssetID); err != nil {
 		return err
+	}
+	return a.SetRDPConfig(cfg)
+}
+
+func (h *rdpHandler) VisitBackupRefs(a *asset_entity.Asset, fn BackupRefVisitor) error {
+	if a == nil || a.Config == "" {
+		return nil
+	}
+	cfg, err := a.GetRDPConfig()
+	if err != nil {
+		return err
+	}
+	changed := false
+	visitRef(BackupRefCredential, "credential_id", &cfg.CredentialID, fn, &changed)
+	visitRef(BackupRefAsset, "ssh_asset_id", &cfg.SSHAssetID, fn, &changed)
+	visitProxyChainRefs("proxy_chain", &cfg.ProxyChain, fn, &changed)
+	if !changed {
+		return nil
+	}
+	return a.SetRDPConfig(cfg)
+}
+
+func (h *rdpHandler) VisitBackupSecrets(_ context.Context, a *asset_entity.Asset, _ BackupCodecOptions, fn BackupSecretVisitor) error {
+	if a == nil || a.Config == "" {
+		return nil
+	}
+	cfg, err := a.GetRDPConfig()
+	if err != nil {
+		return err
+	}
+	changed := false
+	if err := visitSecretField(BackupSecret{Field: "password"}, &cfg.Password, fn, &changed); err != nil {
+		return err
+	}
+	if err := visitProxySecrets(cfg.Proxy, fn, &changed); err != nil {
+		return err
+	}
+	if err := visitProxyChainSecrets(cfg.ProxyChain, fn, &changed); err != nil {
+		return err
+	}
+	if !changed {
+		return nil
 	}
 	return a.SetRDPConfig(cfg)
 }

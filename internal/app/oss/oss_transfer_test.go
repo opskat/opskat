@@ -29,17 +29,25 @@ func TestOSSCancelTransferInvokesRegisteredCancelFunc(t *testing.T) {
 	// OSSCancelTransfer 只管调用 CancelFunc。
 }
 
-// TestOSSCancelTransferUnknownIDIsNoop 未命中的 transferID(已终结或从未存在)视为幂等 no-op，不报错。
-func TestOSSCancelTransferUnknownIDIsNoop(t *testing.T) {
-	o := &OSS{}
-	err := o.OSSCancelTransfer("does-not-exist")
-	assert.NoError(t, err)
-}
-
-func TestOSSCancelTransferValidatesEmptyID(t *testing.T) {
-	o := &OSS{}
-	err := o.OSSCancelTransfer("")
-	assert.Error(t, err)
+// 取消传输的输入边界：空 transferID 是调用方错误，未命中的 transferID（已终结或从未存在）
+// 视为幂等 no-op，不报错。
+func TestOSSCancelTransferValidatesTheID(t *testing.T) {
+	for name, tc := range map[string]struct {
+		id      string
+		wantErr bool
+	}{
+		"empty id":   {id: "", wantErr: true},
+		"unknown id": {id: "does-not-exist", wantErr: false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := (&OSS{}).OSSCancelTransfer(tc.id)
+			if tc.wantErr {
+				assert.Error(t, err)
+				return
+			}
+			assert.NoError(t, err)
+		})
+	}
 }
 
 func TestOSSStartTransferRunsPendingWorkExactlyOnce(t *testing.T) {

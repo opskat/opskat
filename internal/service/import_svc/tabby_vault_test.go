@@ -86,6 +86,27 @@ func TestDecryptTabbyVault(t *testing.T) {
 			_, err = decryptTabbyVault(&tabbyStoredVault{}, "test")
 			So(err, ShouldNotBeNil)
 		})
+
+		Convey("畸形 IV 长度返回错误而不 Panic", func() {
+			vault := tabbyVault{
+				Secrets: []tabbySecret{
+					{Type: "ssh:password", Key: json.RawMessage(`"uuid-1"`), Value: "secret"},
+				},
+			}
+			plaintext, _ := json.Marshal(vault)
+			valid := encryptForTest(string(plaintext), "pass")
+
+			for _, badIV := range []string{"", "abcd", "00112233445566778899aabbccddeeff0011"} {
+				malformed := *valid
+				malformed.IV = badIV
+				var decryptErr error
+				So(func() {
+					_, decryptErr = decryptTabbyVault(&malformed, "pass")
+				}, ShouldNotPanic)
+				So(decryptErr, ShouldNotBeNil)
+				So(decryptErr.Error(), ShouldContainSubstring, "IV")
+			}
+		})
 	})
 }
 

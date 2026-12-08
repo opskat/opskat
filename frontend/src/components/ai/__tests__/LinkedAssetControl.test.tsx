@@ -123,4 +123,17 @@ describe("LinkedAssetControl", () => {
     const tab = useAIStore.getState().sidebarTabs.find((t) => t.id === "s1");
     expect(tab?.linkedAssetId).toBeUndefined();
   });
+
+  it("displays the final path segment in the compact chip while keeping full name in title", () => {
+    useTabStore.setState({
+      tabs: [terminalTab("t42", "infra / prod / web-node-01", 42, "infra / prod / web-node-01")],
+      activeTabId: "t42",
+    });
+    useAIStore.getState().bindSidebarTab("s1", { workspaceTabId: "t42" });
+    render(<LinkedAssetControl sidebarTabId="s1" />);
+    const trigger = screen.getByTestId("linked-asset-menu-trigger");
+    expect(trigger).toHaveTextContent("web-node-01");
+    expect(trigger).not.toHaveTextContent("infra / prod");
+    expect(trigger).toHaveAttribute("title", "infra / prod / web-node-01");
+  });
 });

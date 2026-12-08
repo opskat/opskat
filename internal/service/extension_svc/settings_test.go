@@ -23,6 +23,7 @@ import (
 	"github.com/opskat/opskat/internal/repository/extension_state_repo"
 	"github.com/opskat/opskat/internal/service/credential_svc"
 	"github.com/opskat/opskat/pkg/extension"
+	"github.com/opskat/opskat/pkg/extension/extensiontest"
 	"github.com/opskat/opskat/pkg/extmanifest"
 	"github.com/opskat/opskat/pkg/extwire"
 )
@@ -71,7 +72,7 @@ func newSettingsFixture(t *testing.T) *settingsFixture {
 		}}}},
 	})
 
-	mgr := extension.NewManager(dir, func(string) extension.HostProvider {
+	mgr := extensiontest.NewManager(t, dir, func(string) extension.HostProvider {
 		return extension.NewDefaultHostProvider(extension.DefaultHostConfig{Logger: zap.NewNop()})
 	}, extension.NewContributionRegistry(append(extreg.Points(), SettingsPoint())...), zap.NewNop())
 	repo := extension_settings_repo.NewExtensionSettings()

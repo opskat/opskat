@@ -106,6 +106,22 @@ interface EditTarget {
   draft: AIChatInputDraft;
 }
 
+interface ResendTarget {
+  conversationId: number;
+  messageIndex: number;
+  content: string;
+}
+
+function hasSubsequentConversation(messages: ChatMessage[], index: number): boolean {
+  for (let i = index + 1; i < messages.length; i++) {
+    const m = messages[i];
+    if (m.content.trim().length > 0 || (m.blocks && m.blocks.length > 0) || m.streaming) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /** Split blocks into segments: consecutive non-approval blocks form a 'bubble' segment,
  *  each pending approval block becomes its own 'approval' segment.
  *  Resolved (non-pending) approval blocks are skipped so surrounding content merges into one bubble. */
@@ -209,6 +225,7 @@ export function AIChatContent({
   );
 
   const [regenerateTarget, setRegenerateTarget] = useState<number | null>(null);
+  const [resendTarget, setResendTarget] = useState<ResendTarget | null>(null);
   const [localEditTarget, setLocalEditTarget] = useState<EditTarget | null>(null);
   const [empty, setEmpty] = useState(true);
   const bottomRef = useRef<HTMLDivElement>(null);
@@ -482,6 +499,39 @@ export function AIChatContent({
     [conversationId, setSidebarTabEditTarget, sideTabId]
   );
 
+  const executeResend = useCallback(
+    (index: number, content: string) => {
+      if (conversationId == null || !content.trim()) return;
+      resetEditMode({ clearDraft: true });
+      enableScrollFollow();
+      void editAndResendConversation(conversationId, index, content);
+    },
+    [conversationId, editAndResendConversation, enableScrollFollow, resetEditMode]
+  );
+
+  const handleResendMessage = useCallback(
+    (index: number, msg: ChatMessage) => {
+      if (conversationId == null || msg.role !== "user" || !msg.content.trim()) return;
+      // 直接从 store 读取最新消息列表，避免依赖 messages 破坏 UserMessage 的 memo 稳定性。
+      const currentMessages = useAIStore.getState().conversationMessages[conversationId] || EMPTY_MESSAGES;
+      if (hasSubsequentConversation(currentMessages, index)) {
+        setResendTarget({ conversationId, messageIndex: index, content: msg.content });
+        return;
+      }
+      executeResend(index, msg.content);
+    },
+    [conversationId, executeResend]
+  );
+
+  const confirmResend = () => {
+    if (resendTarget !== null) {
+      if (resendTarget.conversationId === conversationId) {
+        executeResend(resendTarget.messageIndex, resendTarget.content);
+      }
+      setResendTarget(null);
+    }
+  };
+
   // 草稿写回侧边态。useCallback 提供稳定引用，否则 AIChatInput memo 失效，
   // 父组件每次流式重渲染都会让输入框跟着重渲染。
   const handleDraftChange = useCallback(
@@ -535,7 +585,7 @@ export function AIChatContent({
               return (
                 <div key={key} className="text-sm" style={cvStyle}>
                   {msg.role === "user" ? (
-                    <UserMessage msg={msg} index={i} onEdit={handleEditMessage} />
+                    <UserMessage msg={msg} index={i} onEdit={handleEditMessage} onResend={handleResendMessage} />
                   ) : (
                     <AssistantMessage msg={msg} index={i} sending={sending} onRegenerate={handleRegenerate} />
                   )}
@@ -656,7 +706,7 @@ export function AIChatContent({
                         : `${formatModKey("Enter")} ${t("ai.sendShortcutHint")}`}
                     </span>
                   )}
-                  {sending ? (
+                  {sending && !editTarget ? (
                     <Button
                       size="icon"
                       variant="destructive"
@@ -692,6 +742,17 @@ export function AIChatContent({
           confirmText={t("action.confirm")}
           variant="default"
           onConfirm={confirmRegenerate}
+        />
+
+        <ConfirmDialog
+          open={resendTarget !== null}
+          onOpenChange={(open) => !open && setResendTarget(null)}
+          title={t("ai.resendTitle")}
+          description={t("ai.resendConfirm")}
+          cancelText={t("action.cancel")}
+          confirmText={t("action.confirm")}
+          variant="default"
+          onConfirm={confirmResend}
         />
       </div>
     </CompactContext>

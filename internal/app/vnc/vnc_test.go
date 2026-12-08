@@ -84,17 +84,18 @@ func TestConnectVNCTemporaryRejectsMalformedConfig(t *testing.T) {
 	}
 }
 
-func TestWriteVNCRejectsInvalidBase64(t *testing.T) {
-	v := newTestVNC(t)
-	if err := v.WriteVNC("s", "not@@base64"); err == nil {
-		t.Fatal("expected base64 decode error")
-	}
-}
-
-func TestWriteVNCUnknownSession(t *testing.T) {
-	v := newTestVNC(t)
-	if err := v.WriteVNC("missing", "aGVsbG8="); err == nil {
-		t.Fatal("expected unknown-session error")
+// 写入 IPC 的输入边界：先校验会话，再解 base64。
+func TestWriteVNCRejectsBadInput(t *testing.T) {
+	for name, tc := range map[string]struct{ sessionID, data string }{
+		"invalid base64":  {sessionID: "s", data: "not@@base64"},
+		"unknown session": {sessionID: "missing", data: "aGVsbG8="},
+	} {
+		t.Run(name, func(t *testing.T) {
+			v := newTestVNC(t)
+			if err := v.WriteVNC(tc.sessionID, tc.data); err == nil {
+				t.Fatal("expected an error")
+			}
+		})
 	}
 }
 

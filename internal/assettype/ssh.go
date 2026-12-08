@@ -326,3 +326,80 @@ func (h *sshHandler) ApplyUpdateArgs(ctx context.Context, a *asset_entity.Asset,
 	}
 	return a.SetSSHConfig(cfg)
 }
+
+func (h *sshHandler) VisitBackupRefs(a *asset_entity.Asset, fn BackupRefVisitor) error {
+	if a == nil || a.Config == "" {
+		return nil
+	}
+	cfg, err := a.GetSSHConfig()
+	if err != nil {
+		return err
+	}
+	changed := false
+	visitRef(BackupRefCredential, "credential_id", &cfg.CredentialID, fn, &changed)
+	visitRef(BackupRefAsset, "jump_host_id", &cfg.JumpHostID, fn, &changed)
+	visitProxyChainRefs("proxy_chain", &cfg.ProxyChain, fn, &changed)
+	// Agent 来源字段只在对应模式开启时才是引用（与 precheck / 写入边界的契约一致）。
+	if cfg.AuthType == asset_entity.AuthTypeAgent {
+		visitRef(BackupRefAgentSource, "agent_source_id", &cfg.AgentSourceID, fn, &changed)
+	}
+	if cfg.AgentForwarding {
+		visitRef(BackupRefAgentSource, "agent_forward_source_id", &cfg.AgentForwardSourceID, fn, &changed)
+	}
+	if !changed {
+		return nil
+	}
+	return a.SetSSHConfig(cfg)
+}
+
+// ValidateBackupImport rejects a malformed SSH agent contract (non-canonical fingerprint,
+// agent source fields outside agent mode, ...) before an import writes anything. Configs that
+// use no agent field at all are left to the rest of the import.
+func (h *sshHandler) ValidateBackupImport(a *asset_entity.Asset) error {
+	if a == nil || a.Config == "" {
+		return nil
+	}
+	cfg, err := a.GetSSHConfig()
+	if err != nil {
+		return err
+	}
+	if cfg.AuthType != asset_entity.AuthTypeAgent && cfg.AgentSourceID == 0 && cfg.AgentKeyFingerprint == "" &&
+		!cfg.AgentForwarding && cfg.AgentForwardSourceID == 0 {
+		return nil
+	}
+	if err := a.Validate(); err != nil {
+		return fmt.Errorf("畸形的 Agent 字段: %w", err)
+	}
+	return nil
+}
+
+func (h *sshHandler) VisitBackupSecrets(_ context.Context, a *asset_entity.Asset, opts BackupCodecOptions, fn BackupSecretVisitor) error {
+	if a == nil || a.Config == "" {
+		return nil
+	}
+	cfg, err := a.GetSSHConfig()
+	if err != nil {
+		return err
+	}
+	changed := false
+	if err := visitSecretField(BackupSecret{Field: "password"}, &cfg.Password, fn, &changed); err != nil {
+		return err
+	}
+	if err := visitSecretField(BackupSecret{Field: "private_key_passphrase"}, &cfg.PrivateKeyPassphrase, fn, &changed); err != nil {
+		return err
+	}
+	if opts.Strip && len(cfg.PrivateKeys) > 0 {
+		cfg.PrivateKeys = nil
+		changed = true
+	}
+	if err := visitProxySecrets(cfg.Proxy, fn, &changed); err != nil {
+		return err
+	}
+	if err := visitProxyChainSecrets(cfg.ProxyChain, fn, &changed); err != nil {
+		return err
+	}
+	if !changed {
+		return nil
+	}
+	return a.SetSSHConfig(cfg)
+}

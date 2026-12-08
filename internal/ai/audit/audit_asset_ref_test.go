@@ -313,107 +313,56 @@ func TestWriteToolCall_ResolvesNumericAssetRef(t *testing.T) {
 	}
 }
 
-// TestWriteToolCall_GroupScopedToolDoesNotMisattributeToAsset locks Important 4's fix:
-// delete_group/put_group/get_group's numeric identifier is also spelled args["id"], but
-// it names a *group*, not an asset — get_asset uses the very same key for an asset id.
-// Before the fix, WriteToolCall's generic fallback blindly read args["id"] as an asset
-// id and looked it up in asset_repo, so "delete group 3" would silently attribute to
-// whatever asset happens to have id 3 (a completely unrelated row) whenever one exists.
-// This test deliberately makes group id 3 and asset id 3 both exist, and asserts the
-// fixed fallback refuses to conflate them: no EXPECT() is set on the asset mock, so if
-// WriteToolCall ever queries it again, gomock fails the test outright.
-func TestWriteToolCall_GroupScopedToolDoesNotMisattributeToAsset(t *testing.T) {
-	repo := setupAuditRepo(t)
+// TestWriteToolCall_GroupScopedToolsDoNotMisattributeToAsset locks Important 4's fix for
+// every group-scoped tool (delete_group/put_group/get_group): their numeric identifier is
+// also spelled args["id"], but it names a *group*, not an asset — get_asset uses the very
+// same key for an asset id. Before the fix, WriteToolCall's generic fallback blindly read
+// args["id"] as an asset id and looked it up in asset_repo, so "delete group 3" would
+// silently attribute to whatever asset happens to have id 3 (a completely unrelated row)
+// whenever one exists. The test deliberately makes group id 3 and asset id 3 both exist,
+// and asserts the fixed fallback refuses to conflate them: no EXPECT() is set on the asset
+// mock, so if WriteToolCall ever queries it again, gomock fails the test outright.
+//
+// 每个 group-scoped 工具都要单独走一遍：groupScopedTools 注册表（extractor_default.go
+// 的 init()）是纯 opt-in 的，某个工具名漏注册既不会编译失败，也不会让**别的**工具的
+// 用例变红——删掉 RegisterGroupScopedTool("get_group") 只会让 get_group 悄悄退回到
+// 原来的误归因 bug，其余测试照样全绿。
+func TestWriteToolCall_GroupScopedToolsDoNotMisattributeToAsset(t *testing.T) {
+	for _, tc := range []struct {
+		tool     string
+		argsJSON string
+	}{
+		{"delete_group", `{"id":3,"delete_assets":false}`},
+		{"get_group", `{"id":3}`},
+		{"put_group", `{"id":3,"name":"renamed"}`},
+	} {
+		t.Run(tc.tool, func(t *testing.T) {
+			repo := setupAuditRepo(t)
 
-	ctrl := gomock.NewController(t)
-	t.Cleanup(ctrl.Finish)
-	mockAsset := mock_asset_repo.NewMockAssetRepo(ctrl)
-	origAsset := asset_repo.Asset()
-	asset_repo.RegisterAsset(mockAsset)
-	t.Cleanup(func() { asset_repo.RegisterAsset(origAsset) })
-	// Deliberately no .EXPECT() on Find: a fixed WriteToolCall must never ask asset_repo
-	// about a group-scoped tool's "id" at all.
+			ctrl := gomock.NewController(t)
+			t.Cleanup(ctrl.Finish)
+			mockAsset := mock_asset_repo.NewMockAssetRepo(ctrl)
+			origAsset := asset_repo.Asset()
+			asset_repo.RegisterAsset(mockAsset)
+			t.Cleanup(func() { asset_repo.RegisterAsset(origAsset) })
+			// Deliberately no .EXPECT() on Find: a fixed WriteToolCall must never ask
+			// asset_repo about a group-scoped tool's "id" at all.
 
-	w := NewDefaultAuditWriter()
-	w.WriteToolCall(context.Background(), ToolCallInfo{
-		ToolName: "delete_group",
-		ArgsJSON: `{"id":3,"delete_assets":false}`,
-	})
+			w := NewDefaultAuditWriter()
+			w.WriteToolCall(context.Background(), ToolCallInfo{
+				ToolName: tc.tool,
+				ArgsJSON: tc.argsJSON,
+			})
 
-	if len(repo.logs) != 1 {
-		t.Fatalf("expected 1 audit log, got %d", len(repo.logs))
-	}
-	entry := repo.logs[0]
-	if entry.AssetID != 0 || entry.AssetName != "" {
-		t.Fatalf("delete_group must not attribute to an asset, got AssetID=%d AssetName=%q "+
-			"— the group id was misread as an asset id", entry.AssetID, entry.AssetName)
-	}
-}
-
-// TestWriteToolCall_GetGroupDoesNotMisattributeToAsset extends
-// TestWriteToolCall_GroupScopedToolDoesNotMisattributeToAsset's coverage to get_group.
-// The groupScopedTools registry (extractor_default.go's init()) is pure opt-in: a tool
-// name missing from it doesn't fail to compile and doesn't turn any *other* test red —
-// before this test, get_group's registration was locked by nothing at all, so dropping
-// its RegisterGroupScopedTool("get_group") call would silently resurrect the original
-// misattribution bug for it while every other test kept passing. This pins
-// WriteToolCall's actual behavior for get_group specifically.
-func TestWriteToolCall_GetGroupDoesNotMisattributeToAsset(t *testing.T) {
-	repo := setupAuditRepo(t)
-
-	ctrl := gomock.NewController(t)
-	t.Cleanup(ctrl.Finish)
-	mockAsset := mock_asset_repo.NewMockAssetRepo(ctrl)
-	origAsset := asset_repo.Asset()
-	asset_repo.RegisterAsset(mockAsset)
-	t.Cleanup(func() { asset_repo.RegisterAsset(origAsset) })
-	// Deliberately no .EXPECT() on Find: get_group's "id" names a group, so a correctly
-	// registered WriteToolCall must never ask asset_repo about it.
-
-	w := NewDefaultAuditWriter()
-	w.WriteToolCall(context.Background(), ToolCallInfo{
-		ToolName: "get_group",
-		ArgsJSON: `{"id":3}`,
-	})
-
-	if len(repo.logs) != 1 {
-		t.Fatalf("expected 1 audit log, got %d", len(repo.logs))
-	}
-	entry := repo.logs[0]
-	if entry.AssetID != 0 || entry.AssetName != "" {
-		t.Fatalf("get_group must not attribute to an asset, got AssetID=%d AssetName=%q "+
-			"— the group id was misread as an asset id", entry.AssetID, entry.AssetName)
-	}
-}
-
-// TestWriteToolCall_PutGroupDoesNotMisattributeToAsset is put_group's sibling of
-// TestWriteToolCall_GetGroupDoesNotMisattributeToAsset — see that test's comment for why
-// each group-scoped tool needs its own lock rather than relying on delete_group's.
-func TestWriteToolCall_PutGroupDoesNotMisattributeToAsset(t *testing.T) {
-	repo := setupAuditRepo(t)
-
-	ctrl := gomock.NewController(t)
-	t.Cleanup(ctrl.Finish)
-	mockAsset := mock_asset_repo.NewMockAssetRepo(ctrl)
-	origAsset := asset_repo.Asset()
-	asset_repo.RegisterAsset(mockAsset)
-	t.Cleanup(func() { asset_repo.RegisterAsset(origAsset) })
-	// Deliberately no .EXPECT() on Find: put_group's "id" names a group, so a correctly
-	// registered WriteToolCall must never ask asset_repo about it.
-
-	w := NewDefaultAuditWriter()
-	w.WriteToolCall(context.Background(), ToolCallInfo{
-		ToolName: "put_group",
-		ArgsJSON: `{"id":3,"name":"renamed"}`,
-	})
-
-	if len(repo.logs) != 1 {
-		t.Fatalf("expected 1 audit log, got %d", len(repo.logs))
-	}
-	entry := repo.logs[0]
-	if entry.AssetID != 0 || entry.AssetName != "" {
-		t.Fatalf("put_group must not attribute to an asset, got AssetID=%d AssetName=%q "+
-			"— the group id was misread as an asset id", entry.AssetID, entry.AssetName)
+			if len(repo.logs) != 1 {
+				t.Fatalf("expected 1 audit log, got %d", len(repo.logs))
+			}
+			entry := repo.logs[0]
+			if entry.AssetID != 0 || entry.AssetName != "" {
+				t.Fatalf("%s must not attribute to an asset, got AssetID=%d AssetName=%q "+
+					"— the group id was misread as an asset id", tc.tool, entry.AssetID, entry.AssetName)
+			}
+		})
 	}
 }
 

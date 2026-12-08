@@ -38,7 +38,9 @@ type System struct {
 	// sshPool 由 main.go 经 SetSSHPool 注入；测试连接经 SSH 隧道拨号时交给 tester。
 	sshPool *sshpool.Pool
 
+	githubAuthMu     sync.Mutex
 	githubAuthCancel context.CancelFunc
+	githubAuthGen    uint64
 	confirmQuit      func()
 	quitShownAckCh   chan struct{}
 
@@ -112,6 +114,17 @@ func New(appCtx context.Context, skill SkillContent) *System {
 		lang:           "zh-cn",
 		quitShownAckCh: make(chan struct{}, 1),
 	}
+}
+
+// requestCtx 返回当前可用的请求 context（优先 Wails ctx，回退到 appCtx 或 Background）。
+func (s *System) requestCtx() context.Context {
+	if s.ctx != nil {
+		return s.ctx
+	}
+	if s.appCtx != nil {
+		return s.appCtx
+	}
+	return context.Background()
 }
 
 // Startup Wails 启动回调：保存 Wails ctx 后续 EventsEmit 用，启动隐藏窗口的显示兜底，

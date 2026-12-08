@@ -1,4 +1,4 @@
-import { Bot, History, Plus, PanelRightOpen, ArrowUpRight } from "lucide-react";
+import { Bot, History, Plus, PanelRightClose, Maximize2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Button, Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@opskat/ui";
 
@@ -8,6 +8,7 @@ interface SideAssistantHeaderProps {
   onNewChat: () => void;
   onPromoteToTab: () => void;
   canPromote: boolean;
+  showCollapse?: boolean;
 }
 
 export function SideAssistantHeader({
@@ -16,6 +17,7 @@ export function SideAssistantHeader({
   onNewChat,
   onPromoteToTab,
   canPromote,
+  showCollapse = false,
 }: SideAssistantHeaderProps) {
   const { t } = useTranslation();
   return (
@@ -34,7 +36,6 @@ export function SideAssistantHeader({
                 className="h-6 w-6"
                 onClick={onOpenHistory}
                 aria-label={t("ai.sidebar.history")}
-                title={t("ai.sidebar.history")}
                 data-history-trigger=""
               >
                 <History className="h-3.5 w-3.5" />
@@ -51,9 +52,8 @@ export function SideAssistantHeader({
                 onClick={onPromoteToTab}
                 disabled={!canPromote}
                 aria-label={t("ai.sidebar.promoteToTab")}
-                title={t("ai.sidebar.promoteToTab")}
               >
-                <ArrowUpRight className="h-3.5 w-3.5" />
+                <Maximize2 className="h-3.5 w-3.5" />
               </Button>
             </TooltipTrigger>
             <TooltipContent side="bottom">{t("ai.sidebar.promoteToTab")}</TooltipContent>
@@ -67,28 +67,28 @@ export function SideAssistantHeader({
                 data-testid="ai-new-chat"
                 onClick={onNewChat}
                 aria-label={t("ai.sidebar.newChat")}
-                title={t("ai.sidebar.newChat")}
               >
                 <Plus className="h-3.5 w-3.5" />
               </Button>
             </TooltipTrigger>
             <TooltipContent side="bottom">{t("ai.sidebar.newChat")}</TooltipContent>
           </Tooltip>
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                variant="ghost"
-                size="icon"
-                className="h-6 w-6"
-                onClick={onToggleCollapse}
-                aria-label={t("ai.sidebar.collapse")}
-                title={t("ai.sidebar.collapse")}
-              >
-                <PanelRightOpen className="h-3.5 w-3.5" />
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent side="bottom">{t("ai.sidebar.collapse")}</TooltipContent>
-          </Tooltip>
+          {showCollapse && (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="h-6 w-6"
+                  onClick={onToggleCollapse}
+                  aria-label={t("ai.sidebar.collapse")}
+                >
+                  <PanelRightClose className="h-3.5 w-3.5" />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent side="bottom">{t("ai.sidebar.collapse")}</TooltipContent>
+            </Tooltip>
+          )}
         </div>
       </TooltipProvider>
     </div>

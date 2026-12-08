@@ -119,3 +119,45 @@ func (h *mongodbHandler) ApplyUpdateArgs(_ context.Context, a *asset_entity.Asse
 	}
 	return a.SetMongoDBConfig(cfg)
 }
+
+func (h *mongodbHandler) VisitBackupRefs(a *asset_entity.Asset, fn BackupRefVisitor) error {
+	if a == nil || a.Config == "" {
+		return nil
+	}
+	cfg, err := a.GetMongoDBConfig()
+	if err != nil {
+		return err
+	}
+	changed := false
+	visitRef(BackupRefCredential, "credential_id", &cfg.CredentialID, fn, &changed)
+	visitRef(BackupRefAsset, "ssh_asset_id", &cfg.SSHAssetID, fn, &changed)
+	visitProxyChainRefs("proxy_chain", &cfg.ProxyChain, fn, &changed)
+	if !changed {
+		return nil
+	}
+	return a.SetMongoDBConfig(cfg)
+}
+
+func (h *mongodbHandler) VisitBackupSecrets(_ context.Context, a *asset_entity.Asset, _ BackupCodecOptions, fn BackupSecretVisitor) error {
+	if a == nil || a.Config == "" {
+		return nil
+	}
+	cfg, err := a.GetMongoDBConfig()
+	if err != nil {
+		return err
+	}
+	changed := false
+	if err := visitSecretField(BackupSecret{Field: "password"}, &cfg.Password, fn, &changed); err != nil {
+		return err
+	}
+	if err := visitProxySecrets(cfg.Proxy, fn, &changed); err != nil {
+		return err
+	}
+	if err := visitProxyChainSecrets(cfg.ProxyChain, fn, &changed); err != nil {
+		return err
+	}
+	if !changed {
+		return nil
+	}
+	return a.SetMongoDBConfig(cfg)
+}

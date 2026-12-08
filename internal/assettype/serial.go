@@ -100,3 +100,13 @@ func (h *serialHandler) ApplyUpdateArgs(_ context.Context, a *asset_entity.Asset
 	}
 	return a.SetSerialConfig(cfg)
 }
+
+// VisitBackupRefs: serial assets reference no other entities.
+func (h *serialHandler) VisitBackupRefs(_ *asset_entity.Asset, _ BackupRefVisitor) error {
+	return nil
+}
+
+// VisitBackupSecrets: serial assets hold no secret fields.
+func (h *serialHandler) VisitBackupSecrets(_ context.Context, _ *asset_entity.Asset, _ BackupCodecOptions, _ BackupSecretVisitor) error {
+	return nil
+}

@@ -15,11 +15,13 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 
 	"go.uber.org/zap"
 
 	"github.com/opskat/opskat/pkg/extension"
+	"github.com/opskat/opskat/pkg/extension/internal/testwasmcache"
 )
 
 // FixtureName is the fixture extension's name: its manifest's, and the directory
@@ -168,14 +170,45 @@ func install(t testing.TB, root, name string) string {
 
 // installBuild builds fixture name with the build tags and lays it out under root;
 // a non-empty hostABI replaces the one its manifest declares.
+//
+// The build itself happens once per (name, tags, hostABI) per test binary: the
+// fixtures are compiled with `go build` and are megabytes of WASM, so rebuilding
+// them for every test that installs one dominated the extension test suites.
+// What is left per call is copying the cached bytes into the test's own root.
 func installBuild(t testing.TB, root, name string, tags []string, hostABI string) string {
 	t.Helper()
-	src := fixtureSrc(t, name)
 	dir := filepath.Join(root, name)
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		t.Fatal(err)
 	}
-	args := []string{"build", "-buildmode=c-shared", "-o", filepath.Join(dir, "main.wasm")}
+	wasm, manifest := builtFixture(t, name, tags, hostABI)
+	if err := os.WriteFile(filepath.Join(dir, "main.wasm"), wasm, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "manifest.json"), manifest, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// builtFixture is the compiled fixture's WASM and manifest, built on first use
+// and kept for the rest of the test binary's life.
+func builtFixture(t testing.TB, name string, tags []string, hostABI string) (wasm, manifest []byte) {
+	t.Helper()
+	key := name + "|" + strings.Join(tags, ",") + "|" + hostABI
+	fixtureBuilds.mu.Lock()
+	defer fixtureBuilds.mu.Unlock()
+	if build, ok := fixtureBuilds.byKey[key]; ok {
+		return build.wasm, build.manifest
+	}
+	src := fixtureSrc(t, name)
+	tmp, err := os.MkdirTemp("", "opskat-fixture-ext-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.RemoveAll(tmp) }()
+	out := filepath.Join(tmp, "main.wasm")
+	args := []string{"build", "-buildmode=c-shared", "-o", out}
 	if len(tags) > 0 {
 		args = append(args, "-tags", strings.Join(tags, ","))
 	}
@@ -185,7 +218,11 @@ func installBuild(t testing.TB, root, name string, tags []string, hostABI string
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build fixture extension %s: %v\n%s", name, err, out)
 	}
-	manifest, err := os.ReadFile(filepath.Join(src, "manifest.json")) //nolint:gosec // the fixture's own manifest
+	wasm, err = os.ReadFile(out) //nolint:gosec // path built above
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest, err = os.ReadFile(filepath.Join(src, "manifest.json")) //nolint:gosec // the fixture's own manifest
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -201,10 +238,93 @@ func installBuild(t testing.TB, root, name string, tags []string, hostABI string
 			t.Fatal(err)
 		}
 	}
-	if err := os.WriteFile(filepath.Join(dir, "manifest.json"), manifest, 0o600); err != nil { //nolint:gosec // dir is this test's own temp dir
-		t.Fatal(err)
+	fixtureBuilds.byKey[key] = fixtureBuild{wasm: wasm, manifest: manifest}
+	return wasm, manifest
+}
+
+type fixtureBuild struct {
+	wasm     []byte
+	manifest []byte
+}
+
+var fixtureBuilds = struct {
+	mu    sync.Mutex
+	byKey map[string]fixtureBuild
+}{byKey: map[string]fixtureBuild{}}
+
+// linkCacheTree hard-links every file under src into dst, creating directories
+// as needed and leaving an existing dst file alone. Hard links, not copies: the
+// entries are megabytes of compiled code. wazero writes a new entry with
+// create-temp + rename, which replaces the link in its own tree and leaves the
+// other one intact.
+//
+// The shared tree (testwasmcache) is written by concurrently running test
+// binaries, so an entry only ever appears there whole: a link is atomic, a
+// copy goes through a temp file and a rename, losing a race to an identical
+// entry is fine, and wazero's own in-progress *.tmp files are skipped.
+func linkCacheTree(src, dst string) {
+	if src == "" || dst == "" {
+		return
 	}
-	return dir
+	_ = filepath.WalkDir(src, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil //nolint:nilerr // a cache that cannot be read is a cache miss, not a test failure
+		}
+		rel, err := filepath.Rel(src, path)
+		if err != nil {
+			return nil //nolint:nilerr // same
+		}
+		target := filepath.Join(dst, rel)
+		if d.IsDir() {
+			_ = os.MkdirAll(target, 0o750)
+			return nil
+		}
+		if strings.HasSuffix(d.Name(), ".tmp") {
+			return nil // an entry wazero is still writing
+		}
+		if _, err := os.Stat(target); err == nil {
+			return nil // already there: nothing to add
+		}
+		err = os.Link(path, target) //nolint:gosec // G122: both trees are the tests' own cache dirs
+		if err == nil || os.IsExist(err) {
+			return nil
+		}
+		// Different filesystems or no hard links: a copy still beats compiling.
+		copyCacheEntry(path, target)
+		return nil
+	})
+}
+
+// copyCacheEntry copies src to dst through a temp file and a rename, so a test
+// binary reading dst concurrently never sees a partly written entry. A failed
+// copy is a cache miss for the next test, not a test failure.
+func copyCacheEntry(src, dst string) {
+	data, err := os.ReadFile(src) //nolint:gosec // G304: the tests' own cache tree
+	if err != nil {
+		return
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(dst), filepath.Base(dst)+".*.tmp")
+	if err != nil {
+		return
+	}
+	_, writeErr := tmp.Write(data)
+	closeErr := tmp.Close()
+	if writeErr != nil || closeErr != nil || os.Rename(tmp.Name(), dst) != nil {
+		_ = os.Remove(tmp.Name())
+	}
+}
+
+// NewManager builds a Manager of the fixtures installed under root that shares
+// the tests' compiled-module cache (testwasmcache): it starts from what earlier
+// tests already compiled, and leaves what it compiles for the next one.
+func NewManager(t testing.TB, root string, newHost func(extName string) extension.HostProvider, contributions *extension.ContributionRegistry, logger *zap.Logger) *extension.Manager {
+	t.Helper()
+	seed := testwasmcache.Dir()
+	cacheDir := filepath.Join(root, ".cache")
+	linkCacheTree(seed, cacheDir)
+	mgr := extension.NewManager(root, newHost, contributions, logger)
+	t.Cleanup(func() { linkCacheTree(cacheDir, seed) })
+	return mgr
 }
 
 // LoadFixture builds the fixture extension and loads it through the real
@@ -249,7 +369,7 @@ func loadExtensionWith(t testing.TB, install func(testing.TB, string) string, co
 	root := t.TempDir()
 	dir := install(t, root)
 
-	mgr := extension.NewManager(root, func(string) extension.HostProvider {
+	mgr := NewManager(t, root, func(string) extension.HostProvider {
 		return extension.NewDefaultHostProvider(extension.DefaultHostConfig{})
 	}, contributions, zap.NewNop())
 	t.Cleanup(func() { mgr.Close(context.Background()) })

@@ -66,7 +66,7 @@ describe("SideAssistantPanel", () => {
   it("clicking new chat creates a new blank sidebar tab", async () => {
     render(<SideAssistantPanel collapsed={false} onToggle={() => {}} />);
 
-    fireEvent.click(screen.getByTitle("ai.sidebar.newChat"));
+    fireEvent.click(screen.getByLabelText("ai.sidebar.newChat"));
 
     await waitFor(() => {
       expect(useAIStore.getState().sidebarTabs).toHaveLength(1);
@@ -114,7 +114,7 @@ describe("SideAssistantPanel", () => {
 
     render(<SideAssistantPanel collapsed={false} onToggle={() => {}} />);
 
-    fireEvent.click(screen.getByTitle("ai.sidebar.history"));
+    fireEvent.click(screen.getByLabelText("ai.sidebar.history"));
     fireEvent.click(await screen.findByText("Conv A"));
 
     expect(useAIStore.getState().sidebarTabs).toHaveLength(1);
@@ -136,7 +136,7 @@ describe("SideAssistantPanel", () => {
 
     render(<SideAssistantPanel collapsed={false} onToggle={() => {}} />);
 
-    fireEvent.click(screen.getByTitle("ai.sidebar.history"));
+    fireEvent.click(screen.getByLabelText("ai.sidebar.history"));
     const openButtons = await screen.findAllByTitle("action.openInTab");
     fireEvent.click(openButtons[1]);
 
@@ -157,7 +157,7 @@ describe("SideAssistantPanel", () => {
 
     render(<SideAssistantPanel collapsed={false} onToggle={() => {}} />);
 
-    fireEvent.click(screen.getByTitle("ai.sidebar.history"));
+    fireEvent.click(screen.getByLabelText("ai.sidebar.history"));
     fireEvent.click((await screen.findAllByTitle("action.openInTab"))[0]);
 
     expect(useAIStore.getState().sidebarTabs.filter((tab) => tab.conversationId === 1)).toHaveLength(1);
@@ -248,7 +248,7 @@ describe("SideAssistantPanel", () => {
 
     render(<SideAssistantPanel collapsed={false} onToggle={() => {}} />);
 
-    fireEvent.click(screen.getByTitle("ai.sidebar.history"));
+    fireEvent.click(screen.getByLabelText("ai.sidebar.history"));
     await screen.findByText("Conv A");
     fireEvent.click(screen.getByTitle("action.delete"));
 
@@ -400,7 +400,7 @@ describe("SideAssistantPanel", () => {
     } as any);
     render(<SideAssistantPanel collapsed={false} onToggle={() => {}} />);
 
-    fireEvent.click(screen.getByTitle("ai.sidebar.history"));
+    fireEvent.click(screen.getByLabelText("ai.sidebar.history"));
     await screen.findByText("Conv A");
     fireEvent.click(screen.getByTitle("ai.renameConversation"));
     fireEvent.change(screen.getByPlaceholderText("ai.renameConversationPlaceholder"), {
@@ -423,7 +423,7 @@ describe("SideAssistantPanel", () => {
     } as any);
     render(<SideAssistantPanel collapsed={false} onToggle={() => {}} />);
 
-    fireEvent.click(screen.getByTitle("ai.sidebar.history"));
+    fireEvent.click(screen.getByLabelText("ai.sidebar.history"));
     await screen.findByText("Conv A");
     fireEvent.click(screen.getByTitle("ai.renameConversation"));
     const input = screen.getByPlaceholderText("ai.renameConversationPlaceholder");
@@ -447,7 +447,7 @@ describe("SideAssistantPanel", () => {
     } as any);
     render(<SideAssistantPanel collapsed={false} onToggle={() => {}} />);
 
-    fireEvent.click(screen.getByTitle("ai.sidebar.history"));
+    fireEvent.click(screen.getByLabelText("ai.sidebar.history"));
     await screen.findByText("Conv A");
     fireEvent.click(screen.getByTitle("ai.renameConversation"));
     fireEvent.change(screen.getByPlaceholderText("ai.renameConversationPlaceholder"), {
@@ -481,7 +481,7 @@ describe("SideAssistantPanel", () => {
     } as any);
     render(<SideAssistantPanel collapsed={false} onToggle={() => {}} />);
 
-    fireEvent.click(screen.getByTitle("ai.sidebar.history"));
+    fireEvent.click(screen.getByLabelText("ai.sidebar.history"));
     await screen.findByText("Conv A");
     fireEvent.click(screen.getAllByTitle("ai.renameConversation")[0]);
     fireEvent.change(screen.getByPlaceholderText("ai.renameConversationPlaceholder"), {
@@ -509,7 +509,7 @@ describe("SideAssistantPanel", () => {
 
     render(<SideAssistantPanel collapsed={false} onToggle={() => {}} />);
 
-    fireEvent.click(screen.getByTitle("ai.sidebar.promoteToTab"));
+    fireEvent.click(screen.getByLabelText("ai.sidebar.promoteToTab"));
 
     await waitFor(() => {
       expect(

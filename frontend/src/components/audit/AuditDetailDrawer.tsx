@@ -1,14 +1,11 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { toast } from "sonner";
 import { CheckCircle2, ChevronDown, ChevronUp, Copy, X, XCircle } from "lucide-react";
 import { Button, cn } from "@opskat/ui";
 import { ReviewNotice, ReviewScores } from "@/components/approval/ReviewNotice";
 import { parseReviewInfo } from "@/lib/commandReview";
-import { errorMessage } from "@/lib/errorMessage";
-import { notifyCopied } from "@/lib/notify";
+import { useCopyText } from "@/hooks/useCopyText";
 import { audit_entity } from "../../../wailsjs/go/models";
-import { ClipboardSetText } from "../../../wailsjs/runtime/runtime";
 import { decisionLabel, decisionSourceBadge, deciderLabel, sourceLabel } from "./auditLabels";
 import { formatAuditTimeFull, type AuditFilters } from "./auditFilters";
 
@@ -44,21 +41,9 @@ function prettyJSON(raw: string): string {
   }
 }
 
-/** 复制走 Wails 原生剪贴板（与终端复制同源）；系统剪贴板写入出错时它 reject，resolve false 同样视为没写进去 */
-function useCopy() {
-  const { t } = useTranslation();
-  return (text: string) =>
-    ClipboardSetText(text)
-      .then((written) => {
-        if (written) notifyCopied(t("action.copied"));
-        else toast.error(t("audit.copyFailed"));
-      })
-      .catch((e) => toast.error(`${t("audit.copyFailed")}: ${errorMessage(e)}`));
-}
-
 function CopyBlock({ title, body, tone }: { title: string; body: string; tone?: "error" }) {
   const { t } = useTranslation();
-  const copy = useCopy();
+  const copy = useCopyText();
   return (
     <section>
       <div className="flex items-center justify-between mb-1">
@@ -139,7 +124,7 @@ export function AuditDetailDrawer({
   onNext,
 }: AuditDetailDrawerProps) {
   const { t } = useTranslation();
-  const copy = useCopy();
+  const copy = useCopyText();
   const handlers = useRef({ onClose, onPrev, onNext });
   useEffect(() => {
     handlers.current = { onClose, onPrev, onNext };

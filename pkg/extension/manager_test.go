@@ -102,7 +102,7 @@ func TestManager(t *testing.T) {
 		}
 
 		useDescribeCache(t, newFakeDescribeCache(stubWasm, cannedDescriptor))
-		mgr := NewManager(dir, newHost, acceptingContributions(), logger)
+		mgr := newTestManager(dir, newHost, acceptingContributions(), logger)
 
 		Convey("Scan with no extensions", func() {
 			exts, failures, err := mgr.Scan(ctx)
@@ -283,7 +283,7 @@ func TestManagerInstall(t *testing.T) {
 			return NewDefaultHostProvider(DefaultHostConfig{Logger: logger})
 		}
 		useDescribeCache(t, newFakeDescribeCache(stubWasm, cannedDescriptor))
-		mgr := NewManager(dir, newHost, acceptingContributions(), logger)
+		mgr := newTestManager(dir, newHost, acceptingContributions(), logger)
 		Reset(func() { mgr.Close(ctx) })
 
 		src := t.TempDir()
@@ -389,7 +389,7 @@ func TestInstalledExtensionsTheHostRefuses(t *testing.T) {
 			`{"name":"old-shape","version":"0.9.0","hostABI":"`+extmanifest.HostABIVersion+`","capabilities":["x"],"assetTypes":[{"type":"t"}],"backend":{"runtime":"wasm","binary":"main.wasm"}}`)
 		useDescribeCache(t, newFakeDescribeCache(stubWasm, cannedDescriptor))
 		newHost := func(string) HostProvider { return NewDefaultHostProvider(DefaultHostConfig{}) }
-		mgr := NewManager(dir, newHost, acceptingContributions(), zap.NewNop())
+		mgr := newTestManager(dir, newHost, acceptingContributions(), zap.NewNop())
 
 		byDir := func(fs []LoadFailure) map[string]LoadFailure {
 			out := map[string]LoadFailure{}
@@ -429,7 +429,7 @@ func TestInstalledExtensionsTheHostRefuses(t *testing.T) {
 			reg := NewContributionRegistry(refusingPoint(extwire.KeyAssetTypes),
 				passPoint(extwire.KeyTools), passPoint(extwire.KeyPolicy), passPoint(extwire.KeySnippets),
 				passPoint(extwire.KeyPages), passPoint(extwire.KeyDatabaseDrivers))
-			m2 := NewManager(dir, newHost, reg, zap.NewNop())
+			m2 := newTestManager(dir, newHost, reg, zap.NewNop())
 			infos, failures, err := m2.ScanInstalled()
 			So(err, ShouldBeNil)
 			So(infos, ShouldBeEmpty)

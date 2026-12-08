@@ -12,7 +12,7 @@ type Target interface {
 	// Available 报告位置当前是否已配置好（WebDAV 已配置、GitHub 已登录、已选文件夹）；
 	// 不可用的位置在检查时跳过，不记为错误。
 	Available(s Settings) bool
-	// Validate 检查勾选这个位置时它需要的设置项（如本地文件夹路径）。
+	// Validate 检查勾选这个位置时它需要的设置项（如本地文件夹路径）与已知能力（如 WebDAV 服务器支持 MOVE）。
 	Validate(s Settings) error
 	// Destination 标识位置当前写往哪里（WebDAV 地址、GitHub 账号、文件夹路径）。它变了就是新目标：
 	// 上次的指纹、引用与退避都不再沿用，下一次检查即使数据未变也写一份。

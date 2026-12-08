@@ -11,6 +11,7 @@ import {
   Key,
   FileKey,
   Download,
+  Import,
   Pencil,
   Lock,
   KeyRound,
@@ -47,7 +48,7 @@ import {
   ConfirmDialog,
   cn,
 } from "@opskat/ui";
-import { OnFileDrop, OnFileDropOff } from "../../../wailsjs/runtime/runtime";
+import { registerFileDropTarget } from "@/components/terminal/terminalFileDropCoordinator";
 import {
   GenerateSSHKey,
   ImportSSHKeyPath,
@@ -372,7 +373,7 @@ export function CredentialManager() {
       <div className="flex items-center justify-between">
         <div className="flex gap-2">
           <Button variant="outline" size="sm" className="h-8 gap-1.5" onClick={() => setImportOpen(true)}>
-            <Download className="h-3.5 w-3.5" />
+            <Import className="h-3.5 w-3.5" />
             {t("sshKey.import")}
           </Button>
           <Button variant="outline" size="sm" className="h-8 gap-1.5" onClick={() => setGenerateOpen(true)}>
@@ -819,22 +820,22 @@ function ImportKeyDialog({
     [setDefaultNameFromPath]
   );
 
+  // Wails 只有一个全局拖放回调，经协调器按坐标分发；关闭对话框或切到 PEM 时注销，不影响终端等其他目标。
   useEffect(() => {
     if (!open || mode !== "file") return;
-    const handler = (_x: number, _y: number, paths: string[]) => {
-      setNativeDragOver(false);
-      const path = paths.find(Boolean);
-      if (!path) return;
-      selectImportFile({
-        path,
-        name: fileNameFromPath(path),
-        source: "drop",
-      });
-    };
-    OnFileDrop(handler, true);
-    return () => {
-      OnFileDropOff();
-    };
+    return registerFileDropTarget({
+      getRect: () => dropZoneRef.current?.getBoundingClientRect() ?? null,
+      onDrop: (paths) => {
+        setNativeDragOver(false);
+        const path = paths.find(Boolean);
+        if (!path) return;
+        selectImportFile({
+          path,
+          name: fileNameFromPath(path),
+          source: "drop",
+        });
+      },
+    });
   }, [mode, open, selectImportFile]);
 
   useEffect(() => {
@@ -938,6 +939,7 @@ function ImportKeyDialog({
               <div className="flex flex-col gap-3">
                 <div
                   ref={dropZoneRef}
+                  data-testid="ssh-key-import-dropzone"
                   className={cn(
                     "flex min-h-40 flex-col justify-center gap-3 rounded-lg border border-dashed bg-muted/30 p-4 transition-colors",
                     isDragOver && "border-primary bg-primary/5"

@@ -240,10 +240,10 @@ func normalizeRDPAutomation(args map[string]any) error {
 		args["port"] = 3389
 	}
 	if ArgInt(args, "width") == 0 {
-		args["width"] = 1280
+		args["width"] = asset_entity.RDPDefaultWidth
 	}
 	if ArgInt(args, "height") == 0 {
-		args["height"] = 720
+		args["height"] = asset_entity.RDPDefaultHeight
 	}
 	if _, ok := args["clipboard"]; !ok {
 		args["clipboard"] = true

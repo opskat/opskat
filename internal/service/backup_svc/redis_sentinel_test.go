@@ -77,7 +77,7 @@ func TestRedisSentinelBackupImportReencryptsSentinelPassword(t *testing.T) {
 
 	destinationCrypto := taggedCredentialCrypto{tag: "destination:"}
 	ctx2 := setupBackupTest(t)
-	_, err = Import(ctx2, &transported, &ImportOptions{ImportAssets: true, Mode: "merge"}, destinationCrypto)
+	_, err = Import(ctx2, &transported, &ImportOptions{ImportAssets: true, ImportCredentials: true, Mode: "merge"}, destinationCrypto)
 	require.NoError(t, err)
 
 	restored, err := asset_repo.Asset().List(ctx2, asset_repo.ListOptions{})

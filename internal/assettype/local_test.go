@@ -9,11 +9,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestLocalHandler_ValidateCreateArgsAllowsEmpty(t *testing.T) {
-	h := &localHandler{}
-	assert.NoError(t, h.ValidateCreateArgs(map[string]any{}), "shell 可空")
-}
-
 func TestLocalHandler_ApplyCreateArgs(t *testing.T) {
 	h := &localHandler{}
 	a := &asset_entity.Asset{Type: asset_entity.AssetTypeLocal}

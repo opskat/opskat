@@ -105,7 +105,7 @@ func TestManagerInstallZipOverLimitKeepsInstalled(t *testing.T) {
 	dir := t.TempDir()
 	logger := zap.NewNop()
 	useDescribeCache(t, newFakeDescribeCache(stubWasm, cannedDescriptor))
-	mgr := NewManager(dir, func(string) HostProvider {
+	mgr := newTestManager(dir, func(string) HostProvider {
 		return NewDefaultHostProvider(DefaultHostConfig{Logger: logger})
 	}, acceptingContributions(), logger)
 	t.Cleanup(func() { mgr.Close(ctx) })

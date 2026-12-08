@@ -42,7 +42,7 @@ func pageCallFixtureWithEvents(t *testing.T) (*Extension, *mock_asset_repo.MockA
 	rec := &toolEventRecorder{}
 	e := &Extension{ctx: context.Background(), lang: fixedLang("en"), emit: rec.emit}
 	var svc *extension_svc.Service
-	mgr := extension.NewManager(root, func(name string) extension.HostProvider {
+	mgr := extensiontest.NewManager(t, root, func(name string) extension.HostProvider {
 		cfg := svc.HostConfig(name)
 		cfg.ToolEvents = e.NewToolEventHandler(name)
 		return extension.NewDefaultHostProvider(cfg)

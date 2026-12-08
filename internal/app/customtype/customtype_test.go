@@ -1,12 +1,17 @@
 package customtype
 
 import (
+	"context"
+	"os"
+	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/cago-frame/cago/database/db"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
 	"gorm.io/gorm"
 
 	"github.com/opskat/opskat/internal/model/entity/asset_entity"
@@ -168,4 +173,45 @@ func TestDeleteCustomType_Success(t *testing.T) {
 
 	_, err = b.GetCustomType(saveRes.Type.ID)
 	assert.Error(t, err)
+}
+
+func TestExportCustomType_ReturnsSavedPathOrEmptyOnCancel(t *testing.T) {
+	b := setup(t)
+	saveRes, err := b.SaveCustomType(grafanaType())
+	require.NoError(t, err)
+	require.NotNil(t, saveRes.Type)
+
+	prevDialog := saveCustomTypeFileDialog
+	t.Cleanup(func() { saveCustomTypeFileDialog = prevDialog })
+
+	t.Run("cancel returns empty path and nil error", func(t *testing.T) {
+		saveCustomTypeFileDialog = func(context.Context, wailsRuntime.SaveDialogOptions) (string, error) {
+			return "", nil
+		}
+		got, err := b.ExportCustomType(saveRes.Type.ID)
+		require.NoError(t, err)
+		assert.Empty(t, got)
+	})
+
+	t.Run("success returns saved path and writes 0600 file", func(t *testing.T) {
+		dst := filepath.Join(t.TempDir(), "grafana.opskat-type.json")
+		saveCustomTypeFileDialog = func(context.Context, wailsRuntime.SaveDialogOptions) (string, error) {
+			return dst, nil
+		}
+		got, err := b.ExportCustomType(saveRes.Type.ID)
+		require.NoError(t, err)
+		assert.Equal(t, dst, got)
+
+		raw, err := os.ReadFile(dst) //nolint:gosec // test temp dir
+		require.NoError(t, err)
+		parsed, err := custom_type_svc.ParseImportFile(raw)
+		require.NoError(t, err)
+		assert.Equal(t, "grafana", parsed.Slug)
+
+		if runtime.GOOS != "windows" {
+			info, err := os.Stat(dst)
+			require.NoError(t, err)
+			assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+		}
+	})
 }

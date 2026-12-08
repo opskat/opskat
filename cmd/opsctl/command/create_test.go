@@ -916,9 +916,20 @@ func mapKeys(m map[string]any) []string {
 
 // TestCreateAssetRedisModeErrorsRejectedBeforeApprovalNamingTheField 复现 E27:opsctl
 // help 称「Validation and reference checks run before desktop approval」，但集群/哨兵
-// 模式字段错误此前只在批准后的 commit 里被 validateRedis 发现。用真实的
-// assettype.PrepareCreate（不打桩）证明 Prepare() 本身此时就已经报错，且指出具体字段。
+// 模式字段错误此前只在批准后的 commit 里被 validateRedis 发现。这里驱动整条 createAsset
+// 命令（prepareAssetPut 不打桩，走真实 Prepare()），一次断言三件事：退出码 1、stderr
+// 指出具体字段、桌面审批从未被触达（修复前这五种形状都会落到审批）。
+// requireCreateApproval 用拒绝而不是放行：若审批前拒绝回退，会先在这里的 approvalCalls
+// 与 wantErr 上失败，而不是落到没有测试数据库的事务提交里。
 func TestCreateAssetRedisModeErrorsRejectedBeforeApprovalNamingTheField(t *testing.T) {
+	preserveCreateSeams(t)
+	approvalCalls := 0
+	requireCreateApproval = func(context.Context, approval.ApprovalRequest) (ApprovalResult, error) {
+		approvalCalls++
+		return ApprovalResult{}, errors.New("operation denied")
+	}
+	notifyAssetChanged = func() {}
+
 	for _, tt := range []struct {
 		name    string
 		config  map[string]any
@@ -954,47 +965,10 @@ func TestCreateAssetRedisModeErrorsRejectedBeforeApprovalNamingTheField(t *testi
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			request, _, err := parseAssetCreateForTest(t, createArgs(t, "redis", tt.config), nil, nil)
-			require.NoError(t, err)
-			_, err = asset_put_svc.Prepare(context.Background(), asset_put_svc.Request{Asset: request.asset, Config: request.config})
-			require.Error(t, err)
-			assert.Contains(t, err.Error(), tt.wantErr)
-		})
-	}
-}
-
-// TestCreateAssetRedisModeErrorsExitOneWithoutInvokingApproval drives the full createAsset
-// command (real prepareAssetPut) and asserts the desktop approval hook is never reached for
-// any of the four E27 mode error shapes — the bug let all four through to approval/commit.
-// requireCreateApproval denies rather than allows: if the pre-approval reject regresses, this
-// must fail on the approvalCalls assertion below rather than falling through to a real
-// dbutil.WithTransaction commit with no test database configured.
-func TestCreateAssetRedisModeErrorsExitOneWithoutInvokingApproval(t *testing.T) {
-	preserveCreateSeams(t)
-	approvalCalls := 0
-	requireCreateApproval = func(context.Context, approval.ApprovalRequest) (ApprovalResult, error) {
-		approvalCalls++
-		return ApprovalResult{}, errors.New("operation denied")
-	}
-	notifyAssetChanged = func() {}
-
-	for _, tt := range []struct {
-		name   string
-		config map[string]any
-	}{
-		{name: "sentinel missing master_name", config: map[string]any{"mode": "sentinel", "nodes": []any{"10.0.0.1:26379"}}},
-		{name: "node_address_map target has no port", config: map[string]any{
-			"mode": "cluster", "nodes": []any{"10.0.0.1:6379"},
-			"node_address_map": map[string]any{"10.0.0.1:6379": "bad-no-port"},
-		}},
-		{name: "node without a port", config: map[string]any{"mode": "cluster", "nodes": []any{"nohostport"}}},
-		{name: "unknown mode", config: map[string]any{"mode": "weird", "host": "x"}},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 			code := createAsset(context.Background(), createArgs(t, "redis", tt.config), "session", commandIO{stdout: &stdout, stderr: &stderr})
 			assert.Equal(t, 1, code, stderr.String())
-			assert.NotEmpty(t, stderr.String())
+			assert.Contains(t, stderr.String(), tt.wantErr)
 		})
 	}
 	assert.Zero(t, approvalCalls, "mode errors must be rejected before desktop approval, not after")

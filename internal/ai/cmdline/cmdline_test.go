@@ -5,6 +5,9 @@ import (
 	"testing"
 )
 
+// TestWords_QuoteAware 锁住 quote 感知的切词，含 IMPORTANT-1 的修复：一个被显式引起来的
+// 空词（单引号或双引号引起来的空串）必须留在结果里而不是被默默丢掉——否则它无法恢复，
+// 对任何带空 Arg / flag 值的 Command 都有 Parse(Render(c)) != c。
 func TestWords_QuoteAware(t *testing.T) {
 	cases := []struct {
 		in   string
@@ -14,28 +17,6 @@ func TestWords_QuoteAware(t *testing.T) {
 		{`message produce t --value='{"a": 1}'`, []string{"message", "produce", "t", `--value={"a": 1}`}},
 		{`message produce t --value="hello world"`, []string{"message", "produce", "t", "--value=hello world"}},
 		{`get /app/config --prefix`, []string{"get", "/app/config", "--prefix"}},
-	}
-	for _, c := range cases {
-		got, err := Words(c.in)
-		if err != nil {
-			t.Fatalf("Words(%q) unexpected error: %v", c.in, err)
-		}
-		if !reflect.DeepEqual(got, c.want) {
-			t.Fatalf("Words(%q) = %#v, want %#v", c.in, got, c.want)
-		}
-	}
-}
-
-// TestWords_EmptyWordPreserved locks in IMPORTANT-1's fix: a deliberately
-// quoted empty word (single- or double-quoted, e.g. `""`) must survive
-// tokenization instead of being silently dropped — otherwise it is
-// unrecoverable and Parse(Render(c)) != c for any Command holding an empty
-// Arg or flag value.
-func TestWords_EmptyWordPreserved(t *testing.T) {
-	cases := []struct {
-		in   string
-		want []string
-	}{
 		{`put ''`, []string{"put", ""}},
 		{`put ""`, []string{"put", ""}},
 		{`put '' k`, []string{"put", "", "k"}},

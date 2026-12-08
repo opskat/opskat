@@ -366,15 +366,6 @@ func TestDatabasePreparationSupportsSQLiteShapes(t *testing.T) {
 	}
 }
 
-func TestAllMatchesRegisteredTypesOrder(t *testing.T) {
-	handlers := All()
-	got := make([]string, 0, len(handlers))
-	for _, handler := range handlers {
-		got = append(got, handler.Type())
-	}
-	assert.Equal(t, RegisteredTypes(), got)
-}
-
 func TestPrepareCreateDoesNotAdvertiseUnappliedFields(t *testing.T) {
 	for _, tt := range []struct {
 		assetType string

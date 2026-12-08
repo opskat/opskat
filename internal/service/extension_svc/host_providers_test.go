@@ -375,7 +375,7 @@ func newSettingsHost(t *testing.T, allowlisted string) (*Service, *extension.Ext
 	So(os.WriteFile(manifestPath, data, 0o600), ShouldBeNil)
 
 	var svc *Service
-	mgr := extension.NewManager(root, func(name string) extension.HostProvider {
+	mgr := extensiontest.NewManager(t, root, func(name string) extension.HostProvider {
 		return extension.NewDefaultHostProvider(svc.HostConfig(name))
 	}, extension.NewContributionRegistry(append(extreg.Points(), SettingsPoint())...), zap.NewNop())
 	t.Cleanup(func() { mgr.Close(ctx) })

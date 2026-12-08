@@ -166,31 +166,6 @@ func TestLocalTransferList_RecursiveSkipsSymlinks(t *testing.T) {
 	}
 }
 
-// 被指名的路径跟随符号链接，递归也不例外——跳过只发生在展开途中。指名一个指向目录的链接
-// （`cp -r ./current web-01:/opt/`，current → releases/v2 是部署惯例）必须展开出目标里的
-// 文件，而不是把根当成一条被跳过的链接、交出零条目。
-func TestLocalTransferList_NamedSymlinkedDirIsFollowed(t *testing.T) {
-	dir := t.TempDir()
-	target := filepath.Join(dir, "releases", "v2")
-	writeTempFile(t, filepath.Join(target, "app.bin"), "bin")
-	writeTempFile(t, filepath.Join(target, "conf", "app.yml"), "yml")
-	link := filepath.Join(dir, "current")
-	if err := os.Symlink(target, link); err != nil {
-		t.Fatalf("symlink: %v", err)
-	}
-
-	got, err := localTransfer.List(context.Background(), nil, link, true)
-	if err != nil {
-		t.Fatalf("List: %v", err)
-	}
-	if joinRel(got.Entries) != "app.bin,conf/app.yml" {
-		t.Fatalf("RelPaths = %v, want [app.bin conf/app.yml]", relPaths(got.Entries))
-	}
-	if len(got.SkippedSymlinks) != 0 {
-		t.Fatalf("SkippedSymlinks = %v, want none", got.SkippedSymlinks)
-	}
-}
-
 // 目录不加 recursive 直接报错，而不是静默展开成零条或一条。
 func TestLocalTransferList_DirectoryWithoutRecursive(t *testing.T) {
 	dir := t.TempDir()
@@ -607,9 +582,13 @@ func TestListSFTP_SingleFileAndDirectoryWithoutRecursive(t *testing.T) {
 	}
 }
 
-// 与本地端同一条契约：被指名的路径跟随符号链接，递归也不例外。两端在同一形状的输入上
-// 必须给出同一份展开结果，否则 `cp -r ./current` 与 `cp -r web-01:/current` 行为分叉。
-func TestListSFTP_NamedSymlinkedDirIsFollowed(t *testing.T) {
+// --- 两端同一个答案：指名的符号链接目录被跟随 ---
+
+// 被指名的路径跟随符号链接，递归也不例外——跳过只发生在展开途中。指名一个指向目录的链接
+// （`cp -r ./current web-01:/opt/`，current → releases/v2 是部署惯例）必须展开出目标里的
+// 文件，而不是把根当成一条被跳过的链接、交出零条目。两端在同一形状的输入上必须给出同一份
+// 展开结果，否则 `cp -r ./current` 与 `cp -r web-01:/current` 行为分叉。
+func TestTransferList_NamedSymlinkedDirIsFollowed(t *testing.T) {
 	dir := t.TempDir()
 	target := filepath.Join(dir, "releases", "v2")
 	writeTempFile(t, filepath.Join(target, "app.bin"), "bin")
@@ -619,15 +598,27 @@ func TestListSFTP_NamedSymlinkedDirIsFollowed(t *testing.T) {
 		t.Fatalf("symlink: %v", err)
 	}
 
-	got, err := listSFTP(newTestSFTP(t), link, true)
-	if err != nil {
-		t.Fatalf("listSFTP: %v", err)
-	}
-	if joinRel(got.Entries) != "app.bin,conf/app.yml" {
-		t.Fatalf("RelPaths = %v, want [app.bin conf/app.yml]", relPaths(got.Entries))
-	}
-	if len(got.SkippedSymlinks) != 0 {
-		t.Fatalf("SkippedSymlinks = %v, want none", got.SkippedSymlinks)
+	for _, c := range []struct {
+		endpoint string
+		list     func(string) (*ListResult, error)
+	}{
+		{"local", func(p string) (*ListResult, error) {
+			return localTransfer.List(context.Background(), nil, p, true)
+		}},
+		{"sftp", func(p string) (*ListResult, error) {
+			return listSFTP(newTestSFTP(t), p, true)
+		}},
+	} {
+		got, err := c.list(link)
+		if err != nil {
+			t.Fatalf("%s: List: %v", c.endpoint, err)
+		}
+		if joinRel(got.Entries) != "app.bin,conf/app.yml" {
+			t.Errorf("%s: RelPaths = %v, want [app.bin conf/app.yml]", c.endpoint, relPaths(got.Entries))
+		}
+		if len(got.SkippedSymlinks) != 0 {
+			t.Errorf("%s: SkippedSymlinks = %v, want none", c.endpoint, got.SkippedSymlinks)
+		}
 	}
 }
 

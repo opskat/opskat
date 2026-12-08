@@ -1,5 +1,5 @@
 import { memo, useCallback } from "react";
-import { Copy, Pencil } from "lucide-react";
+import { Copy, Pencil, RotateCw } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { notifyCopied } from "@/lib/notify";
@@ -25,13 +25,14 @@ async function copyUserMessageText(text: string, copiedText: string, failedText:
 
 interface UserMessageProps {
   msg: ChatMessage;
-  // 显式传 index 而非闭包，让父组件的 onEdit 可以保持稳定引用，
+  // 显式传 index 而非闭包，让父组件的 onEdit / onResend 可以保持稳定引用，
   // 流式时 UserMessage 的 memo 才能真正跳过重渲染。
   index?: number;
   onEdit?: (index: number, msg: ChatMessage) => void;
+  onResend?: (index: number, msg: ChatMessage) => void;
 }
 
-export const UserMessage = memo(function UserMessage({ msg, index, onEdit }: UserMessageProps) {
+export const UserMessage = memo(function UserMessage({ msg, index, onEdit, onResend }: UserMessageProps) {
   const compact = useCompact();
   const maxWidthClass = compact ? "max-w-[95%]" : "max-w-[85%]";
   const segments = parseMentionContent(msg.content);
@@ -53,6 +54,11 @@ export const UserMessage = memo(function UserMessage({ msg, index, onEdit }: Use
   const handleEdit = useCallback(() => {
     if (onEdit && index != null) onEdit(index, msg);
   }, [onEdit, index, msg]);
+
+  const canResend = !!onResend && index != null;
+  const handleResend = useCallback(() => {
+    if (onResend && index != null) onResend(index, msg);
+  }, [onResend, index, msg]);
 
   return (
     <div className="flex flex-col items-end gap-1.5 group/user">
@@ -79,11 +85,23 @@ export const UserMessage = memo(function UserMessage({ msg, index, onEdit }: Use
           </div>
         </ContextMenuTrigger>
         <ContextMenuContent>
+          {canResend && <ContextMenuItem onClick={handleResend}>{t("ai.resendMessage")}</ContextMenuItem>}
           {canEdit && <ContextMenuItem onClick={handleEdit}>{t("ai.editMessage")}</ContextMenuItem>}
           <ContextMenuItem onClick={handleContextCopy}>{t("action.copy")}</ContextMenuItem>
         </ContextMenuContent>
       </ContextMenu>
       <div className="flex items-center gap-2 min-h-[18px] pr-0.5">
+        {canResend && (
+          <button
+            type="button"
+            className="opacity-0 group-hover/user:opacity-100 transition-opacity text-muted-foreground/50 hover:text-primary"
+            onClick={handleResend}
+            title={t("ai.resendMessage")}
+            aria-label={t("ai.resendMessage")}
+          >
+            <RotateCw className="h-3.5 w-3.5" />
+          </button>
+        )}
         {canEdit && (
           <button
             type="button"

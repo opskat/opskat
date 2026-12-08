@@ -207,7 +207,9 @@ func TestPollDeviceAuth(t *testing.T) {
 			withTestServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				n := callCount.Add(1)
-				if n < 3 {
+				// 一次 authorization_pending 就够证明「pending 继续轮询、成功即返回」；
+				// 每多一次就多等一个 ticker 周期（间隔最小 1s，见 PollDeviceAuth）。
+				if n < 2 {
 					writeJSON(w, map[string]string{
 						"error": "authorization_pending",
 					})
@@ -221,7 +223,7 @@ func TestPollDeviceAuth(t *testing.T) {
 				token, err := PollDeviceAuth(ctx, "test-code", 1)
 				So(err, ShouldBeNil)
 				So(token, ShouldEqual, "ghu_success")
-				So(callCount.Load(), ShouldEqual, 3)
+				So(callCount.Load(), ShouldEqual, 2)
 			})
 		})
 
@@ -299,7 +301,7 @@ func TestStartDeviceFlow(t *testing.T) {
 					"interval":         5,
 				})
 			}), func() {
-				info, err := StartDeviceFlow()
+				info, err := StartDeviceFlowContext(context.Background())
 				So(err, ShouldBeNil)
 				So(capturedPath, ShouldEqual, "/login/device/code")
 				So(capturedMethod, ShouldEqual, "POST")
@@ -322,7 +324,7 @@ func TestStartDeviceFlow(t *testing.T) {
 					"interval":         2,
 				})
 			}), func() {
-				info, err := StartDeviceFlow()
+				info, err := StartDeviceFlowContext(context.Background())
 				So(err, ShouldBeNil)
 				So(info.Interval, ShouldEqual, 5)
 			})
@@ -336,7 +338,7 @@ func TestStartDeviceFlow(t *testing.T) {
 					"error_description": "The client is not authorized.",
 				})
 			}), func() {
-				_, err := StartDeviceFlow()
+				_, err := StartDeviceFlowContext(context.Background())
 				So(err, ShouldNotBeNil)
 				So(err.Error(), ShouldContainSubstring, "The client is not authorized.")
 			})
@@ -357,7 +359,7 @@ func TestGetGitHubUser(t *testing.T) {
 					"avatar_url": "https://avatars.githubusercontent.com/u/123",
 				})
 			}), func() {
-				user, err := GetGitHubUser("test-token")
+				user, err := GetGitHubUserContext(context.Background(), "test-token")
 				So(err, ShouldBeNil)
 				So(capturedPath, ShouldEqual, "/user")
 				So(capturedAuth, ShouldEqual, "Bearer test-token")
@@ -370,7 +372,7 @@ func TestGetGitHubUser(t *testing.T) {
 			withTestServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.WriteHeader(http.StatusUnauthorized)
 			}), func() {
-				_, err := GetGitHubUser("bad-token")
+				_, err := GetGitHubUserContext(context.Background(), "bad-token")
 				So(err, ShouldNotBeNil)
 				So(err.Error(), ShouldContainSubstring, githubTokenInvalidMarker)
 			})
@@ -380,7 +382,7 @@ func TestGetGitHubUser(t *testing.T) {
 			withTestServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.WriteHeader(http.StatusServiceUnavailable)
 			}), func() {
-				_, err := GetGitHubUser("still-valid-token")
+				_, err := GetGitHubUserContext(context.Background(), "still-valid-token")
 				So(err, ShouldNotBeNil)
 				So(err.Error(), ShouldNotContainSubstring, githubTokenInvalidMarker)
 			})
@@ -417,7 +419,7 @@ func TestListBackupGists(t *testing.T) {
 					},
 				})
 			}), func() {
-				gists, err := ListBackupGists("test-token")
+				gists, err := ListBackupGistsContext(context.Background(), "test-token")
 				So(err, ShouldBeNil)
 				So(capturedPath, ShouldEqual, "/gists")
 				So(capturedAuth, ShouldEqual, "Bearer test-token")
@@ -437,7 +439,7 @@ func TestListBackupGists(t *testing.T) {
 					},
 				})
 			}), func() {
-				gists, err := ListBackupGists("test-token")
+				gists, err := ListBackupGistsContext(context.Background(), "test-token")
 				So(err, ShouldBeNil)
 				So(gists, ShouldBeEmpty)
 			})
@@ -460,7 +462,7 @@ func TestGetGistContent(t *testing.T) {
 					},
 				})
 			}), func() {
-				content, err := GetGistContent("test-token", "test-gist-id")
+				content, err := GetGistContentContext(context.Background(), "test-token", "test-gist-id")
 				So(err, ShouldBeNil)
 				So(capturedPath, ShouldEqual, "/gists/test-gist-id")
 				So(string(content), ShouldEqual, `{"version":1}`)
@@ -476,7 +478,7 @@ func TestGetGistContent(t *testing.T) {
 					},
 				})
 			}), func() {
-				_, err := GetGistContent("test-token", "test-gist-id")
+				_, err := GetGistContentContext(context.Background(), "test-token", "test-gist-id")
 				So(err, ShouldNotBeNil)
 				So(err.Error(), ShouldContainSubstring, "未找到备份文件")
 			})
@@ -493,7 +495,7 @@ func TestGetGistContent(t *testing.T) {
 					},
 				})
 			}), func() {
-				content, err := GetGistContent("", "test-gist-id")
+				content, err := GetGistContentContext(context.Background(), "", "test-gist-id")
 				So(err, ShouldBeNil)
 				So(capturedAuth, ShouldBeEmpty)
 				So(string(content), ShouldEqual, "data")
@@ -518,7 +520,7 @@ func TestCreateOrUpdateGist(t *testing.T) {
 					"html_url":    "https://gist.github.com/new-gist-id",
 				})
 			}), func() {
-				info, err := CreateOrUpdateGist("test-token", "", []byte("backup data"))
+				info, err := CreateOrUpdateGistContext(context.Background(), "test-token", "", []byte("backup data"))
 				So(err, ShouldBeNil)
 				So(capturedPath, ShouldEqual, "/gists")
 				So(capturedMethod, ShouldEqual, "POST")
@@ -540,7 +542,7 @@ func TestCreateOrUpdateGist(t *testing.T) {
 					"html_url":    "https://gist.github.com/existing-id",
 				})
 			}), func() {
-				info, err := CreateOrUpdateGist("test-token", "existing-id", []byte("new data"))
+				info, err := CreateOrUpdateGistContext(context.Background(), "test-token", "existing-id", []byte("new data"))
 				So(err, ShouldBeNil)
 				So(capturedPath, ShouldEqual, "/gists/existing-id")
 				So(capturedMethod, ShouldEqual, "PATCH")
@@ -553,9 +555,109 @@ func TestCreateOrUpdateGist(t *testing.T) {
 				w.WriteHeader(http.StatusForbidden)
 				writeBytes(w, []byte(`{"message":"Forbidden"}`))
 			}), func() {
-				_, err := CreateOrUpdateGist("test-token", "", []byte("data"))
+				_, err := CreateOrUpdateGistContext(context.Background(), "test-token", "", []byte("data"))
 				So(err, ShouldNotBeNil)
 				So(err.Error(), ShouldContainSubstring, "403")
+			})
+		})
+	})
+}
+
+func TestGitHubHardening(t *testing.T) {
+	Convey("GitHub 客户端加固（超时、truncated raw_url、分页、401 标记）", t, func() {
+		Convey("githubHTTPClient 配置明确超时", func() {
+			So(githubHTTPClient.Timeout, ShouldBeGreaterThan, 0)
+		})
+
+		Convey("GetGistContent 在 file.Truncated=true 时通过 raw_url 拉取完整内容并带鉴权头", func() {
+			var rawAuth string
+			var rawHits int
+			var srvURL string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/raw/full-backup" {
+					rawHits++
+					rawAuth = r.Header.Get("Authorization")
+					w.WriteHeader(http.StatusOK)
+					writeBytes(w, []byte("FULL-UNTRUNCATED-PAYLOAD"))
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				writeJSON(w, map[string]any{
+					"files": map[string]any{
+						gistBackupFilename: map[string]any{
+							"content":   "PARTIAL...",
+							"truncated": true,
+							"raw_url":   srvURL + "/raw/full-backup",
+						},
+					},
+				})
+			}))
+			defer srv.Close()
+			srvURL = srv.URL
+
+			origAPI := githubAPIBaseURL
+			githubAPIBaseURL = srv.URL
+			defer func() { githubAPIBaseURL = origAPI }()
+
+			got, err := GetGistContentContext(context.Background(), "tok-raw", "gist-trunc")
+			So(err, ShouldBeNil)
+			So(rawHits, ShouldEqual, 1)
+			So(rawAuth, ShouldEqual, "Bearer tok-raw")
+			So(string(got), ShouldEqual, "FULL-UNTRUNCATED-PAYLOAD")
+		})
+
+		Convey("GetGistContent 在 401 时返回 token 失效标记", func() {
+			withTestServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusUnauthorized)
+			}), func() {
+				_, err := GetGistContentContext(context.Background(), "bad-tok", "gist-1")
+				So(err, ShouldNotBeNil)
+				So(err.Error(), ShouldContainSubstring, githubTokenInvalidMarker)
+			})
+		})
+
+		Convey("ListBackupGists 支持 Link 分页且 401 返回 token 失效标记", func() {
+			var srvURL string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if r.URL.Query().Get("page") == "2" {
+					writeJSON(w, []map[string]any{
+						{
+							"id":          "gist-p2",
+							"description": "Page 2 Backup",
+							"files":       map[string]any{gistBackupFilename: map[string]string{"filename": gistBackupFilename}},
+						},
+					})
+					return
+				}
+				w.Header().Set("Link", `<`+srvURL+`/gists?per_page=100&page=2>; rel="next"`)
+				writeJSON(w, []map[string]any{
+					{
+						"id":          "gist-p1",
+						"description": "Page 1 Backup",
+						"files":       map[string]any{gistBackupFilename: map[string]string{"filename": gistBackupFilename}},
+					},
+				})
+			}))
+			defer srv.Close()
+			srvURL = srv.URL
+
+			origAPI := githubAPIBaseURL
+			githubAPIBaseURL = srv.URL
+			defer func() { githubAPIBaseURL = origAPI }()
+
+			gists, err := ListBackupGistsContext(context.Background(), "tok")
+			So(err, ShouldBeNil)
+			So(len(gists), ShouldEqual, 2)
+			So(gists[0].ID, ShouldEqual, "gist-p1")
+			So(gists[1].ID, ShouldEqual, "gist-p2")
+
+			withTestServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusUnauthorized)
+			}), func() {
+				_, err := ListBackupGistsContext(context.Background(), "bad-tok")
+				So(err, ShouldNotBeNil)
+				So(err.Error(), ShouldContainSubstring, githubTokenInvalidMarker)
 			})
 		})
 	})

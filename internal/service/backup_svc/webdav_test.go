@@ -1,6 +1,7 @@
 package backup_svc
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -90,7 +91,7 @@ func TestWebDAVBackups(t *testing.T) {
 		}
 
 		Convey("uploads the canonical encrypted backup file", func() {
-			info, err := CreateOrUpdateWebDAVBackup(cfg, []byte("backup-bytes"))
+			info, err := CreateOrUpdateWebDAVBackupContext(context.Background(), cfg, []byte("backup-bytes"))
 			So(err, ShouldBeNil)
 			So(info.Name, ShouldEqual, "opskat-backup.encrypted.json")
 			So(info.Size, ShouldEqual, len("backup-bytes"))
@@ -102,7 +103,7 @@ func TestWebDAVBackups(t *testing.T) {
 		})
 
 		Convey("lists only encrypted OpsKat backup files", func() {
-			backups, err := ListWebDAVBackups(cfg)
+			backups, err := ListWebDAVBackupsContext(context.Background(), cfg)
 			So(err, ShouldBeNil)
 			// 仅匹配 .encrypted.json，明文的 opskat-backup-20260425.json 与 notes.txt 都被过滤掉。
 			So(backups, ShouldHaveLength, 1)
@@ -119,19 +120,19 @@ func TestWebDAVBackups(t *testing.T) {
 			rootCfg := cfg
 			rootCfg.URL = srv.URL + "/dav/"
 
-			info, err := CreateOrUpdateWebDAVBackup(rootCfg, []byte("backup-bytes"))
+			info, err := CreateOrUpdateWebDAVBackupContext(context.Background(), rootCfg, []byte("backup-bytes"))
 			So(err, ShouldBeNil)
 			So(info.Path, ShouldEndWith, "/dav/opskat/opskat-backup.encrypted.json")
 			So(mkcolPath, ShouldEqual, "/dav/opskat/")
 			So(putPath, ShouldEqual, "/dav/opskat/opskat-backup.encrypted.json")
 
-			_, err = ListWebDAVBackups(rootCfg)
+			_, err = ListWebDAVBackupsContext(context.Background(), rootCfg)
 			So(err, ShouldBeNil)
 			So(propfindPath, ShouldEqual, "/dav/opskat/")
 		})
 
 		Convey("downloads a selected backup file", func() {
-			content, err := GetWebDAVBackupContent(cfg, "opskat-backup.encrypted.json")
+			content, err := GetWebDAVBackupContentContext(context.Background(), cfg, "opskat-backup.encrypted.json")
 			So(err, ShouldBeNil)
 			So(string(content), ShouldEqual, "backup-bytes")
 			So(getPath, ShouldEqual, "/dav/opskat/opskat-backup.encrypted.json")
@@ -182,6 +183,12 @@ func TestWebDAVFileURLRejectsPathTraversal(t *testing.T) {
 			out, err := webDAVFileURL(base, "opskat-backup.encrypted.json")
 			So(err, ShouldBeNil)
 			So(out, ShouldEqual, "https://example.com/dav/opskat/opskat-backup.encrypted.json")
+		})
+		Convey("escapes spaces once without double-encoding", func() {
+			out, err := webDAVFileURL(base, "opskat-backup copy.encrypted.json")
+			So(err, ShouldBeNil)
+			So(out, ShouldEqual, "https://example.com/dav/opskat/opskat-backup%20copy.encrypted.json")
+			So(out, ShouldNotContainSubstring, "%2520")
 		})
 		Convey("rejects names containing '/'", func() {
 			_, err := webDAVFileURL(base, "foo/bar.json")
@@ -247,34 +254,71 @@ func TestIsOpsKatBackupName(t *testing.T) {
 }
 
 func TestEnsureWebDAVDirectoryAcceptsConflict(t *testing.T) {
-	Convey("ensureWebDAVDirectory treats 409/405 as 'directory already exists'", t, func() {
-		mkcolStatus := http.StatusCreated
+	Convey("ensureWebDAVDirectory verifies 409 via PROPFIND or progressive parent creation", t, func() {
+		mkcolStatuses := map[string]int{}
+		propfindStatus := http.StatusNotFound
+		propfindBody := ""
+		var mkcolPaths []string
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.Method == "MKCOL" {
-				w.WriteHeader(mkcolStatus)
-				return
+			switch r.Method {
+			case "MKCOL":
+				mkcolPaths = append(mkcolPaths, r.URL.Path)
+				if st, ok := mkcolStatuses[r.URL.Path]; ok {
+					w.WriteHeader(st)
+					if st == http.StatusCreated && r.URL.Path == "/dav/parent/" {
+						// Once parent is created, child MKCOL succeeds.
+						mkcolStatuses["/dav/parent/opskat/"] = http.StatusCreated
+					}
+					return
+				}
+				w.WriteHeader(http.StatusCreated)
+			case "PROPFIND":
+				w.WriteHeader(propfindStatus)
+				_, _ = w.Write([]byte(propfindBody))
+			default:
+				w.WriteHeader(http.StatusMethodNotAllowed)
 			}
-			w.WriteHeader(http.StatusMethodNotAllowed)
 		}))
 		defer srv.Close()
 
 		cfg := WebDAVConfig{URL: srv.URL + "/dav/opskat/"}
 
 		Convey("201 Created succeeds", func() {
-			mkcolStatus = http.StatusCreated
-			So(ensureWebDAVDirectory(cfg, srv.URL+"/dav/opskat/"), ShouldBeNil)
+			mkcolStatuses["/dav/opskat/"] = http.StatusCreated
+			So(ensureWebDAVDirectoryContext(context.Background(), cfg, srv.URL+"/dav/opskat/"), ShouldBeNil)
 		})
 		Convey("405 Method Not Allowed (RFC 4918 §9.3.1) succeeds", func() {
-			mkcolStatus = http.StatusMethodNotAllowed
-			So(ensureWebDAVDirectory(cfg, srv.URL+"/dav/opskat/"), ShouldBeNil)
+			mkcolStatuses["/dav/opskat/"] = http.StatusMethodNotAllowed
+			So(ensureWebDAVDirectoryContext(context.Background(), cfg, srv.URL+"/dav/opskat/"), ShouldBeNil)
 		})
-		Convey("409 Conflict succeeds (Nextcloud/ownCloud 等服务器在目录已存在时返回 409)", func() {
-			mkcolStatus = http.StatusConflict
-			So(ensureWebDAVDirectory(cfg, srv.URL+"/dav/opskat/"), ShouldBeNil)
+		Convey("409 Conflict succeeds when PROPFIND confirms collection already exists", func() {
+			mkcolStatuses["/dav/opskat/"] = http.StatusConflict
+			propfindStatus = 207
+			propfindBody = `<?xml version="1.0"?><d:multistatus xmlns:d="DAV:"><d:response><d:href>/dav/opskat/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>`
+			So(ensureWebDAVDirectoryContext(context.Background(), cfg, srv.URL+"/dav/opskat/"), ShouldBeNil)
+		})
+		Convey("409 Conflict with missing parent progressively creates parent then child", func() {
+			mkcolStatuses["/dav/parent/opskat/"] = http.StatusConflict
+			mkcolStatuses["/dav/parent/"] = http.StatusCreated
+			propfindStatus = http.StatusNotFound
+			So(ensureWebDAVDirectoryContext(context.Background(), WebDAVConfig{URL: srv.URL + "/dav/parent/opskat/"}, srv.URL+"/dav/parent/opskat/"), ShouldBeNil)
+			So(mkcolPaths, ShouldResemble, []string{"/dav/parent/opskat/", "/dav/parent/", "/dav/parent/opskat/"})
+		})
+		Convey("409 Conflict fails when parent cannot be created (no silent swallow)", func() {
+			mkcolStatuses["/dav/missing/opskat/"] = http.StatusConflict
+			mkcolStatuses["/dav/missing/"] = http.StatusForbidden
+			propfindStatus = http.StatusNotFound
+			So(ensureWebDAVDirectoryContext(context.Background(), WebDAVConfig{URL: srv.URL + "/dav/missing/opskat/"}, srv.URL+"/dav/missing/opskat/"), ShouldNotBeNil)
+		})
+		Convey("409 Conflict fails when target path exists as a non-collection file", func() {
+			mkcolStatuses["/dav/opskat/"] = http.StatusConflict
+			propfindStatus = 207
+			propfindBody = `<?xml version="1.0"?><d:multistatus xmlns:d="DAV:"><d:response><d:href>/dav/opskat/</d:href><d:propstat><d:prop><d:resourcetype/></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>`
+			So(ensureWebDAVDirectoryContext(context.Background(), cfg, srv.URL+"/dav/opskat/"), ShouldNotBeNil)
 		})
 		Convey("403 Forbidden fails", func() {
-			mkcolStatus = http.StatusForbidden
-			So(ensureWebDAVDirectory(cfg, srv.URL+"/dav/opskat/"), ShouldNotBeNil)
+			mkcolStatuses["/dav/opskat/"] = http.StatusForbidden
+			So(ensureWebDAVDirectoryContext(context.Background(), cfg, srv.URL+"/dav/opskat/"), ShouldNotBeNil)
 		})
 	})
 }
@@ -298,7 +342,7 @@ func TestWebDAVRequestRejectsRedirects(t *testing.T) {
 		defer srv.Close()
 
 		cfg := WebDAVConfig{URL: srv.URL + "/dav/opskat/"}
-		_, err := CreateOrUpdateWebDAVBackup(cfg, []byte("payload"))
+		_, err := CreateOrUpdateWebDAVBackupContext(context.Background(), cfg, []byte("payload"))
 		So(err, ShouldNotBeNil)
 		// 默认 http.Client 会自动跟随 302 并把 PUT 改成 GET，导致备份内容丢失；
 		// CheckRedirect 拦截后这里应直接返回错误且只发出 1 次 PUT。
@@ -309,9 +353,9 @@ func TestWebDAVRequestRejectsRedirects(t *testing.T) {
 
 func TestTestWebDAVConnectionVerifiesWriteCapability(t *testing.T) {
 	Convey("TestWebDAVConnection", t, func() {
-		Convey("performs MKCOL + PUT(probe) + DELETE(probe) and reports success on writable servers", func() {
-			var mkcolHits, putHits, deleteHits int
-			var lastPutPath, lastDeletePath string
+		Convey("performs MKCOL + PUT(probe) + MOVE(probe) + DELETE(probe) and reports success on writable servers", func() {
+			var mkcolHits, putHits, moveHits, deleteHits int
+			var lastPutPath, lastMoveSrc, lastMoveDst, lastDeletePath string
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.Method {
 				case "MKCOL":
@@ -320,6 +364,11 @@ func TestTestWebDAVConnectionVerifiesWriteCapability(t *testing.T) {
 				case "PUT":
 					putHits++
 					lastPutPath = r.URL.Path
+					w.WriteHeader(http.StatusCreated)
+				case "MOVE":
+					moveHits++
+					lastMoveSrc = r.URL.Path
+					lastMoveDst = r.Header.Get("Destination")
 					w.WriteHeader(http.StatusCreated)
 				case "DELETE":
 					deleteHits++
@@ -332,13 +381,91 @@ func TestTestWebDAVConnectionVerifiesWriteCapability(t *testing.T) {
 			defer srv.Close()
 
 			cfg := WebDAVConfig{URL: srv.URL + "/dav/opskat/"}
-			err := TestWebDAVConnection(cfg)
+			res, err := TestWebDAVConnectionContext(context.Background(), cfg)
 			So(err, ShouldBeNil)
+			So(res.MoveSupported, ShouldBeTrue)
 			So(mkcolHits, ShouldEqual, 1)
 			So(putHits, ShouldEqual, 1)
+			So(moveHits, ShouldEqual, 1)
 			So(deleteHits, ShouldEqual, 1)
 			So(strings.HasPrefix(lastPutPath, "/dav/opskat/.opskat-webdav-connection-test-"), ShouldBeTrue)
-			So(lastPutPath, ShouldEqual, lastDeletePath)
+			So(lastMoveSrc, ShouldEqual, lastPutPath)
+			So(lastMoveDst, ShouldEndWith, lastDeletePath)
+		})
+
+		Convey("reports failure and cleans up temp probe when MOVE is rejected", func() {
+			var deletedPaths []string
+			var putPath string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.Method {
+				case "MKCOL":
+					w.WriteHeader(http.StatusCreated)
+				case "PUT":
+					putPath = r.URL.Path
+					w.WriteHeader(http.StatusCreated)
+				case "MOVE":
+					w.WriteHeader(http.StatusBadGateway)
+				case "DELETE":
+					deletedPaths = append(deletedPaths, r.URL.Path)
+					w.WriteHeader(http.StatusNoContent)
+				default:
+					w.WriteHeader(http.StatusMethodNotAllowed)
+				}
+			}))
+			defer srv.Close()
+
+			cfg := WebDAVConfig{URL: srv.URL + "/dav/opskat/"}
+			_, err := TestWebDAVConnectionContext(context.Background(), cfg)
+			So(err, ShouldNotBeNil)
+			So(err.Error(), ShouldContainSubstring, "MOVE")
+			So(deletedPaths, ShouldResemble, []string{putPath})
+		})
+
+		Convey("passes but reports MOVE unsupported when the server answers MOVE with 405 or 501, and removes the probe", func() {
+			for _, moveStatus := range []int{http.StatusMethodNotAllowed, http.StatusNotImplemented} {
+				var deletedPaths []string
+				var putPath string
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					switch r.Method {
+					case "MKCOL":
+						w.WriteHeader(http.StatusCreated)
+					case "PUT":
+						putPath = r.URL.Path
+						w.WriteHeader(http.StatusCreated)
+					case "MOVE":
+						w.WriteHeader(moveStatus)
+					case "DELETE":
+						deletedPaths = append(deletedPaths, r.URL.Path)
+						w.WriteHeader(http.StatusNoContent)
+					default:
+						w.WriteHeader(http.StatusMethodNotAllowed)
+					}
+				}))
+
+				cfg := WebDAVConfig{URL: srv.URL + "/dav/opskat/"}
+				res, err := TestWebDAVConnectionContext(context.Background(), cfg)
+				srv.Close()
+				So(err, ShouldBeNil)
+				So(res.MoveSupported, ShouldBeFalse)
+				So(deletedPaths, ShouldResemble, []string{putPath})
+			}
+		})
+
+		Convey("still fails when MOVE is unsupported and the probe can't be deleted", func() {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.Method {
+				case "MKCOL", "PUT":
+					w.WriteHeader(http.StatusCreated)
+				default: // MOVE 与 DELETE 都不支持
+					w.WriteHeader(http.StatusMethodNotAllowed)
+				}
+			}))
+			defer srv.Close()
+
+			cfg := WebDAVConfig{URL: srv.URL + "/dav/opskat/"}
+			_, err := TestWebDAVConnectionContext(context.Background(), cfg)
+			So(err, ShouldNotBeNil)
+			So(err.Error(), ShouldContainSubstring, "cleanup failed")
 		})
 
 		Convey("reports failure when PUT is rejected (e.g. read-only server)", func() {
@@ -357,7 +484,7 @@ func TestTestWebDAVConnectionVerifiesWriteCapability(t *testing.T) {
 			defer srv.Close()
 
 			cfg := WebDAVConfig{URL: srv.URL + "/dav/opskat/"}
-			err := TestWebDAVConnection(cfg)
+			_, err := TestWebDAVConnectionContext(context.Background(), cfg)
 			So(err, ShouldNotBeNil)
 			So(err.Error(), ShouldContainSubstring, fmt.Sprintf("HTTP %d", http.StatusForbidden))
 		})
@@ -369,17 +496,19 @@ func TestTestWebDAVConnectionVerifiesWriteCapability(t *testing.T) {
 			defer srv.Close()
 
 			cfg := WebDAVConfig{URL: srv.URL + "/dav/opskat/"}
-			err := TestWebDAVConnection(cfg)
+			_, err := TestWebDAVConnectionContext(context.Background(), cfg)
 			So(err, ShouldNotBeNil)
 			So(err.Error(), ShouldContainSubstring, "create directory failed")
 		})
 
-		Convey("reports failure when DELETE cleanup fails after a successful PUT", func() {
+		Convey("reports failure when DELETE cleanup fails after a successful MOVE", func() {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.Method {
 				case "MKCOL":
 					w.WriteHeader(http.StatusCreated)
 				case "PUT":
+					w.WriteHeader(http.StatusCreated)
+				case "MOVE":
 					w.WriteHeader(http.StatusCreated)
 				case "DELETE":
 					// 服务器允许写但拒绝删除（罕见但可能：例如无 unlink 权限）。
@@ -391,7 +520,7 @@ func TestTestWebDAVConnectionVerifiesWriteCapability(t *testing.T) {
 			defer srv.Close()
 
 			cfg := WebDAVConfig{URL: srv.URL + "/dav/opskat/"}
-			err := TestWebDAVConnection(cfg)
+			_, err := TestWebDAVConnectionContext(context.Background(), cfg)
 			So(err, ShouldNotBeNil)
 			So(err.Error(), ShouldContainSubstring, "cleanup failed")
 		})
@@ -405,7 +534,7 @@ func TestListWebDAVBackupsHandlesNotFound(t *testing.T) {
 		}))
 		defer srv.Close()
 
-		backups, err := ListWebDAVBackups(WebDAVConfig{URL: srv.URL + "/dav/opskat/"})
+		backups, err := ListWebDAVBackupsContext(context.Background(), WebDAVConfig{URL: srv.URL + "/dav/opskat/"})
 		So(err, ShouldBeNil)
 		So(backups, ShouldBeEmpty)
 	})
@@ -416,7 +545,7 @@ func TestListWebDAVBackupsHandlesNotFound(t *testing.T) {
 		}))
 		defer srv.Close()
 
-		_, err := ListWebDAVBackups(WebDAVConfig{URL: srv.URL + "/dav/opskat/"})
+		_, err := ListWebDAVBackupsContext(context.Background(), WebDAVConfig{URL: srv.URL + "/dav/opskat/"})
 		So(err, ShouldNotBeNil)
 		So(err.Error(), ShouldContainSubstring, "list failed")
 	})
@@ -437,7 +566,7 @@ func TestCreateOrUpdateWebDAVBackupReportsUploadFailure(t *testing.T) {
 		}))
 		defer srv.Close()
 
-		_, err := CreateOrUpdateWebDAVBackup(WebDAVConfig{URL: srv.URL + "/dav/opskat/"}, []byte("payload"))
+		_, err := CreateOrUpdateWebDAVBackupContext(context.Background(), WebDAVConfig{URL: srv.URL + "/dav/opskat/"}, []byte("payload"))
 		So(err, ShouldNotBeNil)
 		So(err.Error(), ShouldContainSubstring, "upload failed")
 	})
@@ -450,7 +579,7 @@ func TestGetWebDAVBackupContentReportsDownloadFailure(t *testing.T) {
 		}))
 		defer srv.Close()
 
-		_, err := GetWebDAVBackupContent(WebDAVConfig{URL: srv.URL + "/dav/opskat/"}, "opskat-backup.encrypted.json")
+		_, err := GetWebDAVBackupContentContext(context.Background(), WebDAVConfig{URL: srv.URL + "/dav/opskat/"}, "opskat-backup.encrypted.json")
 		So(err, ShouldNotBeNil)
 		So(err.Error(), ShouldContainSubstring, "download failed")
 	})
@@ -464,7 +593,7 @@ func TestWebDAVRequestHandlesRedirectWithoutLocation(t *testing.T) {
 		}))
 		defer srv.Close()
 
-		_, _, err := webDAVRequest(WebDAVConfig{URL: srv.URL}, http.MethodGet, srv.URL+"/probe", nil, nil)
+		_, _, err := webDAVRequestContext(context.Background(), WebDAVConfig{URL: srv.URL}, http.MethodGet, srv.URL+"/probe", nil, nil)
 		So(err, ShouldNotBeNil)
 		So(err.Error(), ShouldContainSubstring, "redirect")
 	})
@@ -492,7 +621,7 @@ func TestWebDAVStoragePathDefaultsToOpskatAtRoot(t *testing.T) {
 
 func TestGetWebDAVBackupContentRejectsInvalidName(t *testing.T) {
 	Convey("GetWebDAVBackupContent refuses names that contain path separators", t, func() {
-		_, err := GetWebDAVBackupContent(WebDAVConfig{URL: "https://example.com/dav/"}, "../etc/passwd")
+		_, err := GetWebDAVBackupContentContext(context.Background(), WebDAVConfig{URL: "https://example.com/dav/"}, "../etc/passwd")
 		So(err, ShouldNotBeNil)
 		So(err.Error(), ShouldContainSubstring, "invalid")
 	})
@@ -677,41 +806,43 @@ func TestApplyWebDAVAuth(t *testing.T) {
 	})
 }
 
-func TestWebDAVRequestWritesBearerHeader(t *testing.T) {
-	Convey("webDAVRequest 写 bearer token 到 Authorization 头", t, func() {
-		var gotAuth string
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			gotAuth = r.Header.Get("Authorization")
-			w.WriteHeader(http.StatusOK)
-		}))
-		defer srv.Close()
+func TestWebDAVRequestWritesAuthorizationHeaderPerAuthType(t *testing.T) {
+	cases := []struct {
+		name string
+		cfg  func(url string) WebDAVConfig
+		want string
+	}{
+		{
+			name: "bearer writes the token",
+			cfg: func(url string) WebDAVConfig {
+				return WebDAVConfig{URL: url + "/dav/opskat/", AuthType: WebDAVAuthBearer, Token: "tok-xyz"}
+			},
+			want: "Bearer tok-xyz",
+		},
+		{
+			name: "none writes no header",
+			cfg: func(url string) WebDAVConfig {
+				return WebDAVConfig{URL: url + "/dav/opskat/", AuthType: WebDAVAuthNone}
+			},
+			want: "",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var gotAuth string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				gotAuth = r.Header.Get("Authorization")
+				w.WriteHeader(http.StatusOK)
+			}))
+			defer srv.Close()
 
-		cfg := WebDAVConfig{
-			URL:      srv.URL + "/dav/opskat/",
-			AuthType: WebDAVAuthBearer,
-			Token:    "tok-xyz",
-		}
-		_, _, err := webDAVRequest(cfg, http.MethodGet, srv.URL+"/probe", nil, nil)
-		So(err, ShouldBeNil)
-		So(gotAuth, ShouldEqual, "Bearer tok-xyz")
-	})
-}
-
-func TestWebDAVRequestWritesNoAuthForNone(t *testing.T) {
-	Convey("webDAVRequest 在 AuthType=none 时不写 Authorization", t, func() {
-		var gotAuth string
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			gotAuth = r.Header.Get("Authorization")
-			w.WriteHeader(http.StatusOK)
-		}))
-		defer srv.Close()
-
-		cfg := WebDAVConfig{
-			URL:      srv.URL + "/dav/opskat/",
-			AuthType: WebDAVAuthNone,
-		}
-		_, _, err := webDAVRequest(cfg, http.MethodGet, srv.URL+"/probe", nil, nil)
-		So(err, ShouldBeNil)
-		So(gotAuth, ShouldEqual, "")
-	})
+			_, _, err := webDAVRequestContext(context.Background(), tc.cfg(srv.URL), http.MethodGet, srv.URL+"/probe", nil, nil)
+			if err != nil {
+				t.Fatalf("webDAVRequestContext: %v", err)
+			}
+			if gotAuth != tc.want {
+				t.Fatalf("Authorization = %q, want %q", gotAuth, tc.want)
+			}
+		})
+	}
 }

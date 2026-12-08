@@ -33,7 +33,7 @@ func TestLoadPlugin(t *testing.T) {
 			// Minimal valid WASM module (magic + version, empty)
 			minimalWasm := []byte{0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00}
 			manifest := &Manifest{Manifest: extmanifest.Manifest{Name: "test", Version: "1.0.0"}}
-			p, err := LoadPlugin(ctx, manifest, minimalWasm, host, nil)
+			p, err := LoadPlugin(ctx, manifest, minimalWasm, host, testWasmCache())
 			So(err, ShouldBeNil)
 			So(p.Manifest().Name, ShouldEqual, "test")
 
@@ -52,7 +52,7 @@ func newFixturePlugin(t *testing.T, host HostProvider, extDir string, opts ...Pl
 	t.Helper()
 	manifest := fixtureManifest(t)
 	capped := NewCapabilityHost(host, manifest, extDir)
-	p, err := LoadPlugin(context.Background(), manifest, fixtureWasm(t), capped, nil, opts...)
+	p, err := LoadPlugin(context.Background(), manifest, fixtureWasm(t), capped, testWasmCache(), opts...)
 	if err != nil {
 		t.Fatalf("load fixture plugin: %v", err)
 	}
@@ -672,7 +672,7 @@ func benchmarkFixtureTool(b *testing.B, opts ...PluginOption) {
 		b.Fatal("fixture build failed")
 	}
 	manifest := &Manifest{Manifest: extmanifest.Manifest{Name: "fixture-ext", Version: "1.0.0"}}
-	p, err := LoadPlugin(context.Background(), manifest, wasm, newRecordedHost(), nil, opts...)
+	p, err := LoadPlugin(context.Background(), manifest, wasm, newRecordedHost(), testWasmCache(), opts...)
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -694,7 +694,7 @@ func benchmarkFixtureTool(b *testing.B, opts ...PluginOption) {
 func TestPluginCallsAfterCloseFailWithErrPluginClosed(t *testing.T) {
 	ctx := context.Background()
 	manifest := fixtureManifest(t)
-	p, err := LoadPlugin(ctx, manifest, fixtureWasm(t), NewCapabilityHost(newRecordedHost(), manifest, t.TempDir()), nil)
+	p, err := LoadPlugin(ctx, manifest, fixtureWasm(t), NewCapabilityHost(newRecordedHost(), manifest, t.TempDir()), testWasmCache())
 	if err != nil {
 		t.Fatalf("load fixture plugin: %v", err)
 	}

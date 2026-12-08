@@ -662,7 +662,7 @@ describe("AuditLogPage detail drawer", () => {
 
     const commandBlock = within(drawer()!).getByText("cmd-3").closest("section") as HTMLElement;
     await user.click(within(commandBlock).getByRole("button", { name: "audit.copyField" }));
-    await waitFor(() => expect(error).toHaveBeenCalledWith("audit.copyFailed"));
+    await waitFor(() => expect(error).toHaveBeenCalledWith("action.copyFailed"));
     error.mockRestore();
   });
 
@@ -676,7 +676,7 @@ describe("AuditLogPage detail drawer", () => {
 
     const commandBlock = within(drawer()!).getByText("cmd-3").closest("section") as HTMLElement;
     await user.click(within(commandBlock).getByRole("button", { name: "audit.copyField" }));
-    await waitFor(() => expect(error).toHaveBeenCalledWith("audit.copyFailed: pasteboard unavailable"));
+    await waitFor(() => expect(error).toHaveBeenCalledWith("action.copyFailed: pasteboard unavailable"));
     error.mockRestore();
   });
 

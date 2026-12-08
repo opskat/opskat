@@ -7,6 +7,7 @@ import { ListAssets, ListGroups } from "../../wailsjs/go/system/System";
 import { AssetTree } from "@/components/layout/AssetTree";
 import { useAssetStore } from "../stores/assetStore";
 import { useTabStore } from "../stores/tabStore";
+import { useSettingsUiStore } from "../stores/settingsUiStore";
 import { useTerminalStore } from "../stores/terminalStore";
 import { useQueryStore } from "../stores/queryStore";
 import { asset_entity, group_entity } from "../../wailsjs/go/models";
@@ -522,11 +523,16 @@ describe("AssetTree load states", () => {
     expect(await screen.findByText("Recovered")).toBeTruthy();
   });
 
-  it("shows the empty state after a successful empty load", async () => {
+  it("shows the empty state after a successful empty load and links to third-party import", async () => {
+    const user = userEvent.setup();
     vi.mocked(ListAssets).mockResolvedValue([]);
     vi.mocked(ListGroups).mockResolvedValue([]);
     renderTree();
     expect(await screen.findByText("asset.emptyTitle")).toBeTruthy();
+
+    await user.click(screen.getByTestId("asset-tree-empty-import"));
+    expect(useTabStore.getState().activeTabId).toBe("settings");
+    expect(useSettingsUiStore.getState().activeTab).toBe("import");
   });
 });
 

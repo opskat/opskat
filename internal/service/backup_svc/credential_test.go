@@ -102,3 +102,21 @@ func TestCredentialBackupRoundTripPreservesSSHKeyPassphrase(t *testing.T) {
 	_, err = ssh.ParsePrivateKeyWithPassphrase([]byte(restoredPrivateKey), []byte(restoredPassphrase))
 	require.NoError(t, err)
 }
+
+func TestFullExportNamesUndecryptableOrphanCredential(t *testing.T) {
+	setupCredentialBackupTest(t)
+	ctx := t.Context()
+	crypto := taggedCredentialCrypto{tag: "local:"}
+	healthy := &credential_entity.Credential{Name: "healthy", Type: credential_entity.TypePassword, Password: crypto.tag + "pw"}
+	require.NoError(t, credential_repo.Credential().Create(ctx, healthy))
+	// 没有任何资产引用、且密文来自别的主密钥：完整导出仍会带上它，于是解密失败。
+	orphan := &credential_entity.Credential{Name: "old-laptop-key", Type: credential_entity.TypePassword, Password: "foreign:pw"}
+	require.NoError(t, credential_repo.Credential().Create(ctx, orphan))
+
+	_, err := Export(ctx, &ExportOptions{IncludeCredentials: true}, crypto)
+
+	var undecryptable *UndecryptableCredentialError
+	require.ErrorAs(t, err, &undecryptable)
+	require.Equal(t, orphan.ID, undecryptable.ID)
+	require.Equal(t, "old-laptop-key", undecryptable.Name)
+}

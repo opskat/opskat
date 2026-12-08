@@ -60,7 +60,7 @@ func loadDriverFixture(t *testing.T, spy *hostSpy, network map[string]any) *exte
 		require.NoError(t, err)
 		require.NoError(t, os.WriteFile(path, raw, 0o600))
 	}
-	mgr := extension.NewManager(root, func(string) extension.HostProvider {
+	mgr := extensiontest.NewManager(t, root, func(string) extension.HostProvider {
 		return extension.NewDefaultHostProvider(extension.DefaultHostConfig{
 			Logger: zap.NewNop(), KV: spy, FileDialogs: spy, AssetConfigs: spy,
 		})

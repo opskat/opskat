@@ -32,20 +32,51 @@ func TestListObjectsWithSplitsPrefixesAndObjects(t *testing.T) {
 	assert.Empty(t, res.NextContinuationToken)
 }
 
-func TestListObjectsWithOmitsCurrentPrefixFolderMarker(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	c := mock_ossclient.NewMockClient(ctrl)
-	c.EXPECT().ListObjects(gomock.Any(), "assets-prod", "docs/", 200, "").Return(page(
-		oss_svc.ObjectItem{Key: "docs/", IsPrefix: true},
-		oss_svc.ObjectItem{Key: "docs/archive/", IsPrefix: true},
-		oss_svc.ObjectItem{Key: "docs/readme.pdf", Size: 1024},
-	), nil)
+// 只丢弃「就是当前前缀」那一条 folder marker：同名前缀、父前缀、兄弟前缀都要保留。
+func TestListObjectsWithOmitsOnlyTheExactCurrentPrefix(t *testing.T) {
+	cases := []struct {
+		name       string
+		prefix     string
+		items      []oss_svc.ObjectItem
+		wantPrefix []string
+		wantKeys   []string
+	}{
+		{
+			name:   "drops the current folder marker",
+			prefix: "docs/",
+			items: []oss_svc.ObjectItem{
+				{Key: "docs/", IsPrefix: true},
+				{Key: "docs/archive/", IsPrefix: true},
+				{Key: "docs/readme.pdf", Size: 1024},
+			},
+			wantPrefix: []string{"docs/archive/"},
+			wantKeys:   []string{"docs/readme.pdf"},
+		},
+		{
+			name:   "keeps prefixes that merely start the same way",
+			prefix: "parent/",
+			items: []oss_svc.ObjectItem{
+				{Key: "parent/", IsPrefix: true},
+				{Key: "parent-empty/", IsPrefix: true},
+				{Key: "parent/empty/", IsPrefix: true},
+			},
+			wantPrefix: []string{"parent-empty/", "parent/empty/"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := mock_ossclient.NewMockClient(gomock.NewController(t))
+			c.EXPECT().ListObjects(gomock.Any(), "assets-prod", tc.prefix, 200, "").Return(page(tc.items...), nil)
 
-	res, err := oss_svc.ListObjectsWith(context.Background(), c, "assets-prod", "docs/", 0, "")
-	require.NoError(t, err)
-	assert.Equal(t, []string{"docs/archive/"}, res.Prefixes)
-	require.Len(t, res.Objects, 1)
-	assert.Equal(t, "docs/readme.pdf", res.Objects[0].Key)
+			res, err := oss_svc.ListObjectsWith(context.Background(), c, "assets-prod", tc.prefix, 0, "")
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantPrefix, res.Prefixes)
+			require.Len(t, res.Objects, len(tc.wantKeys))
+			for i, key := range tc.wantKeys {
+				assert.Equal(t, key, res.Objects[i].Key)
+			}
+		})
+	}
 }
 
 func TestListObjectsWithEmptyFolderMarkerReturnsEmptyListing(t *testing.T) {
@@ -59,20 +90,6 @@ func TestListObjectsWithEmptyFolderMarkerReturnsEmptyListing(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{}, res.Prefixes)
 	assert.Equal(t, []oss_svc.ObjectItem{}, res.Objects)
-}
-
-func TestListObjectsWithOnlyOmitsExactCurrentPrefix(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	c := mock_ossclient.NewMockClient(ctrl)
-	c.EXPECT().ListObjects(gomock.Any(), "assets-prod", "parent/", 200, "").Return(page(
-		oss_svc.ObjectItem{Key: "parent/", IsPrefix: true},
-		oss_svc.ObjectItem{Key: "parent-empty/", IsPrefix: true},
-		oss_svc.ObjectItem{Key: "parent/empty/", IsPrefix: true},
-	), nil)
-
-	res, err := oss_svc.ListObjectsWith(context.Background(), c, "assets-prod", "parent/", 0, "")
-	require.NoError(t, err)
-	assert.Equal(t, []string{"parent-empty/", "parent/empty/"}, res.Prefixes)
 }
 
 // 空 bucket/前缀应序列化为 JSON "[]" 而非 "null"。

@@ -733,39 +733,39 @@ func TestExecOSSObjectGetToFileGatesTheLocalWrite(t *testing.T) {
 }
 
 // 弹过框的那次下载不再追问：用户批准的那条命令串里就写着 --file=P（D11 让它必须是绝对
-// 路径），前提成立，再问一次就是同一件事批两遍。
-func TestExecOSSObjectGetToFileSkipsTheGateAfterAUserApproval(t *testing.T) {
-	dst := filepath.Join(t.TempDir(), "conf.yml")
-	gate := &fakeLocalWriteGate{err: fmt.Errorf("gate must not be consulted")}
-	f := &fakeOSSExec{objects: map[string]string{"mybucket/conf.yml": "debug: true\n"}}
+// 路径），前提成立，再问一次就是同一件事批两遍。opsctl 那条路同理——审批在工具之外走完
+// （WithPreapproved），没有 AI 会话也没有门禁可问，而本地路径就写在用户自己敲的那条命令
+// 串里。两条来路都必须：不碰门禁、照常落盘。
+func TestExecOSSObjectGetToFileSkipsTheGateAfterApproval(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		ctx  func(gate LocalWriteGate) context.Context
+	}{
+		{"user approved the command", func(gate LocalWriteGate) context.Context {
+			return ossExecAICtx(aictx.SourceUserAllow, gate)
+		}},
+		{"preapproved outside the tool (opsctl)", func(LocalWriteGate) context.Context {
+			return permission.WithPreapproved(context.Background())
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dst := filepath.Join(t.TempDir(), "conf.yml")
+			gate := &fakeLocalWriteGate{err: fmt.Errorf("gate must not be consulted")}
+			f := &fakeOSSExec{objects: map[string]string{"mybucket/conf.yml": "debug: true\n"}}
 
-	if _, err := (ossExecutor{svc: f}).run(
-		ossExecAICtx(aictx.SourceUserAllow, gate), ossExecAsset(),
-		"object get mybucket/conf.yml --file="+dst); err != nil {
-		t.Fatalf("run: %v", err)
-	}
+			if _, err := (ossExecutor{svc: f}).run(
+				c.ctx(gate), ossExecAsset(),
+				"object get mybucket/conf.yml --file="+dst); err != nil {
+				t.Fatalf("run: %v", err)
+			}
 
-	if len(gate.asked) != 0 {
-		t.Errorf("gate asked about %v, want no request after the user approved the command itself", gate.asked)
-	}
-	if _, statErr := os.Stat(dst); statErr != nil {
-		t.Errorf("stat(%q) = %v, want the download to have happened", dst, statErr)
-	}
-}
-
-// opsctl 那条路：审批在工具之外走完（WithPreapproved），没有 AI 会话也没有门禁可问，
-// 而本地路径就写在用户自己敲的那条命令串里。
-func TestExecOSSObjectGetToFileNeedsNoGateWhenPreapproved(t *testing.T) {
-	dst := filepath.Join(t.TempDir(), "conf.yml")
-	f := &fakeOSSExec{objects: map[string]string{"mybucket/conf.yml": "debug: true\n"}}
-
-	if _, err := (ossExecutor{svc: f}).run(
-		permission.WithPreapproved(context.Background()), ossExecAsset(),
-		"object get mybucket/conf.yml --file="+dst); err != nil {
-		t.Fatalf("run: %v", err)
-	}
-	if _, statErr := os.Stat(dst); statErr != nil {
-		t.Errorf("stat(%q) = %v, want the download to have happened", dst, statErr)
+			if len(gate.asked) != 0 {
+				t.Errorf("gate asked about %v, want no request after the approval already happened", gate.asked)
+			}
+			if _, statErr := os.Stat(dst); statErr != nil {
+				t.Errorf("stat(%q) = %v, want the download to have happened", dst, statErr)
+			}
+		})
 	}
 }
 

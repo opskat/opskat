@@ -145,55 +145,56 @@ func TestWriteToolCall_ResultStillTruncatedAt32768(t *testing.T) {
 	}
 }
 
-// TestWriteToolCall_DenyWithoutErrorUsesRawDecisionMessage pins the deny path where no
-// handler error exists: the error column falls back to the decision message verbatim.
-func TestWriteToolCall_DenyWithoutErrorUsesRawDecisionMessage(t *testing.T) {
-	repo := setupAuditRepo(t)
-	message := "rejected: password=dec-msg-secret <redacted>"
-	NewDefaultAuditWriter().WriteToolCall(context.Background(), ToolCallInfo{
-		ToolName: "exec",
-		ArgsJSON: `{"asset":"db","command":"connect"}`,
-		Result:   "USER DENIED",
-		Decision: &aictx.CheckResult{
-			Decision:       aictx.Deny,
-			DecisionSource: aictx.SourcePolicyDeny,
-			Message:        message,
+// TestWriteToolCall_DenyErrorColumnFallback pins the deny path's error column when the
+// handler reported no Go error: the decision message verbatim when there is one, and the
+// raw result text when there isn't (the denial was rendered entirely by the handler).
+func TestWriteToolCall_DenyErrorColumnFallback(t *testing.T) {
+	const rawResult = `{"ok":false,"reason":"password=res-secret <redacted>"}`
+	for _, c := range []struct {
+		name    string
+		source  string
+		message string
+		result  string
+		wantErr string
+	}{
+		{
+			name:    "decision message wins",
+			source:  aictx.SourcePolicyDeny,
+			message: "rejected: password=dec-msg-secret <redacted>",
+			result:  "USER DENIED",
+			wantErr: "rejected: password=dec-msg-secret <redacted>",
 		},
-	})
-
-	if len(repo.logs) != 1 {
-		t.Fatalf("expected 1 audit log, got %d", len(repo.logs))
-	}
-	entry := repo.logs[0]
-	if entry.Success != 0 {
-		t.Fatalf("deny must set success=0, got %d", entry.Success)
-	}
-	if entry.Error != message {
-		t.Fatalf("Error = %q, want raw decision message %q", entry.Error, message)
-	}
-}
-
-// TestWriteToolCall_DenyWithoutMessageFallsBackToRawResult pins the final deny fallback:
-// with no handler error and no decision message, the error column is the raw result text.
-func TestWriteToolCall_DenyWithoutMessageFallsBackToRawResult(t *testing.T) {
-	repo := setupAuditRepo(t)
-	result := `{"ok":false,"reason":"password=res-secret <redacted>"}`
-	NewDefaultAuditWriter().WriteToolCall(context.Background(), ToolCallInfo{
-		ToolName: "exec",
-		ArgsJSON: `{"asset":"db","command":"connect"}`,
-		Result:   result,
-		Decision: &aictx.CheckResult{
-			Decision:       aictx.Deny,
-			DecisionSource: aictx.SourceUserDeny,
+		{
+			name:    "no message falls back to raw result",
+			source:  aictx.SourceUserDeny,
+			result:  rawResult,
+			wantErr: rawResult,
 		},
-	})
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			repo := setupAuditRepo(t)
+			NewDefaultAuditWriter().WriteToolCall(context.Background(), ToolCallInfo{
+				ToolName: "exec",
+				ArgsJSON: `{"asset":"db","command":"connect"}`,
+				Result:   c.result,
+				Decision: &aictx.CheckResult{
+					Decision:       aictx.Deny,
+					DecisionSource: c.source,
+					Message:        c.message,
+				},
+			})
 
-	if len(repo.logs) != 1 {
-		t.Fatalf("expected 1 audit log, got %d", len(repo.logs))
-	}
-	entry := repo.logs[0]
-	if entry.Error != result {
-		t.Fatalf("Error = %q, want raw result fallback %q", entry.Error, result)
+			if len(repo.logs) != 1 {
+				t.Fatalf("expected 1 audit log, got %d", len(repo.logs))
+			}
+			entry := repo.logs[0]
+			if entry.Success != 0 {
+				t.Errorf("deny must set success=0, got %d", entry.Success)
+			}
+			if entry.Error != c.wantErr {
+				t.Fatalf("Error = %q, want %q", entry.Error, c.wantErr)
+			}
+		})
 	}
 }
 

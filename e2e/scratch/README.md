@@ -59,3 +59,11 @@ test("my feature works end-to-end", async ({ page }) => {
 
 If a flow proves to be **core and stable**, promote it: move the spec into `e2e/tests/`,
 harden it, and commit (see the harness guide §5). Otherwise just delete the scenario directory.
+
+## Keep Go sources out of `go list ./...`
+
+`e2e/scratch/` sits inside the Go module, so any `*.go` package left there is walked by
+`go build ./...` / `go test ./...` — a scenario that vendored an extension source tree
+(`ext-src/main.go` importing a module opskat does not depend on) then makes the whole-repo
+build fail with `no required module provides package …`. Put such sources under a
+`testdata/` or `_`-prefixed directory, which `./...` skips.

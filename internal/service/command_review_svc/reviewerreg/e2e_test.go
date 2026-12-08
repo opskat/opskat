@@ -109,7 +109,7 @@ func newReviewHost(t *testing.T, timeout time.Duration) *reviewHost {
 	h := &reviewHost{reg: reviewerreg.New(extreg.CallHostTool)}
 	root := t.TempDir()
 	dir := extensiontest.InstallReviewerFixture(t, root)
-	h.mgr = extension.NewManager(root, func(name string) extension.HostProvider {
+	h.mgr = extensiontest.NewManager(t, root, func(name string) extension.HostProvider {
 		return extension.NewDefaultHostProvider(h.svc.HostConfig(name))
 	}, extension.NewContributionRegistry(append(extreg.Points(), extension_svc.SettingsPoint(), h.reg.Point())...), zap.NewNop())
 	t.Cleanup(func() { h.mgr.Close(ctx) })

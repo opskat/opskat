@@ -15,6 +15,7 @@ import { useTranslation } from "react-i18next";
 import { cn, Tooltip, TooltipContent, TooltipTrigger } from "@opskat/ui";
 import { ModeToggle } from "@/components/mode-toggle";
 import { useLayoutStore, type SidePanel } from "@/stores/layoutStore";
+import { selectAutoBackupHasError, useAutoBackupStore } from "@/stores/autoBackupStore";
 
 interface SidebarProps {
   activePage: string;
@@ -24,6 +25,7 @@ interface SidebarProps {
 
 export function Sidebar({ activePage, onPageChange, onHideSidebar }: SidebarProps) {
   const { t } = useTranslation();
+  const autoBackupHasError = useAutoBackupStore(selectAutoBackupHasError);
 
   const tabBarLayout = useLayoutStore((s) => s.tabBarLayout);
   const activeSidePanel = useLayoutStore((s) => s.activeSidePanel);
@@ -147,9 +149,21 @@ export function Sidebar({ activePage, onPageChange, onHideSidebar }: SidebarProp
                 <span className="absolute left-0 top-1/2 -translate-y-1/2 -translate-x-[calc(50%+1px)] h-4 w-1 rounded-full bg-primary" />
               )}
               <Settings className="h-4 w-4" />
+              {autoBackupHasError && (
+                <>
+                  <span
+                    data-testid="sidebar-autobackup-error-dot"
+                    className="absolute top-1.5 right-1.5 h-2 w-2 rounded-full bg-destructive ring-2 ring-sidebar"
+                    aria-hidden
+                  />
+                  <span className="sr-only">{t("autoBackup.healthErrorLabel")}</span>
+                </>
+              )}
             </button>
           </TooltipTrigger>
-          <TooltipContent side="right">{t("nav.settings")}</TooltipContent>
+          <TooltipContent side="right">
+            {autoBackupHasError ? `${t("nav.settings")} · ${t("autoBackup.healthErrorLabel")}` : t("nav.settings")}
+          </TooltipContent>
         </Tooltip>
         <Tooltip>
           <TooltipTrigger asChild>

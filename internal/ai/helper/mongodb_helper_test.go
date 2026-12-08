@@ -7,8 +7,6 @@ import (
 
 	. "github.com/smartystreets/goconvey/convey"
 	"github.com/stretchr/testify/assert"
-
-	"github.com/opskat/opskat/internal/connpool"
 )
 
 func TestMongoDBCacheContext(t *testing.T) {
@@ -33,16 +31,6 @@ func TestMongoDBCacheContext(t *testing.T) {
 			err := cache.Close()
 			assert.NoError(t, err)
 		})
-	})
-}
-
-func TestMongoDBCacheType(t *testing.T) {
-	Convey("MongoDBClientCache 类型别名与 ConnCache 兼容", t, func() {
-		cache := NewMongoDBClientCache()
-
-		// 验证类型别名是否匹配 ConnCache[*connpool.MongoClientCloser]
-		_ = (*ConnCache[*connpool.MongoClientCloser])(cache)
-		assert.NotNil(t, cache)
 	})
 }
 
