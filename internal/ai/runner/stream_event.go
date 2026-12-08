@@ -170,6 +170,8 @@ func (t *EventTranslator) Translate(ev agent.Event, emit func(StreamEvent)) {
 		emit(StreamEvent{Type: "stopped"})
 
 	case agent.EventError:
+		// 思考中途出错（如上游过载断流）也要先收尾 thinking，否则前端思考块停在「思考中」。
+		t.flushThinking(emit)
 		msg := ""
 		if ev.Error != nil {
 			msg = ev.Error.Error()

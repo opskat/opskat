@@ -30,6 +30,9 @@ const (
 func setupProxyEnv(t *testing.T, mode netproxy.Mode, body string) *netproxytest.Proxy {
 	t.Helper()
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// 排空请求体再关闭连接：代理对 POST 设了 Connection: close，Windows 上若
+		// 接收缓冲还有未读 body 就关 socket 会发 TCP RST，偶发打断代理的回包拷贝。
+		_, _ = io.Copy(io.Discard, r.Body)
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, body)
 	}))

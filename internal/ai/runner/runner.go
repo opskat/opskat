@@ -3,24 +3,28 @@ package runner
 import (
 	"context"
 	"fmt"
-	"net/http"
+	"strings"
 	"time"
 
 	"github.com/cago-frame/agents/agent"
 	"github.com/cago-frame/agents/app/coding"
 	cagoProvider "github.com/cago-frame/agents/provider"
-	cagoAnthropics "github.com/cago-frame/agents/provider/anthropics"
-	cagoOpenAI "github.com/cago-frame/agents/provider/openai"
 	"github.com/cago-frame/agents/tool"
 	"github.com/cago-frame/agents/tool/find"
 	"github.com/cago-frame/agents/tool/grep"
 	"github.com/cago-frame/agents/tool/ls"
 	"github.com/cago-frame/agents/tool/subagent"
-	"github.com/sashabaranov/go-openai"
+	"github.com/cago-frame/cago/pkg/logger"
+	"go.uber.org/zap"
 
 	aitool "github.com/opskat/opskat/internal/ai/tool"
 	"github.com/opskat/opskat/internal/model/entity/ai_provider_entity"
-	"github.com/opskat/opskat/internal/pkg/netproxy"
+)
+
+const (
+	testConnectionTimeout         = 15 * time.Second
+	testConnectionMaxTokens       = 16
+	testConnectionThinkingMaxToks = 2048
 )
 
 // ProviderOptions 构造 cago provider 需要的传输层参数。
@@ -39,34 +43,87 @@ func BuildProvider(opts ProviderOptions) (cagoProvider.Provider, error) {
 	if p == nil {
 		return nil, fmt.Errorf("provider 配置为空")
 	}
+	desc, ok := LookupProtocol(p.Type)
+	if !ok {
+		return nil, fmt.Errorf("不支持的 provider 类型: %s", p.Type)
+	}
 	// 自定义请求头只有 entity 一个来源，就地解析；再开一个入参等于给同一份数据留两个真相。
 	configured, err := p.GetExtraHeaders()
 	if err != nil {
 		return nil, fmt.Errorf("解析 Provider 自定义请求头失败: %w", err)
 	}
 	headers := resolveExtraHeaders(configured, opts.SessionID)
-	switch p.Type {
-	case "anthropic":
-		return cagoAnthropics.NewProvider(cagoAnthropics.Config{
-			BaseURL:    p.APIBase,
-			APIKey:     opts.APIKey,
-			Headers:    headers,
-			HTTPClient: &http.Client{Transport: netproxy.Transport()},
-		}), nil
-	case "openai", "":
-		cfg := openai.DefaultConfig(opts.APIKey)
-		if p.APIBase != "" {
-			cfg.BaseURL = p.APIBase
-		}
-		rt := netproxy.Transport()
-		if len(headers) > 0 {
-			rt = &headerInjectingTransport{base: rt, headers: headers}
-		}
-		cfg.HTTPClient = &http.Client{Transport: rt}
-		return cagoOpenAI.NewProvider(cfg), nil
-	default:
-		return nil, fmt.Errorf("不支持的 provider 类型: %s", p.Type)
+	return desc.Build(opts, headers)
+}
+
+// TestConnection 发起最小对话请求验证 Provider 连通性与鉴权/思考配置是否可用。
+func TestConnection(ctx context.Context, opts ProviderOptions, model, reasoningEffort string) error {
+	if opts.Entity == nil {
+		return fmt.Errorf("provider 配置为空")
 	}
+	model = strings.TrimSpace(model)
+	if model == "" {
+		return fmt.Errorf("模型不能为空")
+	}
+	if strings.TrimSpace(opts.APIKey) == "" {
+		return fmt.Errorf("API Key 不能为空")
+	}
+	desc, ok := LookupProtocol(opts.Entity.Type)
+	if !ok {
+		return fmt.Errorf("不支持的 provider 类型: %s", opts.Entity.Type)
+	}
+	if opts.SessionID == "" {
+		opts.SessionID = oneOffSessionID()
+	}
+	prov, err := BuildProvider(opts)
+	if err != nil {
+		return err
+	}
+
+	effort := NormalizeReasoningEffort(desc.ID, reasoningEffort)
+	maxTokens := testConnectionMaxTokens
+	var thinking *cagoProvider.ThinkingConfig
+	if effort != "" {
+		thinking = &cagoProvider.ThinkingConfig{Effort: cagoProvider.ThinkingEffort(effort)}
+		maxTokens = testConnectionThinkingMaxToks
+	}
+
+	testCtx, cancel := context.WithTimeout(ctx, testConnectionTimeout)
+	defer cancel()
+
+	start := time.Now()
+	logger.Ctx(testCtx).Info("AI provider test connection started",
+		zap.String("protocol", desc.ID),
+		zap.String("model", model),
+		zap.String("reasoning_effort", effort),
+	)
+
+	req := &cagoProvider.CompletionRequest{
+		Model: model,
+		Messages: []cagoProvider.Message{
+			{Role: cagoProvider.RoleUser, Content: "ping"},
+		},
+		MaxTokens: &maxTokens,
+		Thinking:  thinking,
+	}
+	if _, err := prov.ChatCompletion(testCtx, req); err != nil {
+		logger.Ctx(testCtx).Error("AI provider test connection failed",
+			zap.String("protocol", desc.ID),
+			zap.String("model", model),
+			zap.String("reasoning_effort", effort),
+			zap.Duration("duration", time.Since(start)),
+			zap.Error(err),
+		)
+		return err
+	}
+
+	logger.Ctx(testCtx).Info("AI provider test connection succeeded",
+		zap.String("protocol", desc.ID),
+		zap.String("model", model),
+		zap.String("reasoning_effort", effort),
+		zap.Duration("duration", time.Since(start)),
+	)
+	return nil
 }
 
 // SystemConfig 组装一个 coding.System 需要的所有依赖。
@@ -77,6 +134,8 @@ func BuildProvider(opts ProviderOptions) (cagoProvider.Provider, error) {
 //   - Cwd：coding.New 必填参数（read/write/bash 等工具的工作目录），通常为 ~/.opskat。
 //   - SystemPrompt：动态系统提示词，附加到 coding 默认 system 之后。
 //   - Model：覆盖 provider 默认模型。
+//   - ReasoningEffort：会话级思考强度覆盖；"" 时回退读 ProviderEntity，
+//     "none"/"off" 显式关闭，有效档位显式开启。
 //   - Tools：额外注册到父 agent 的工具集，通常是 aitool.Tools()。
 //   - aitool.LocalToolGate：可选，非 nil 时为 bash/write/edit 挂 PreToolUseHook 走用户审批。
 type SystemConfig struct {
@@ -84,12 +143,13 @@ type SystemConfig struct {
 	ProviderEntity *ai_provider_entity.AIProvider
 	APIKey         string
 	// SessionID 本次对话的外部会话标识，供自定义请求头里的 {{session}} 展开。
-	SessionID     string
-	Cwd           string
-	SystemPrompt  string
-	Model         string
-	Tools         []tool.Tool
-	LocalToolGate *aitool.LocalToolGate
+	SessionID       string
+	Cwd             string
+	SystemPrompt    string
+	Model           string
+	ReasoningEffort string
+	Tools           []tool.Tool
+	LocalToolGate   *aitool.LocalToolGate
 }
 
 // BuildSystem 拼装 coding.System：
@@ -98,7 +158,7 @@ type SystemConfig struct {
 //   - 注册 auditMiddleware（around 模式：跑前挂 *aictx.CheckResult slot，跑后落审计）；
 //   - 非空 SystemPrompt 走 coding.AppendSystem 注入；
 //   - 非空 Model 走 coding.WithModel；
-//   - ProviderEntity 开启 reasoning 时走 coding.WithThinking；
+//   - cfg.ReasoningEffort 显式覆盖思考强度（"none"/"off" 关闭），为空时回退读 ProviderEntity，有效档位走 coding.WithThinking；
 //   - 非空 Tools 走 coding.WithExtraTools；
 //   - aitool.LocalToolGate 非 nil 时为 local_bash/local_write/local_edit 加审批 middleware
 //     （local_read/local_grep/local_find/local_ls 只读，不审批）。注册顺序：
@@ -149,9 +209,9 @@ func BuildSystem(ctx context.Context, cfg SystemConfig) (*coding.System, error) 
 	if cfg.Model != "" {
 		opts = append(opts, coding.WithModel(cfg.Model))
 	}
-	if cfg.ProviderEntity != nil && cfg.ProviderEntity.ReasoningEnabled && cfg.ProviderEntity.ReasoningEffort != "" {
+	if effort := resolveSystemThinkingEffort(cfg, prov); effort != "" {
 		opts = append(opts, coding.WithThinking(&cagoProvider.ThinkingConfig{
-			Effort: cagoProvider.ThinkingEffort(cfg.ProviderEntity.ReasoningEffort),
+			Effort: cagoProvider.ThinkingEffort(effort),
 		}))
 	}
 	if len(cfg.Tools) > 0 {
@@ -166,6 +226,26 @@ func BuildSystem(ctx context.Context, cfg SystemConfig) (*coding.System, error) 
 		buildGeneralPurposeEntry(prov, cfg.Cwd, cfg.LocalToolGate),
 	))
 	return coding.New(ctx, prov, cfg.Cwd, opts...)
+}
+
+// resolveSystemThinkingEffort 解析本次 BuildSystem 生效的思考档位：
+//   - cfg.ReasoningEffort 非空时优先走显式覆盖（"none"/"off" 归为 ""，显式关闭）；
+//   - cfg.ReasoningEffort 为空时兼容回退读 cfg.ProviderEntity.ReasoningEnabled + ReasoningEffort。
+func resolveSystemThinkingEffort(cfg SystemConfig, prov cagoProvider.Provider) string {
+	providerType := ProtocolOpenAI
+	if cfg.ProviderEntity != nil {
+		providerType = cfg.ProviderEntity.Type
+	} else if prov != nil && SupportedProtocol(prov.Name()) {
+		providerType = prov.Name()
+	}
+
+	if strings.TrimSpace(cfg.ReasoningEffort) != "" {
+		return NormalizeReasoningEffort(providerType, cfg.ReasoningEffort)
+	}
+	if cfg.ProviderEntity != nil && cfg.ProviderEntity.ReasoningEnabled && cfg.ProviderEntity.ReasoningEffort != "" {
+		return NormalizeReasoningEffort(providerType, cfg.ProviderEntity.ReasoningEffort)
+	}
+	return ""
 }
 
 // buildGeneralPurposeEntry 构造一个替换 coding 默认 GeneralPurpose 子 agent 的 Entry。

@@ -6,7 +6,7 @@ require (
 	github.com/DATA-DOG/go-sqlmock v1.5.2
 	github.com/Microsoft/go-winio v0.6.3
 	github.com/bouncyball-git/gopher-rdp v1.0.8
-	github.com/cago-frame/agents v0.0.0-20261112094630-cb6891f6bbba
+	github.com/cago-frame/agents v0.0.0-20261208021123-327b55d8a770
 	github.com/cago-frame/cago v0.0.0-20260926025905-604723c9e69d
 	github.com/creack/pty v1.1.24
 	github.com/fsnotify/fsnotify v1.10.1
@@ -163,6 +163,7 @@ require (
 	github.com/ncruces/go-sqlite3-wasm/v6 v6.3.35304 // indirect
 	github.com/ncruces/go-strftime v1.0.0 // indirect
 	github.com/ncruces/julianday v1.0.0 // indirect
+	github.com/openai/openai-go v1.12.0 // indirect
 	github.com/paulmach/orb v0.13.0 // indirect
 	github.com/pelletier/go-toml/v2 v2.4.3 // indirect
 	github.com/philhofer/fwd v1.2.0 // indirect

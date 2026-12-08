@@ -9,7 +9,8 @@ import {
   ClearQueuedAIMessages,
   GetActiveAIProvider,
   ListAIProviders,
-  SetConversationProvider,
+  SetConversationModel,
+  SetConversationReasoningEffort,
   CreateConversation,
   ListConversations,
   LoadConversationMessages,
@@ -34,6 +35,12 @@ import { tabToAssetRef } from "@/lib/tabAsset";
 import { classifyError, type ErrorKind } from "@/lib/aiError";
 import { errorMessage } from "@/lib/errorMessage";
 import type { ReviewInfo } from "@/lib/commandReview";
+import {
+  isKnownNonReasoningModel,
+  normalizeReasoningEffortForProtocol,
+  resolveProviderModels,
+  type ReasoningEffort,
+} from "@/components/ai/protocols";
 
 // 内容块：文本、工具调用、Sub Agent、审批、错误（持久化字段）。
 // "error" 块由 EventError 推入，或在 retry 中途退出落盘时由 retryStatus 物化而来。
@@ -201,6 +208,177 @@ const SIDEBAR_ACTIVE_TAB_STORAGE_KEY = "ai_sidebar_active_tab_id";
 const LEGACY_SIDEBAR_CONVERSATION_KEY = "ai_sidebar_conversation_id";
 const LEGACY_SIDEBAR_INPUT_DRAFT_KEY = "ai_sidebar_input_draft";
 const LEGACY_SIDEBAR_LAST_BOUND_KEY = "ai_sidebar_last_bound";
+export interface LastSelectedModel {
+  providerId: number;
+  model: string;
+}
+
+const DEFAULT_REASONING_EFFORT_STORAGE_KEY = "ai_default_reasoning_effort";
+const LAST_SELECTED_MODEL_STORAGE_KEY = "ai_last_selected_model";
+const VALID_REASONING_EFFORTS = new Set<ReasoningEffort>(["none", "low", "medium", "high", "xhigh", "max"]);
+
+function loadDefaultReasoningEffort(): ReasoningEffort {
+  const raw = localStorage.getItem(DEFAULT_REASONING_EFFORT_STORAGE_KEY)?.trim().toLowerCase();
+  if (raw && VALID_REASONING_EFFORTS.has(raw as ReasoningEffort)) {
+    return raw as ReasoningEffort;
+  }
+  return "none";
+}
+
+function persistDefaultReasoningEffort(effort: ReasoningEffort) {
+  localStorage.setItem(DEFAULT_REASONING_EFFORT_STORAGE_KEY, effort);
+}
+
+export function loadLastSelectedModel(): LastSelectedModel | null {
+  const raw = localStorage.getItem(LAST_SELECTED_MODEL_STORAGE_KEY);
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object") return null;
+    const candidate = parsed as Partial<LastSelectedModel>;
+    if (
+      typeof candidate.providerId !== "number" ||
+      !Number.isFinite(candidate.providerId) ||
+      candidate.providerId <= 0 ||
+      typeof candidate.model !== "string"
+    ) {
+      return null;
+    }
+    return { providerId: candidate.providerId, model: candidate.model.trim() };
+  } catch {
+    return null;
+  }
+}
+
+function persistLastSelectedModel(selection: LastSelectedModel) {
+  localStorage.setItem(LAST_SELECTED_MODEL_STORAGE_KEY, JSON.stringify(selection));
+}
+
+function resolveDefaultModelForProvider(provider?: ai.AIProviderInfo): string {
+  if (!provider) return "";
+  const models = resolveProviderModels(provider);
+  if (models.length > 0) return models[0].id;
+  return provider.model?.trim() ?? "";
+}
+
+function resolveValidLastSelectedModel(
+  providers: ai.AIProviderInfo[],
+  lastSelectedModel: LastSelectedModel | null | undefined
+): { provider: ai.AIProviderInfo; model: string } | null {
+  if (!lastSelectedModel) return null;
+  const provider = providers.find((p) => p.id === lastSelectedModel.providerId);
+  if (!provider) return null;
+  const models = resolveProviderModels(provider);
+  const trimmedModel = lastSelectedModel.model.trim();
+  if (models.length === 0) {
+    return trimmedModel === "" ? { provider, model: "" } : null;
+  }
+  const matched = models.find((m) => m.id === trimmedModel);
+  if (!matched) return null;
+  return { provider, model: matched.id };
+}
+
+// resolveDefaultProviderModel 新建会话默认使用的提供商与模型：上次在对话中选择的（仍有效时），
+// 否则首个配置了模型的提供商的首个模型。设置页据此标出「默认」，与新建会话保持同一来源。
+export function resolveDefaultProviderModel(
+  providers: ai.AIProviderInfo[],
+  lastSelectedModel: LastSelectedModel | null | undefined
+): { provider: ai.AIProviderInfo; model: string } | null {
+  const validLast = resolveValidLastSelectedModel(providers, lastSelectedModel);
+  if (validLast) return validLast;
+
+  const firstWithModel = providers.find((p) => resolveProviderModels(p).length > 0);
+  if (firstWithModel) {
+    return { provider: firstWithModel, model: resolveDefaultModelForProvider(firstWithModel) };
+  }
+
+  const first = providers[0];
+  if (!first) return null;
+  return { provider: first, model: "" };
+}
+
+export interface ResolvedConversationSelection {
+  provider: ai.AIProviderInfo | undefined;
+  providerId: number;
+  model: string;
+  protocolType: string | undefined;
+  reasoningEffort: ReasoningEffort;
+}
+
+export function resolveConversationSelection(
+  state: Pick<
+    AIState,
+    | "providers"
+    | "activeProviderId"
+    | "conversations"
+    | "pendingProviderByTab"
+    | "pendingModelByTab"
+    | "pendingReasoningByTab"
+    | "defaultReasoningEffort"
+  > & { lastSelectedModel?: LastSelectedModel | null },
+  conversationId: number | null,
+  hostTabId: string
+): ResolvedConversationSelection {
+  const conv = conversationId != null ? state.conversations.find((c) => c.ID === conversationId) : undefined;
+  const defaultChoice = resolveDefaultProviderModel(state.providers, state.lastSelectedModel);
+
+  let provider: ai.AIProviderInfo | undefined;
+  let providerId: number;
+  let model: string;
+
+  if (conversationId != null) {
+    const explicitProvider = conv?.ProviderID ? state.providers.find((p) => p.id === conv.ProviderID) : undefined;
+    if (explicitProvider) {
+      provider = explicitProvider;
+      providerId = explicitProvider.id;
+      model = conv?.Model?.trim() || resolveDefaultModelForProvider(explicitProvider);
+    } else {
+      provider = defaultChoice?.provider;
+      providerId = provider?.id ?? (conv?.ProviderID || state.activeProviderId);
+      model = defaultChoice?.model ?? "";
+    }
+  } else {
+    const pendingProviderId = state.pendingProviderByTab[hostTabId];
+    const pendingProvider =
+      pendingProviderId != null ? state.providers.find((p) => p.id === pendingProviderId) : undefined;
+    if (pendingProvider) {
+      provider = pendingProvider;
+      providerId = pendingProvider.id;
+      model = state.pendingModelByTab[hostTabId]?.trim() || resolveDefaultModelForProvider(pendingProvider);
+    } else {
+      provider = defaultChoice?.provider;
+      providerId = provider?.id ?? state.activeProviderId;
+      model = defaultChoice?.model ?? "";
+    }
+  }
+
+  const protocolType = provider?.type || conv?.ProviderType;
+
+  let reasoningEffort: ReasoningEffort;
+  if (conversationId != null) {
+    if (conv?.ReasoningEffort?.trim()) {
+      reasoningEffort = normalizeReasoningEffortForProtocol(protocolType, conv.ReasoningEffort);
+    } else if (provider?.reasoningEnabled && provider.reasoningEffort) {
+      reasoningEffort = normalizeReasoningEffortForProtocol(protocolType, provider.reasoningEffort);
+    } else {
+      reasoningEffort = "none";
+    }
+  } else if (state.pendingReasoningByTab[hostTabId] != null) {
+    reasoningEffort = normalizeReasoningEffortForProtocol(protocolType, state.pendingReasoningByTab[hostTabId]);
+  } else if (isKnownNonReasoningModel(model)) {
+    reasoningEffort = "none";
+  } else {
+    reasoningEffort = normalizeReasoningEffortForProtocol(protocolType, state.defaultReasoningEffort);
+  }
+
+  return {
+    provider,
+    providerId,
+    model,
+    protocolType,
+    reasoningEffort,
+  };
+}
 
 function createDefaultSidebarUiState(overrides?: Partial<SidebarTabUIState> | null): SidebarTabUIState {
   return {
@@ -225,26 +403,95 @@ function resolveNextActiveId(prevActive: string | null, candidate: string, activ
   return activate === false && prevActive ? prevActive : candidate;
 }
 
-// 统一的"如果 host 没 conversation 就新建一个"小助手：只负责 CreateConversation + try/catch。
+interface PendingConversationSelection {
+  providerId?: number;
+  model?: string;
+  reasoningEffort?: ReasoningEffort;
+}
+
+// 统一的"如果 host 没 conversation 就新建一个"小助手：只负责 CreateConversation + 落库模型与思考等级 + try/catch。
 // 更新 store 的工作交给 attach 回调——sendToTab 需要更新 workspace tab meta，
 // sendFromSidebarTab 需要更新 sidebar tab + 预置 conversations/messages/streaming。
 async function createConversationForEmptyHost(
   attach: (conv: conversation_entity.Conversation) => void,
-  pendingProviderId?: number
+  pending?: PendingConversationSelection
 ): Promise<number | null> {
   try {
     const conv = await CreateConversation();
-    // 会话创建前若用户已在切换器里选过模型（会话尚未存在，仅暂存），此刻落到新会话上。
-    if (pendingProviderId != null && pendingProviderId !== conv.ProviderID) {
+    const state = useAIStore.getState();
+
+    const pendingProviderId = pending?.providerId;
+    const pendingModel = pending?.model?.trim() || "";
+    const defaultChoice = resolveDefaultProviderModel(state.providers, state.lastSelectedModel);
+
+    let targetProvider: ai.AIProviderInfo | undefined;
+    let targetProviderId = 0;
+    let targetModel = "";
+
+    if (pendingProviderId != null) {
+      const pendingProvider = state.providers.find((p) => p.id === pendingProviderId);
+      if (pendingProvider) {
+        targetProvider = pendingProvider;
+        targetProviderId = pendingProvider.id;
+        targetModel = pendingModel || resolveDefaultModelForProvider(pendingProvider);
+      } else if (state.providers.length === 0) {
+        targetProviderId = pendingProviderId;
+        targetModel = pendingModel;
+      }
+    }
+
+    if (targetProviderId === 0 && defaultChoice) {
+      targetProvider = defaultChoice.provider;
+      targetProviderId = defaultChoice.provider.id;
+      targetModel = defaultChoice.model;
+    }
+
+    if (targetProviderId === 0) {
+      targetProviderId = conv.ProviderID;
+      targetProvider = state.providers.find((p) => p.id === targetProviderId);
+      targetModel = pendingModel || (conv.Model?.trim() ?? "");
+    }
+
+    const originalProviderId = conv.ProviderID;
+    const convModel = conv.Model?.trim() ?? "";
+    const needsModelUpdate =
+      targetProviderId > 0 &&
+      (targetProviderId !== originalProviderId || (targetModel !== "" && targetModel !== convModel));
+
+    // 会话创建时将目标供应商/模型（当前 tab 预选 > 上次选中默认 > 首个有效供应商首模型）落库，
+    // 确保发给后端的默认模型与 AI 助手最后选择的模型一致。
+    if (needsModelUpdate) {
       try {
-        await SetConversationProvider(conv.ID, pendingProviderId);
-        const provider = useAIStore.getState().providers.find((p) => p.id === pendingProviderId);
-        conv.ProviderID = pendingProviderId;
-        if (provider) conv.Model = provider.model;
+        await SetConversationModel(conv.ID, targetProviderId, targetModel);
+        conv.ProviderID = targetProviderId;
+        if (targetModel || targetProviderId !== originalProviderId) {
+          conv.Model = targetModel;
+        }
+        if (targetProvider?.type) conv.ProviderType = targetProvider.type;
       } catch {
         // 切换失败不阻断新会话创建：退回默认 Provider 即可，用户可再切一次。
       }
     }
+
+    const finalProvider = state.providers.find((p) => p.id === conv.ProviderID) ?? targetProvider;
+    const protocolType = finalProvider?.type || conv.ProviderType;
+    const finalModel = conv.Model?.trim() || resolveDefaultModelForProvider(finalProvider);
+
+    // 始终显式落库新会话的思考等级（默认 "none"），避免回退到老 Provider 上的旧思考配置。
+    const targetEffort: ReasoningEffort =
+      pending?.reasoningEffort != null
+        ? normalizeReasoningEffortForProtocol(protocolType, pending.reasoningEffort)
+        : isKnownNonReasoningModel(finalModel)
+          ? "none"
+          : normalizeReasoningEffortForProtocol(protocolType, state.defaultReasoningEffort);
+
+    try {
+      await SetConversationReasoningEffort(conv.ID, targetEffort);
+      conv.ReasoningEffort = targetEffort;
+    } catch {
+      // 思考等级落库失败不阻断新会话创建。
+    }
+
     attach(conv);
     return conv.ID;
   } catch {
@@ -252,18 +499,30 @@ async function createConversationForEmptyHost(
   }
 }
 
-// clearPendingProviderForTab 清除某个 host tab 已消费的预选 Provider（会话创建后即失效）。
-function clearPendingProviderForTab(
-  set: (partial: (state: AIState) => Partial<AIState>) => void,
-  hostTabId: string,
-  pendingProviderId: number | undefined
-) {
-  if (pendingProviderId == null) return;
+// clearPendingTabSelection 清除某个 host tab 已消费的预选 Provider / 模型 / 思考等级（会话创建或绑定后即失效）。
+function clearPendingTabSelection(set: (partial: (state: AIState) => Partial<AIState>) => void, hostTabId: string) {
   set((state) => {
-    if (state.pendingProviderByTab[hostTabId] == null) return {};
-    const next = { ...state.pendingProviderByTab };
-    delete next[hostTabId];
-    return { pendingProviderByTab: next };
+    const hasProvider = state.pendingProviderByTab[hostTabId] != null;
+    const hasModel = state.pendingModelByTab[hostTabId] != null;
+    const hasReasoning = state.pendingReasoningByTab[hostTabId] != null;
+    if (!hasProvider && !hasModel && !hasReasoning) return {};
+    const partial: Partial<AIState> = {};
+    if (hasProvider) {
+      const next = { ...state.pendingProviderByTab };
+      delete next[hostTabId];
+      partial.pendingProviderByTab = next;
+    }
+    if (hasModel) {
+      const next = { ...state.pendingModelByTab };
+      delete next[hostTabId];
+      partial.pendingModelByTab = next;
+    }
+    if (hasReasoning) {
+      const next = { ...state.pendingReasoningByTab };
+      delete next[hostTabId];
+      partial.pendingReasoningByTab = next;
+    }
+    return partial;
   });
 }
 
@@ -1920,9 +2179,15 @@ interface AIState {
   // 已配置的模型（AI Provider）列表 + 全局激活的 Provider id（用于「按会话切换模型」#246）。
   providers: ai.AIProviderInfo[];
   activeProviderId: number;
-  // 尚未创建会话的 host tab（sidebar/workspace）预选的 Provider，key = host tab id。
+  // 尚未创建会话的 host tab（sidebar/workspace）预选的 Provider / 模型 / 思考深度，key = host tab id。
   // 会话一旦创建即落库（见 createConversationForEmptyHost），随后这里的条目失效。
   pendingProviderByTab: Record<string, number>;
+  pendingModelByTab: Record<string, string>;
+  pendingReasoningByTab: Record<string, ReasoningEffort>;
+  // 用户上次在对话中选择的默认思考深度偏好（localStorage 记忆，默认 "none"）。
+  defaultReasoningEffort: ReasoningEffort;
+  // 用户上次在 AI 助手中选择的供应商与模型（localStorage 记忆，新建会话默认使用）。
+  lastSelectedModel: LastSelectedModel | null;
 
   // 侧边助手状态
   sidebarTabs: SidebarAITab[];
@@ -1931,11 +2196,18 @@ interface AIState {
   // 配置
   checkConfigured: () => Promise<void>;
   loadProviders: () => Promise<void>;
-  // 按会话切换模型：已存在会话→落库；尚未创建→暂存到 pendingProviderByTab。
+  // 按会话切换供应商/模型：已存在会话→落库；尚未创建→暂存到 pendingProviderByTab / pendingModelByTab。
   selectConversationProvider: (params: {
     conversationId: number | null;
     hostTabId: string;
     providerId: number;
+    model?: string;
+  }) => Promise<void>;
+  // 按会话切换思考深度：已存在会话→落库；尚未创建→暂存到 pendingReasoningByTab，并记忆默认偏好。
+  selectConversationReasoningEffort: (params: {
+    conversationId: number | null;
+    hostTabId: string;
+    effort: ReasoningEffort;
   }) => Promise<void>;
 
   // 发送
@@ -2027,6 +2299,10 @@ export const useAIStore = create<AIState>((set, get) => {
     providers: [],
     activeProviderId: 0,
     pendingProviderByTab: {},
+    pendingModelByTab: {},
+    pendingReasoningByTab: {},
+    defaultReasoningEffort: loadDefaultReasoningEffort(),
+    lastSelectedModel: loadLastSelectedModel(),
 
     sidebarTabs: initialSidebarState.tabs,
     activeSidebarTabId: initialSidebarState.activeSidebarTabId,
@@ -2055,30 +2331,117 @@ export const useAIStore = create<AIState>((set, get) => {
       }
     },
 
-    selectConversationProvider: async ({ conversationId, hostTabId, providerId }) => {
+    selectConversationProvider: async ({ conversationId, hostTabId, providerId, model }) => {
+      const provider = get().providers.find((p) => p.id === providerId);
+      const resolvedModel = model?.trim() || resolveDefaultModelForProvider(provider);
+      const isNonReasoning = resolvedModel ? isKnownNonReasoningModel(resolvedModel) : false;
+      const nextLastSelected: LastSelectedModel = { providerId, model: resolvedModel };
+
       if (conversationId != null) {
         try {
-          await SetConversationProvider(conversationId, providerId);
+          await SetConversationModel(conversationId, providerId, resolvedModel);
         } catch {
           toast.error(i18n.t("ai.switchModelFailed"));
           return;
         }
-        const provider = get().providers.find((p) => p.id === providerId);
+
+        persistLastSelectedModel(nextLastSelected);
+
+        const currentConv = get().conversations.find((c) => c.ID === conversationId);
+        let nextReasoningEffort = currentConv?.ReasoningEffort;
+        if (isNonReasoning) {
+          try {
+            await SetConversationReasoningEffort(conversationId, "none");
+            nextReasoningEffort = "none";
+          } catch {
+            toast.error(i18n.t("ai.switchReasoningFailed"));
+          }
+        } else if (nextReasoningEffort && nextReasoningEffort !== "none") {
+          const normalized = normalizeReasoningEffortForProtocol(provider?.type, nextReasoningEffort);
+          if (normalized !== nextReasoningEffort) {
+            try {
+              await SetConversationReasoningEffort(conversationId, normalized);
+              nextReasoningEffort = normalized;
+            } catch {
+              toast.error(i18n.t("ai.switchReasoningFailed"));
+            }
+          }
+        }
+
         set((state) => ({
+          lastSelectedModel: nextLastSelected,
           conversations: state.conversations.map((c) =>
             c.ID === conversationId
               ? conversation_entity.Conversation.createFrom({
                   ...c,
                   ProviderID: providerId,
-                  Model: provider?.model ?? c.Model,
+                  Model: resolvedModel || c.Model,
+                  ProviderType: provider?.type ?? c.ProviderType,
+                  ReasoningEffort: nextReasoningEffort ?? c.ReasoningEffort,
                 })
               : c
           ),
         }));
       } else {
-        // 会话尚未创建：暂存选择，等首次发送创建会话时落库。
-        set((state) => ({
-          pendingProviderByTab: { ...state.pendingProviderByTab, [hostTabId]: providerId },
+        // 会话尚未创建：暂存选择，等首次发送创建会话时落库，同时记录为全局最后选中默认模型。
+        persistLastSelectedModel(nextLastSelected);
+        set((state) => {
+          const nextPendingModelByTab = { ...state.pendingModelByTab };
+          if (resolvedModel) {
+            nextPendingModelByTab[hostTabId] = resolvedModel;
+          } else {
+            delete nextPendingModelByTab[hostTabId];
+          }
+
+          const nextPendingReasoningByTab = { ...state.pendingReasoningByTab };
+          if (isNonReasoning) {
+            nextPendingReasoningByTab[hostTabId] = "none";
+          } else if (nextPendingReasoningByTab[hostTabId] != null) {
+            nextPendingReasoningByTab[hostTabId] = normalizeReasoningEffortForProtocol(
+              provider?.type,
+              nextPendingReasoningByTab[hostTabId]
+            );
+          }
+
+          return {
+            lastSelectedModel: nextLastSelected,
+            pendingProviderByTab: { ...state.pendingProviderByTab, [hostTabId]: providerId },
+            pendingModelByTab: nextPendingModelByTab,
+            pendingReasoningByTab: nextPendingReasoningByTab,
+          };
+        });
+      }
+    },
+
+    selectConversationReasoningEffort: async ({ conversationId, hostTabId, effort }) => {
+      const state = get();
+      const selection = resolveConversationSelection(state, conversationId, hostTabId);
+      const normalizedEffort = normalizeReasoningEffortForProtocol(selection.protocolType, effort);
+
+      if (conversationId != null) {
+        try {
+          await SetConversationReasoningEffort(conversationId, normalizedEffort);
+        } catch {
+          toast.error(i18n.t("ai.switchReasoningFailed"));
+          return;
+        }
+        persistDefaultReasoningEffort(normalizedEffort);
+        set((current) => ({
+          defaultReasoningEffort: normalizedEffort,
+          conversations: current.conversations.map((c) =>
+            c.ID === conversationId
+              ? conversation_entity.Conversation.createFrom({
+                  ...c,
+                  ReasoningEffort: normalizedEffort,
+                })
+              : c
+          ),
+        }));
+      } else {
+        persistDefaultReasoningEffort(normalizedEffort);
+        set((current) => ({
+          defaultReasoningEffort: normalizedEffort,
+          pendingReasoningByTab: { ...current.pendingReasoningByTab, [hostTabId]: normalizedEffort },
         }));
       }
     },
@@ -2235,6 +2598,7 @@ export const useAIStore = create<AIState>((set, get) => {
         activeSidebarTabId: resolveNextActiveId(state.activeSidebarTabId, tabId, options?.activate),
       }));
       conversationStopRequests.delete(conversationId);
+      clearPendingTabSelection(set, tabId);
       void ensureConversationMessagesLoaded(conversationId);
       if (previousConversationId != null && previousConversationId !== conversationId) {
         cleanupConversationIfUnused(previousConversationId, { ignoreSidebarTabId: tabId });
@@ -2355,6 +2719,7 @@ export const useAIStore = create<AIState>((set, get) => {
         };
       });
 
+      clearPendingTabSelection(set, tabId);
       if (closingTab.conversationId != null) {
         cleanupConversationIfUnused(closingTab.conversationId, { ignoreSidebarTabId: tabId });
       }
@@ -2529,34 +2894,41 @@ export const useAIStore = create<AIState>((set, get) => {
       // Ensure tab has a conversation ID *before* writing any message state —
       // conversationMessages / conversationStreaming are keyed by convId.
       if (convId == null) {
-        const pendingProviderId = get().pendingProviderByTab[tabId];
-        const newId = await createConversationForEmptyHost((conv) => {
-          const curTab = useTabStore.getState().tabs.find((t) => t.id === tabId);
-          useTabStore.getState().updateTab(tabId, {
-            meta: {
-              type: "ai",
-              conversationId: conv.ID,
-              title: curTab?.label || conv.Title || DEFAULT_CONVERSATION_TITLE,
-            },
-          });
-          set((currentState) => ({
-            conversations: currentState.conversations.some((item) => item.ID === conv.ID)
-              ? currentState.conversations
-              : [conv, ...currentState.conversations],
-            conversationMessages: currentState.conversationMessages[conv.ID]
-              ? currentState.conversationMessages
-              : { ...currentState.conversationMessages, [conv.ID]: [] },
-            conversationStreaming: currentState.conversationStreaming[conv.ID]
-              ? currentState.conversationStreaming
-              : {
-                  ...currentState.conversationStreaming,
-                  [conv.ID]: { sending: false, pendingQueue: [] },
-                },
-          }));
-        }, pendingProviderId);
+        const current = get();
+        const newId = await createConversationForEmptyHost(
+          (conv) => {
+            const curTab = useTabStore.getState().tabs.find((t) => t.id === tabId);
+            useTabStore.getState().updateTab(tabId, {
+              meta: {
+                type: "ai",
+                conversationId: conv.ID,
+                title: curTab?.label || conv.Title || DEFAULT_CONVERSATION_TITLE,
+              },
+            });
+            set((currentState) => ({
+              conversations: currentState.conversations.some((item) => item.ID === conv.ID)
+                ? currentState.conversations
+                : [conv, ...currentState.conversations],
+              conversationMessages: currentState.conversationMessages[conv.ID]
+                ? currentState.conversationMessages
+                : { ...currentState.conversationMessages, [conv.ID]: [] },
+              conversationStreaming: currentState.conversationStreaming[conv.ID]
+                ? currentState.conversationStreaming
+                : {
+                    ...currentState.conversationStreaming,
+                    [conv.ID]: { sending: false, pendingQueue: [] },
+                  },
+            }));
+          },
+          {
+            providerId: current.pendingProviderByTab[tabId],
+            model: current.pendingModelByTab[tabId],
+            reasoningEffort: current.pendingReasoningByTab[tabId],
+          }
+        );
         if (newId == null) return;
         convId = newId;
-        clearPendingProviderForTab(set, tabId, pendingProviderId);
+        clearPendingTabSelection(set, tabId);
       }
 
       if (shouldSyncConversationTitleBeforeSend(convId, content)) {
@@ -2587,36 +2959,43 @@ export const useAIStore = create<AIState>((set, get) => {
       }
 
       if (convId == null) {
-        const pendingProviderId = get().pendingProviderByTab[tabId];
-        const newId = await createConversationForEmptyHost((conv) => {
-          set((state) => ({
-            conversations: state.conversations.some((item) => item.ID === conv.ID)
-              ? state.conversations
-              : [conv, ...state.conversations],
-            conversationMessages: state.conversationMessages[conv.ID]
-              ? state.conversationMessages
-              : { ...state.conversationMessages, [conv.ID]: [] },
-            conversationStreaming: state.conversationStreaming[conv.ID]
-              ? state.conversationStreaming
-              : {
-                  ...state.conversationStreaming,
-                  [conv.ID]: { sending: false, pendingQueue: [] },
-                },
-            sidebarTabs: state.sidebarTabs.map((tab) =>
-              tab.id === tabId
-                ? {
-                    ...tab,
-                    conversationId: conv.ID,
-                    title: conv.Title || tab.title,
-                    uiState: createDefaultSidebarUiState(),
-                  }
-                : tab
-            ),
-          }));
-        }, pendingProviderId);
+        const current = get();
+        const newId = await createConversationForEmptyHost(
+          (conv) => {
+            set((state) => ({
+              conversations: state.conversations.some((item) => item.ID === conv.ID)
+                ? state.conversations
+                : [conv, ...state.conversations],
+              conversationMessages: state.conversationMessages[conv.ID]
+                ? state.conversationMessages
+                : { ...state.conversationMessages, [conv.ID]: [] },
+              conversationStreaming: state.conversationStreaming[conv.ID]
+                ? state.conversationStreaming
+                : {
+                    ...state.conversationStreaming,
+                    [conv.ID]: { sending: false, pendingQueue: [] },
+                  },
+              sidebarTabs: state.sidebarTabs.map((tab) =>
+                tab.id === tabId
+                  ? {
+                      ...tab,
+                      conversationId: conv.ID,
+                      title: conv.Title || tab.title,
+                      uiState: createDefaultSidebarUiState(),
+                    }
+                  : tab
+              ),
+            }));
+          },
+          {
+            providerId: current.pendingProviderByTab[tabId],
+            model: current.pendingModelByTab[tabId],
+            reasoningEffort: current.pendingReasoningByTab[tabId],
+          }
+        );
         if (newId == null) return;
         convId = newId;
-        clearPendingProviderForTab(set, tabId, pendingProviderId);
+        clearPendingTabSelection(set, tabId);
       }
 
       if (shouldSyncConversationTitleBeforeSend(convId, content)) {
@@ -2889,7 +3268,15 @@ registerTabCloseHook((tab) => {
 
   useAIStore.setState((s) => {
     const { [tab.id]: _, ...newTabStates } = s.tabStates;
-    return { tabStates: newTabStates };
+    const { [tab.id]: _p, ...pendingProviderByTab } = s.pendingProviderByTab;
+    const { [tab.id]: _m, ...pendingModelByTab } = s.pendingModelByTab;
+    const { [tab.id]: _r, ...pendingReasoningByTab } = s.pendingReasoningByTab;
+    return {
+      tabStates: newTabStates,
+      pendingProviderByTab,
+      pendingModelByTab,
+      pendingReasoningByTab,
+    };
   });
 });
 

@@ -8,6 +8,7 @@ import { useTabStore } from "../stores/tabStore";
 import { AIChatContent } from "../components/ai/AIChatContent";
 import { CreateConversation } from "../../wailsjs/go/ai/AI";
 import { ListConversations, SendAIMessage, UpdateConversationTitle } from "../../wailsjs/go/ai/AI";
+import { ai } from "../../wailsjs/go/models";
 
 const requestAnimationFrameMock = vi.fn((callback: FrameRequestCallback) => {
   callback(0);
@@ -156,6 +157,7 @@ describe("AIChatContent", () => {
       tabStates: {},
       conversations: [],
       configured: true,
+      lastSelectedModel: null,
       conversationMessages: {},
       conversationStreaming: {},
       sendToTab: defaultAIActions.sendToTab,
@@ -756,5 +758,61 @@ describe("AIChatContent", () => {
     render(<AIChatContent conversationId={78} />);
 
     expect(screen.getByText(/ai\.interjected|已被插话中断/)).toBeInTheDocument();
+  });
+
+  it("mounts ModelSwitcher and ReasoningEffortPicker side-by-side in the composer footer when a provider is configured", () => {
+    const tabId = "ai-88";
+    useTabStore.setState({
+      tabs: [{ id: tabId, type: "ai", label: "t", meta: { type: "ai", conversationId: 88, title: "t" } }],
+      activeTabId: tabId,
+    });
+    useAIStore.setState({
+      tabStates: { [tabId]: {} },
+      providers: [
+        ai.AIProviderInfo.createFrom({
+          id: 1,
+          name: "OpenAI Official",
+          type: "openai_responses",
+          model: "gpt-5",
+          models: [ai.ProviderModelInput.createFrom({ id: "gpt-5", maxOutputTokens: 0, contextWindow: 0 })],
+          isActive: true,
+        }),
+      ],
+      activeProviderId: 1,
+      conversationMessages: { 88: [] },
+      conversationStreaming: { 88: { sending: false, pendingQueue: [] } },
+    });
+
+    render(<AIChatContent tabId={tabId} />);
+
+    expect(screen.getByTestId("ai-model-switcher")).toHaveTextContent("OpenAI Official");
+    expect(screen.getByTestId("ai-model-switcher")).toHaveTextContent("gpt-5");
+    expect(screen.getByTestId("ai-reasoning-effort-picker")).toHaveAttribute("data-effort", "none");
+    expect(screen.getByText(/ai\.sendShortcutHint|发送/)).toBeInTheDocument();
+  });
+
+  it("hides the send shortcut hint in compact mode to prevent narrow sidebar footer overlap", () => {
+    const sideTabId = "sidebar-89";
+    useAIStore.setState({
+      providers: [
+        ai.AIProviderInfo.createFrom({
+          id: 1,
+          name: "OpenAI Official",
+          type: "openai_responses",
+          model: "gpt-5",
+          models: [ai.ProviderModelInput.createFrom({ id: "gpt-5", maxOutputTokens: 0, contextWindow: 0 })],
+          isActive: true,
+        }),
+      ],
+      activeProviderId: 1,
+      conversationMessages: { 89: [] },
+      conversationStreaming: { 89: { sending: false, pendingQueue: [] } },
+    });
+
+    render(<AIChatContent sideTabId={sideTabId} conversationId={89} compact />);
+
+    expect(screen.getByTestId("ai-model-switcher")).toBeInTheDocument();
+    expect(screen.getByTestId("ai-reasoning-effort-picker")).toBeInTheDocument();
+    expect(screen.queryByText(/ai\.sendShortcutHint|发送/)).not.toBeInTheDocument();
   });
 });

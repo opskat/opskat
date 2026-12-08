@@ -40,6 +40,7 @@ import {
 import { AIChatInput, type AIChatInputDraft, type AIChatInputHandle } from "@/components/ai/AIChatInput";
 import { UserMessage } from "@/components/ai/UserMessage";
 import { ModelSwitcher } from "@/components/ai/ModelSwitcher";
+import { ReasoningEffortPicker } from "@/components/ai/ReasoningEffortPicker";
 import { useTabStore, type AITabMeta } from "@/stores/tabStore";
 import { formatModKey } from "@/stores/shortcutStore";
 import { ToolBlock } from "@/components/ai/ToolBlock";
@@ -688,18 +689,23 @@ export function AIChatContent({
                 userMessageHistory={userMessageHistory}
                 placeholder={t("ai.sendPlaceholder")}
               />
-              <div className="flex items-center justify-between gap-2 px-3 pb-2">
+              <div className="@container flex items-center justify-between gap-1.5 px-2.5 pb-2">
                 {(tabId ?? sideTabId) ? (
-                  <ModelSwitcher conversationId={conversationId} hostTabId={(tabId ?? sideTabId) as string} />
+                  <div className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden">
+                    <ModelSwitcher conversationId={conversationId} hostTabId={(tabId ?? sideTabId) as string} />
+                    <ReasoningEffortPicker conversationId={conversationId} hostTabId={(tabId ?? sideTabId) as string} />
+                  </div>
                 ) : (
                   <span />
                 )}
-                <div className="flex items-center gap-2">
-                  <span className="text-xs text-muted-foreground/40 select-none">
-                    {sendOnEnter
-                      ? `Enter ${t("ai.sendShortcutHint")}`
-                      : `${formatModKey("Enter")} ${t("ai.sendShortcutHint")}`}
-                  </span>
+                <div className="flex shrink-0 items-center gap-2">
+                  {!compact && (
+                    <span className="text-xs text-muted-foreground/40 select-none">
+                      {sendOnEnter
+                        ? `Enter ${t("ai.sendShortcutHint")}`
+                        : `${formatModKey("Enter")} ${t("ai.sendShortcutHint")}`}
+                    </span>
+                  )}
                   {sending && !editTarget ? (
                     <Button
                       size="icon"
