@@ -120,7 +120,8 @@ export function useAssetTree({
   excludeIds,
   activeOnly,
 }: UseAssetTreeOptions = {}): TreeNode[] {
-  const { assets, groups } = useAssetStore();
+  const assets = useAssetStore((s) => s.assets);
+  const groups = useAssetStore((s) => s.groups);
 
   return useMemo(
     () => buildAssetTree(assets, groups, { filterType, filterTypes, excludeIds, activeOnly }),
@@ -153,7 +154,7 @@ export function buildGroupTree(groups: group_entity.Group[], excludeIds?: Iterab
 
 /** Shared hook for group pickers — reads groups from the store and builds a TreeNode[] with icons. */
 export function useGroupTree({ excludeIds }: UseGroupTreeOptions = {}): TreeNode[] {
-  const { groups } = useAssetStore();
+  const groups = useAssetStore((s) => s.groups);
 
   const fullExclude = useMemo(() => {
     const ids = new Set<number>();

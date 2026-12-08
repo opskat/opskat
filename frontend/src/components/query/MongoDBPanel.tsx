@@ -128,7 +128,7 @@ const MONGO_REFRESH_SHORTCUT_LABEL = formatModKey("KeyR");
 
 function MongoCollectionContent(props: MongoCollectionContentProps) {
   const { t } = useTranslation();
-  const { markMongoCollectionTabLoaded } = useQueryStore();
+  const markMongoCollectionTabLoaded = useQueryStore((s) => s.markMongoCollectionTabLoaded);
   const isOuterActive = useTabStore((s) => s.activeTabId === props.tabId);
   const isInnerActive = useQueryStore((s) => s.mongoStates[props.tabId]?.activeInnerTabId === props.innerTabId);
 

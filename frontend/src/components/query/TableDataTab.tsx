@@ -103,7 +103,7 @@ const REFRESH_SHORTCUT_LABEL = formatModKey("KeyR");
 // 字符串 props 稳定 —— memo 避免 DatabasePanel 的 innerTabs 结构变化传导
 export const TableDataTab = memo(function TableDataTab(props: TableDataTabProps) {
   const { t } = useTranslation();
-  const { markTableTabLoaded } = useQueryStore();
+  const markTableTabLoaded = useQueryStore((s) => s.markTableTabLoaded);
   const innerTab = useQueryStore((s) => s.dbStates[props.tabId]?.innerTabs.find((it) => it.id === props.innerTabId));
   const pendingLoad = innerTab?.type === "table" && innerTab.pendingLoad === true;
   const isOuterActive = useTabStore((s) => s.activeTabId === props.tabId);
