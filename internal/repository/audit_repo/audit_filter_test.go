@@ -3,6 +3,7 @@ package audit_repo
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/cago-frame/cago/database/db"
@@ -106,4 +107,59 @@ func TestAuditFacets(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "exec", all.ToolNames[0])
 	require.Contains(t, all.DecisionSources, "grant_allow")
+}
+
+// 工具的出现次数跨决策来源合计；空工具名的行不进工具列表，但它的决策来源照样算；
+// NULL 与空串的决策来源是同一个候选值（空串）。
+func TestAuditFacetsCountsToolsAcrossDecisionSources(t *testing.T) {
+	row := func(tool, source string, at int64) *audit_entity.AuditLog {
+		return &audit_entity.AuditLog{Source: "ai", ToolName: tool, DecisionSource: source, Createtime: at}
+	}
+	repo := openFilterRepo(t, []*audit_entity.AuditLog{
+		row("zz_tool", "src_a", 1000), row("zz_tool", "src_b", 1100), row("zz_tool", "src_c", 1200),
+		row("aa_tool", "src_a", 1300), row("aa_tool", "src_a", 1400),
+		row("mm_tool", "src_a", 1500),
+		row("", "only_on_blank_tool", 1600),
+		row("out_tool", "out_src", 5000),
+	})
+	require.NoError(t, db.Default().Exec(
+		`INSERT INTO audit_logs (source, tool_name, decision_source, createtime) VALUES ('ai', 'mm_tool', NULL, 1700)`).Error)
+	ctx := context.Background()
+
+	f, err := repo.Facets(ctx, 1000, 2000)
+	require.NoError(t, err)
+	require.Equal(t, []string{"zz_tool", "aa_tool", "mm_tool"}, f.ToolNames)
+	require.ElementsMatch(t, []string{"src_a", "src_b", "src_c", "", "only_on_blank_tool"}, f.DecisionSources)
+
+	all, err := repo.Facets(ctx, 0, 0)
+	require.NoError(t, err)
+	require.Equal(t, []string{"zz_tool", "aa_tool", "mm_tool", "out_tool"}, all.ToolNames)
+	require.ElementsMatch(t, []string{"src_a", "src_b", "src_c", "", "only_on_blank_tool", "out_src"}, all.DecisionSources)
+
+	// 时间窗内没有记录：空列表（前端按数组渲染筛选项），不是 nil
+	none, err := repo.Facets(ctx, 3000, 4000)
+	require.NoError(t, err)
+	require.Equal(t, []string{}, none.ToolNames)
+	require.Equal(t, []string{}, none.DecisionSources)
+}
+
+// 翻页沿用已有总数时不跑 COUNT，取到的这一页与计数时相同。
+func TestAuditListSkipTotalIssuesNoCount(t *testing.T) {
+	repo := openFilterRepo(t, filterFixture())
+	opts := ListOptions{Source: "ai", Limit: 1, Offset: 1}
+
+	counted, total, err := repo.List(context.Background(), opts)
+	require.NoError(t, err)
+	require.EqualValues(t, 3, total)
+
+	opts.SkipTotal = true
+	var skipped []*audit_entity.AuditLog
+	stmts := record(t, db.Default(), func(ctx context.Context) {
+		skipped, _, err = repo.List(ctx, opts)
+		require.NoError(t, err)
+	})
+	require.Equal(t, ids(counted), ids(skipped))
+	for _, s := range stmts {
+		require.NotContains(t, strings.ToLower(s), "count(", "sql=%s", s)
+	}
 }

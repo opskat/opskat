@@ -1,7 +1,10 @@
 package audit_repo
 
 import (
+	"cmp"
 	"context"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/opskat/opskat/internal/model/entity/audit_entity"
@@ -44,12 +47,15 @@ type ListOptions struct {
 	EndTime         int64 // unix timestamp, 0 表示不限制
 	Offset          int
 	Limit           int
+	// SkipTotal 只取这一页、不计数（返回的总数恒为 0）：调用方已有同一组筛选条件的总数，
+	// 翻页或改页大小时不必再统计一遍。零值照常计数。
+	SkipTotal bool
 }
 
 // Facets 筛选项的候选值
 type Facets struct {
-	ToolNames       []string // 按出现次数降序
-	DecisionSources []string
+	ToolNames       []string // 按出现次数降序、同数按名称；不含空工具名
+	DecisionSources []string // 去重后按字典序；NULL 归为空串
 }
 
 var defaultAudit AuditRepo
@@ -115,8 +121,10 @@ func (r *auditRepo) List(ctx context.Context, opts ListOptions) ([]*audit_entity
 	}
 	query = withTimeRange(query, opts.StartTime, opts.EndTime)
 
-	if err := query.Count(&total).Error; err != nil {
-		return nil, 0, err
+	if !opts.SkipTotal {
+		if err := query.Count(&total).Error; err != nil {
+			return nil, 0, err
+		}
 	}
 
 	if opts.Limit > 0 {
@@ -146,20 +154,46 @@ func (r *auditRepo) ListSessions(ctx context.Context, startTime int64) ([]Sessio
 	return sessions, nil
 }
 
-// Facets 在时间范围内对工具名与决策来源去重。
+// Facets 在时间范围内对工具名与决策来源去重。按 (工具名, 决策来源) 分组只读一遍
+// idx_audit_createtime_tool_source，不回表；工具的出现次数在这里跨决策来源合计。
+//
+// 索引用 INDEXED BY 指定：它是唯一带这两列的索引，任何时间窗下都不会比别的计划差；而起止
+// 都给定的时间窗上，规划器按 sqlite_stat4 的估算会改走 idx_audit_source_createtime 的
+// ANY(source) 跳跃扫描，逐行回表读整行（20 万行种子库、热缓存下 6 天窗口约多花 0.3–0.8 倍时间，
+// 冷缓存时回表的随机读更贵）。
 func (r *auditRepo) Facets(ctx context.Context, startTime, endTime int64) (*Facets, error) {
-	f := &Facets{}
-	tools := withTimeRange(db.Ctx(ctx).Model(&audit_entity.AuditLog{}), startTime, endTime).
-		Select("tool_name").Where("tool_name != ''").
-		Group("tool_name").Order("COUNT(*) DESC, tool_name")
-	if err := tools.Pluck("tool_name", &f.ToolNames).Error; err != nil {
+	// 按原始列分组（比按 COALESCE 表达式排序省一截 CPU），NULL 与空串各成一组，下面合并
+	var groups []struct {
+		ToolName string
+		Source   string
+		N        int64
+	}
+	query := withTimeRange(db.Ctx(ctx).Table("audit_logs INDEXED BY idx_audit_createtime_tool_source"), startTime, endTime).
+		Select("tool_name, COALESCE(decision_source, '') AS source, COUNT(*) AS n").
+		Group("tool_name, decision_source")
+	if err := query.Scan(&groups).Error; err != nil {
 		return nil, err
 	}
-	sources := withTimeRange(db.Ctx(ctx).Model(&audit_entity.AuditLog{}), startTime, endTime).
-		Distinct("COALESCE(decision_source, '')")
-	if err := sources.Pluck("COALESCE(decision_source, '')", &f.DecisionSources).Error; err != nil {
-		return nil, err
+
+	toolCounts := make(map[string]int64)
+	sources := make(map[string]struct{})
+	for _, g := range groups {
+		if g.ToolName != "" {
+			toolCounts[g.ToolName] += g.N
+		}
+		sources[g.Source] = struct{}{}
 	}
+	f := &Facets{
+		ToolNames:       slices.AppendSeq(make([]string, 0, len(toolCounts)), maps.Keys(toolCounts)),
+		DecisionSources: slices.AppendSeq(make([]string, 0, len(sources)), maps.Keys(sources)),
+	}
+	slices.SortFunc(f.ToolNames, func(a, b string) int {
+		if c := cmp.Compare(toolCounts[b], toolCounts[a]); c != 0 {
+			return c
+		}
+		return strings.Compare(a, b)
+	})
+	slices.Sort(f.DecisionSources)
 	return f, nil
 }
 

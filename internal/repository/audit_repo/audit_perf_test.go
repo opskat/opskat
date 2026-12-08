@@ -181,6 +181,27 @@ func TestAuditPerf_UpgradeUsesIndexesAndKeepsResults(t *testing.T) {
 	require.Equal(t, before.logs, after.logs)
 	require.Equal(t, before.total, after.total)
 
+	// 筛选项只读一遍表，且只读索引：时间窗内是索引范围，"全部时间"是整条索引扫描而不是回表扫全表。
+	for _, w := range []struct {
+		name       string
+		start, end int64
+	}{
+		{"1d", perfEnd - perfDay, 0},
+		{"custom", perfEnd - 7*perfDay, perfEnd - perfDay},
+		{"all", 0, 0},
+	} {
+		stmts := record(t, gdb, func(ctx context.Context) {
+			_, err := NewAudit().Facets(ctx, w.start, w.end)
+			require.NoError(t, err)
+		})
+		require.Len(t, stmts, 1, "%s: facets must read the table once", w.name)
+		p := plan(t, gdb, stmts[0])
+		require.Contains(t, p, "USING COVERING INDEX", "%s: sql=%s plan=%s", w.name, stmts[0], p)
+		if w.start > 0 {
+			require.Contains(t, p, "SEARCH audit_logs", "%s: sql=%s plan=%s", w.name, stmts[0], p)
+		}
+	}
+
 	t.Logf("ListSessions(1d) before=%s after=%s; List(source) before=%s after=%s",
 		before.sessDur, after.sessDur, before.listDur, after.listDur)
 }

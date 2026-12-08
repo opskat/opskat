@@ -12,7 +12,8 @@ const defaultAuditPageSize = 20
 // AuditLogListResult 审计日志列表结果
 type AuditLogListResult struct {
 	Items []*audit_entity.AuditLog `json:"items"`
-	Total int64                    `json:"total"`
+	// Total 是筛选条件下的总条数；query.SkipTotal 时没有计数，不带这个字段
+	Total *int64 `json:"total,omitempty"`
 }
 
 // ListAuditLogs 按条件分页查询审计日志
@@ -24,7 +25,11 @@ func (s *System) ListAuditLogs(query audit_svc.Query) (*AuditLogListResult, erro
 	if err != nil {
 		return nil, err
 	}
-	return &AuditLogListResult{Items: items, Total: total}, nil
+	res := &AuditLogListResult{Items: items}
+	if !query.SkipTotal {
+		res.Total = &total
+	}
+	return res, nil
 }
 
 // ListAuditFacets 返回时间范围内出现过的工具与决策方分组，作为筛选项
