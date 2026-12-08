@@ -130,7 +130,7 @@ func init() {
 					"dirname *", "basename *", "realpath *", "readlink *",
 					// 管道文本处理与只读输出（不包含 awk / sed；输出重定向到真实文件由 shell AST 拦截）。
 					// 能靠参数写文件或执行程序的不给通配：sort -o、uniq IN OUT、tree -o、xxd -r IN OUT、
-					// rg --pre、dmesg -C、docker compose config -o；sort / uniq / dmesg 只放行不带文件参数的写法。
+					// rg --pre、dmesg -C、docker compose config -o、sysctl -n k=v；sort / uniq / dmesg 只放行不带文件参数的写法。
 					"sort", "uniq", "uniq -c", "cut *", "tr *", "column *", "numfmt *",
 					"nl *", "rev *", "paste *", "comm *", "diff *", "cmp *",
 					"strings *", "hexdump *", "od *",
@@ -144,7 +144,7 @@ func init() {
 					"mount", "mount -l", "findmnt *", "lsblk *", "blkid *",
 					"lvs *", "vgs *", "pvs *",
 					"dmesg", "dmesg -T", "lscpu *", "lsmem *", "lspci *", "lsusb *",
-					"sysctl -a", "sysctl -n *",
+					"sysctl -a",
 					// 进程、网络与服务状态
 					"ps *", "top -b -n 1 *",
 					"netstat *", "ss *", "ip *", "ifconfig *",

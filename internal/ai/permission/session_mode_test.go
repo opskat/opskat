@@ -69,7 +69,7 @@ func TestBuiltinReadOnlyExpansion_PipelinesAndSafetyInvariants(t *testing.T) {
 		"zgrep -i error /var/log/app.log.gz | nl | tail -n 20",
 		"hostname && hostname -f && hostname -I && hostname -i && hostname -s",
 		"uptime -p && id -u && pwd -P && nproc && lscpu && lsmem && lspci && lsusb && getconf PAGE_SIZE",
-		"sysctl -a && sysctl -n vm.swappiness && mount && mount -l && dmesg -T | tail -n 50 && dmesg | grep -i oom",
+		"sysctl -a && mount && mount -l && dmesg -T | tail -n 50 && dmesg | grep -i oom",
 		"lvs && vgs && pvs",
 		"echo hello | tr a-z A-Z | rev",
 		"docker system df -v",
@@ -102,6 +102,8 @@ func TestBuiltinReadOnlyExpansion_PipelinesAndSafetyInvariants(t *testing.T) {
 		"rg --pre /tmp/evil.sh x /",
 		"dmesg -C",
 		"docker compose config -o /etc/passwd",
+		"sysctl -n vm.swappiness=10",
+		"sysctl -n -w vm.swappiness=10",
 	}
 	for _, cmd := range mustConfirm {
 		t.Run("need_confirm/"+cmd, func(t *testing.T) {
