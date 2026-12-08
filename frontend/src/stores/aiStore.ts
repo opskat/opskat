@@ -278,7 +278,9 @@ function resolveValidLastSelectedModel(
   return { provider, model: matched.id };
 }
 
-function resolveDefaultProviderModel(
+// resolveDefaultProviderModel 新建会话默认使用的提供商与模型：上次在对话中选择的（仍有效时），
+// 否则首个配置了模型的提供商的首个模型。设置页据此标出「默认」，与新建会话保持同一来源。
+export function resolveDefaultProviderModel(
   providers: ai.AIProviderInfo[],
   lastSelectedModel: LastSelectedModel | null | undefined
 ): { provider: ai.AIProviderInfo; model: string } | null {

@@ -26,7 +26,8 @@ interface ModelSwitcherProps {
 
 /**
  * ModelSwitcher —— composer 底栏的「按会话切换供应商与模型」入口。
- * 配置了 ≥1 个供应商即常驻展示；触发按钮同时显示供应商名与模型名，
+ * 配置了 ≥1 个供应商即常驻展示；触发按钮始终显示模型名，底栏够宽（@md）时前缀供应商名，
+ * 窄侧栏只留模型名，避免两段都被截断（完整名称在 title 里），
  * 下拉按供应商分组并列出各自配置的全部模型，支持跨供应商与同供应商多模型切换。
  */
 export function ModelSwitcher({ conversationId, hostTabId }: ModelSwitcherProps) {
@@ -110,14 +111,16 @@ export function ModelSwitcher({ conversationId, hostTabId }: ModelSwitcherProps)
           <Cpu className="h-3.5 w-3.5 shrink-0 text-primary" />
           <span className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden">
             {currentProvider?.name && (
-              <span className="min-w-0 max-w-[6rem] truncate text-muted-foreground">{currentProvider.name}</span>
+              <span className="hidden min-w-0 max-w-[6rem] truncate text-muted-foreground @md:inline">
+                {currentProvider.name}
+              </span>
             )}
             {currentProvider?.name && currentModelLabel && (
-              <span className="shrink-0 text-muted-foreground/50" aria-hidden="true">
+              <span className="hidden shrink-0 text-muted-foreground/50 @md:inline" aria-hidden="true">
                 ·
               </span>
             )}
-            <span className="min-w-0 max-w-[9rem] truncate font-medium text-foreground">{currentModelLabel}</span>
+            <span className="min-w-0 max-w-[12rem] truncate font-medium text-foreground">{currentModelLabel}</span>
           </span>
           <ChevronDown className="h-3 w-3 shrink-0 opacity-60" />
         </Button>

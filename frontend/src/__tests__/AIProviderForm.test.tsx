@@ -135,6 +135,19 @@ describe("AIProviderForm 三协议选择与每模型独立配置", () => {
     expect(screen.getByLabelText("settings.apiBase")).toHaveAttribute("placeholder", "https://api.anthropic.com");
   });
 
+  it("只在 API 地址留空时提示将使用默认地址", async () => {
+    const user = userEvent.setup();
+    renderForm({ initialValues: { ...baseInitial, apiBase: "" } });
+
+    expect(screen.getByText("settings.defaultApiBase")).toBeInTheDocument();
+
+    await user.type(screen.getByLabelText("settings.apiBase"), "https://relay.example.com/v1");
+    expect(screen.queryByText("settings.defaultApiBase")).not.toBeInTheDocument();
+
+    await user.clear(screen.getByLabelText("settings.apiBase"));
+    expect(screen.getByText("settings.defaultApiBase")).toBeInTheDocument();
+  });
+
   it("不再展示默认模型星标/徽章与全局 token 输入框", () => {
     renderForm();
 

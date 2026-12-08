@@ -35,7 +35,7 @@ const REASONING_REJECT_RE =
 // 服务端自己的响应不会是这个形状：SDK 报成 `POST "url": 502 ...`，传输层错误按 Go 惯例小写，唯一的例外 EOF 留给 network），
 // auth 优先于 rate_limit/server（避免 401 被 5xx 关键字误捞），
 // rate_limit/network 优先于 unsupported_reasoning/server，
-// unsupported_reasoning 优先于 server/unknown（上游返回 400 且指明思考参数不支持/无效时，引导调低或关闭思考深度）。
+// unsupported_reasoning 优先于 server/unknown（上游返回 400 且指明思考参数不支持/无效时，引导调低思考深度或改为「默认」）。
 const PATTERNS: Array<{ kind: ErrorKind; match: (text: string) => boolean }> = [
   { kind: "proxy", match: (text) => /proxyconnect|socks connect|proxy authentication required/i.test(text) },
   {

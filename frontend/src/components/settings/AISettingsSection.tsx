@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { AsyncState, type AsyncStatus } from "@/components/common/AsyncState";
 import { useTranslation } from "react-i18next";
 import {
@@ -65,7 +65,7 @@ import {
   resolveProviderModels,
   type ProviderModelValue,
 } from "@/components/ai/protocols";
-import { useAIStore } from "@/stores/aiStore";
+import { useAIStore, resolveDefaultProviderModel } from "@/stores/aiStore";
 import { useSettingsUiStore } from "@/stores/settingsUiStore";
 import { errorMessage } from "@/lib/errorMessage";
 
@@ -580,6 +580,12 @@ export function AISettingsSection() {
   const [deleteTarget, setDeleteTarget] = useState<ai.AIProviderInfo | null>(null);
   const [saving, setSaving] = useState(false);
 
+  const lastSelectedModel = useAIStore((s) => s.lastSelectedModel);
+  const defaultChoice = useMemo(
+    () => resolveDefaultProviderModel(providers, lastSelectedModel),
+    [providers, lastSelectedModel]
+  );
+
   const focusSection = useSettingsUiStore((s) => s.focusSection);
   const clearFocusSection = useSettingsUiStore((s) => s.clearFocusSection);
 
@@ -686,6 +692,13 @@ export function AISettingsSection() {
                 const resolvedModels = resolveProviderModels(provider);
                 const visibleModels = resolvedModels.slice(0, 3);
                 const extraModelCount = resolvedModels.length - visibleModels.length;
+                const isDefault = defaultChoice?.provider.id === provider.id;
+                const defaultModelEntry = isDefault
+                  ? resolvedModels.find((m) => m.id === defaultChoice.model)
+                  : undefined;
+                const defaultModelLabel = defaultModelEntry
+                  ? getModelDisplayName(defaultModelEntry)
+                  : defaultChoice?.model;
                 return (
                   <div key={provider.id} className="flex items-center justify-between gap-3 rounded-md border p-3">
                     <div className="min-w-0 flex-1">
@@ -694,6 +707,16 @@ export function AISettingsSection() {
                         <span className="inline-flex items-center rounded-sm bg-muted px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground shrink-0">
                           {t(protocolMeta.labelKey)}
                         </span>
+                        {isDefault && (
+                          <span
+                            data-testid="ai-provider-default-badge"
+                            className="inline-flex min-w-0 items-center gap-1 rounded-sm bg-primary/10 px-1.5 py-0.5 text-[11px] font-medium text-primary"
+                            title={t("settings.defaultModelHint")}
+                          >
+                            <span className="shrink-0">{t("settings.defaultModelBadge")}</span>
+                            {defaultModelLabel && <span className="truncate font-mono">· {defaultModelLabel}</span>}
+                          </span>
+                        )}
                       </div>
                       {resolvedModels.length > 0 && (
                         <div
@@ -772,9 +795,7 @@ export function AISettingsSection() {
         <DialogContent className="max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>{editingProvider ? t("settings.editProvider") : t("settings.addProvider")}</DialogTitle>
-            <DialogDescription>
-              {editingProvider ? t("settings.editProvider") : t("settings.addProvider")}
-            </DialogDescription>
+            <DialogDescription>{t("settings.providerDialogDesc")}</DialogDescription>
           </DialogHeader>
           <AIProviderForm
             key={dialogFormKey}

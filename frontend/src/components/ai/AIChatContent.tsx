@@ -639,7 +639,7 @@ export function AIChatContent({
                 userMessageHistory={userMessageHistory}
                 placeholder={t("ai.sendPlaceholder")}
               />
-              <div className="flex items-center justify-between gap-1.5 px-2.5 pb-2">
+              <div className="@container flex items-center justify-between gap-1.5 px-2.5 pb-2">
                 {(tabId ?? sideTabId) ? (
                   <div className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden">
                     <ModelSwitcher conversationId={conversationId} hostTabId={(tabId ?? sideTabId) as string} />

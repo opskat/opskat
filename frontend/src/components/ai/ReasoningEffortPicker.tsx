@@ -22,7 +22,8 @@ interface ReasoningEffortPickerProps {
 }
 
 const EFFORT_LABEL_KEY: Record<ReasoningEffort, string> = {
-  none: "ai.reasoningEffortOff",
+  // none 不发送思考参数，由模型按自身默认处理（并非一律关闭思考），所以叫「默认」。
+  none: "ai.reasoningEffortDefault",
   low: "ai.reasoningEffortLow",
   medium: "ai.reasoningEffortMedium",
   high: "ai.reasoningEffortHigh",
@@ -105,7 +106,7 @@ export function ReasoningEffortPicker({ conversationId, hostTabId }: ReasoningEf
           <ChevronDown className="h-3 w-3 shrink-0 opacity-60" />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" side="top" className="w-56">
+      <DropdownMenuContent align="start" side="top" className="w-64">
         <DropdownMenuLabel className="py-1 text-xs font-semibold text-muted-foreground">
           {t("ai.reasoningEffortTitle")}
         </DropdownMenuLabel>
@@ -122,7 +123,14 @@ export function ReasoningEffortPicker({ conversationId, hostTabId }: ReasoningEf
                 void selectConversationReasoningEffort({ conversationId, hostTabId, effort });
               }}
             >
-              <span>{t(EFFORT_LABEL_KEY[effort])}</span>
+              <span className="flex min-w-0 flex-col">
+                <span>{t(EFFORT_LABEL_KEY[effort])}</span>
+                {effort === "none" && (
+                  <span className="text-[11px] leading-snug text-muted-foreground">
+                    {t("ai.reasoningEffortDefaultHint")}
+                  </span>
+                )}
+              </span>
               <Check className={cn("h-3.5 w-3.5 shrink-0 text-primary", !isSelected && "invisible")} />
             </DropdownMenuItem>
           );

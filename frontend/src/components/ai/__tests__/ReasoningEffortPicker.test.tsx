@@ -91,13 +91,16 @@ describe("ReasoningEffortPicker", () => {
 
     const trigger = screen.getByTestId("ai-reasoning-effort-picker");
     expect(trigger).toHaveAttribute("data-effort", "none");
-    expect(trigger).toHaveTextContent("ai.reasoningEffortOff");
+    expect(trigger).toHaveTextContent("ai.reasoningEffortDefault");
     expect(trigger.className).toContain("text-muted-foreground");
 
     await user.click(trigger);
 
     const options = screen.getAllByTestId("ai-reasoning-effort-option");
     expect(options.map((el) => el.getAttribute("data-effort"))).toEqual(["none", "low", "medium", "high", "xhigh"]);
+    // none 不发送思考参数而非关闭思考，选项上要说明由模型默认决定
+    expect(options[0]).toHaveTextContent("ai.reasoningEffortDefaultHint");
+    expect(options[1]).not.toHaveTextContent("ai.reasoningEffortDefaultHint");
     expect(screen.queryByTestId("ai-reasoning-unsupported-hint")).not.toBeInTheDocument();
 
     await user.click(options[3]); // high

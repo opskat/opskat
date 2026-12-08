@@ -724,7 +724,7 @@ export function AIProviderForm({
           onChange={(e) => setFormApiBase(e.target.value)}
           placeholder={protocolMeta.defaultApiBase}
         />
-        <p className="text-xs text-muted-foreground">{t("settings.defaultApiBase")}</p>
+        {!formApiBase.trim() && <p className="text-xs text-muted-foreground">{t("settings.defaultApiBase")}</p>}
       </div>
 
       <div className="grid gap-2">

@@ -74,7 +74,7 @@ export function AISetupWizard() {
 
   return (
     <div className="flex h-full overflow-y-auto">
-      <div className="m-auto w-full max-w-2xl p-6 space-y-6">
+      <div className="@container m-auto w-full max-w-2xl p-6 space-y-6">
         {/* Header */}
         <div className="flex items-center gap-2.5">
           <Bot className="h-5 w-5 text-primary" />
@@ -82,14 +82,14 @@ export function AISetupWizard() {
         </div>
 
         {/* opsctl Plugin Banner */}
-        <div className="rounded-xl border border-border/60 bg-gradient-to-r from-primary/5 to-primary/5 p-5 flex items-center gap-4">
-          <div className="flex-1 space-y-2">
+        <div className="rounded-xl border border-border/60 bg-gradient-to-r from-primary/5 to-primary/5 p-5 flex flex-col items-start gap-3 @md:flex-row @md:items-center @md:gap-4">
+          <div className="min-w-0 flex-1 space-y-2">
             <div className="flex items-center gap-2">
               <SquareTerminal className="h-4 w-4 text-primary" />
               <span className="text-sm font-semibold">{t("setup.opsctlBannerTitle")}</span>
             </div>
             <p className="text-xs text-muted-foreground leading-relaxed">{t("setup.opsctlBannerDesc")}</p>
-            <div className="flex gap-1.5">
+            <div className="flex flex-wrap gap-1.5">
               {["Claude Code", "Codex", "Gemini CLI"].map((tag) => (
                 <span
                   key={tag}
@@ -109,7 +109,7 @@ export function AISetupWizard() {
         {/* Provider Type Selection */}
         <div className="space-y-3">
           <h3 className="text-sm font-semibold">{t("setup.selectProvider")}</h3>
-          <div className="grid grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 gap-2 @xl:grid-cols-3 @xl:gap-3">
             {AI_PROTOCOLS.map((protocol) => {
               const cardMeta = PROTOCOL_CARD_META[protocol.id];
               const Icon = cardMeta.icon;
@@ -120,7 +120,7 @@ export function AISetupWizard() {
                   type="button"
                   onClick={() => setProviderType(protocol.id)}
                   className={cn(
-                    "rounded-lg border-2 p-4 text-left transition-colors hover:border-primary/50",
+                    "rounded-lg border-2 p-3 text-left transition-colors hover:border-primary/50 @xl:p-4",
                     selected ? "border-primary bg-primary/5" : "border-border"
                   )}
                 >

@@ -3,6 +3,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { AISettingsSection } from "@/components/settings/AISettingsSection";
 import { useSettingsUiStore } from "@/stores/settingsUiStore";
+import { useAIStore } from "@/stores/aiStore";
 import { DetectOpsctl } from "../../wailsjs/go/system/System";
 import {
   DetectSkills,
@@ -105,6 +106,54 @@ describe("AISettingsSection", () => {
     expect(within(providersCard).queryByRole("button", { name: "settings.setActive" })).not.toBeInTheDocument();
     expect(providersCard.querySelector(".border-primary")).toBeNull();
     expect(providersCard.querySelector(".lucide-check")).toBeNull();
+  });
+
+  describe("default model badge", () => {
+    const providers = [
+      ai.AIProviderInfo.createFrom({
+        id: 1,
+        name: "Gateway",
+        type: "openai_responses",
+        models: [
+          { id: "gpt-6-luna", displayName: "", maxOutputTokens: 128000, contextWindow: 1050000 },
+          { id: "gpt-5.6-luna", displayName: "Luna 5.6", maxOutputTokens: 128000, contextWindow: 400000 },
+        ],
+        extraHeaders: [],
+      }),
+      ai.AIProviderInfo.createFrom({
+        id: 2,
+        name: "Claude",
+        type: "anthropic",
+        models: [{ id: "claude-opus-5-5", displayName: "", maxOutputTokens: 128000, contextWindow: 1000000 }],
+        extraHeaders: [],
+      }),
+    ];
+
+    it("marks the provider and model a new conversation would use: the last selected one", async () => {
+      vi.mocked(ListAIProviders).mockResolvedValue(providers);
+      useAIStore.setState({ lastSelectedModel: { providerId: 1, model: "gpt-5.6-luna" } });
+
+      render(<AISettingsSection />);
+
+      const badge = await screen.findByTestId("ai-provider-default-badge");
+      expect(badge).toHaveTextContent("settings.defaultModelBadge");
+      expect(badge).toHaveTextContent("Luna 5.6");
+      expect(screen.getAllByTestId("ai-provider-default-badge")).toHaveLength(1);
+      const row = screen.getByText("Gateway").closest("div.rounded-md") as HTMLElement;
+      expect(within(row).getByTestId("ai-provider-default-badge")).toBe(badge);
+    });
+
+    it("falls back to the first provider's first model when nothing valid was selected", async () => {
+      vi.mocked(ListAIProviders).mockResolvedValue(providers);
+      useAIStore.setState({ lastSelectedModel: { providerId: 2, model: "deleted-model" } });
+
+      render(<AISettingsSection />);
+
+      const badge = await screen.findByTestId("ai-provider-default-badge");
+      expect(badge).toHaveTextContent("gpt-6-luna");
+      const row = screen.getByText("Gateway").closest("div.rounded-md") as HTMLElement;
+      expect(within(row).getByTestId("ai-provider-default-badge")).toBe(badge);
+    });
   });
 
   it("scrolls AI providers card into view and clears focusSection when focusSection is ai-providers", async () => {
