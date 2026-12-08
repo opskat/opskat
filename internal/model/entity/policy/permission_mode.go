@@ -31,7 +31,8 @@ const (
 	SessionPermissionModeReadOnly = "read_only"
 	// SessionPermissionModeAssisted 辅助审批：未命中白名单/授权时交给审核模型判定，不通过或失败时转人工确认。
 	SessionPermissionModeAssisted = "assisted"
-	// SessionPermissionModeAuto 自动执行：跳过常规人工确认，但拒绝规则、删除确认、密文与不可解析命令仍强制受控。
+	// SessionPermissionModeAuto 自动执行：未命中白名单/授权时交给审核模型，通过就执行、不通过直接拒绝；
+	// 没有审核器、审核失败或不能送审时转人工确认，删除操作始终问人。
 	SessionPermissionModeAuto = "auto"
 )
 
