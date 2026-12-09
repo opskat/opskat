@@ -126,8 +126,14 @@ func (s *SSH) openZmodemUploadFiles(sessionID string, paths []string) ([]ZmodemU
 	return files, nil
 }
 
+// zmodemMaxReadChunk 是单次上传读块的上限：n 来自前端并直接决定后端分配的缓冲区大小。
+const zmodemMaxReadChunk = 1 << 20
+
 // ZmodemReadChunk 读取至多 n 字节的上传内容，base64 返回，并标记是否读到文件尾。
 func (s *SSH) ZmodemReadChunk(transferID string, n int) (ZmodemChunk, error) {
+	if n <= 0 || n > zmodemMaxReadChunk {
+		return ZmodemChunk{}, fmt.Errorf("上传读块大小越界: %d (允许 1~%d)", n, zmodemMaxReadChunk)
+	}
 	data, eof, err := s.zmodem.ReadChunk(transferID, n)
 	if err != nil {
 		return ZmodemChunk{}, err
