@@ -441,6 +441,89 @@ describe("DatabaseTree — table multi-selection", () => {
   });
 });
 
+describe("DatabaseTree — context menu target", () => {
+  beforeEach(() => {
+    provideDrivers(BUILTIN_DRIVERS);
+    makeDatabaseTab();
+    useQueryStore.setState({
+      dbStates: {
+        "query-1": {
+          databases: ["appdb", "archivedb"],
+          tables: { appdb: ["users", "orders", "logs"], archivedb: ["logs_2024"] },
+          loadingTables: {},
+          expandedDbs: ["appdb", "archivedb"],
+          expandedSchemas: {},
+          loadingDbs: false,
+          innerTabs: [],
+          activeInnerTabId: null,
+          error: null,
+        },
+      },
+      redisStates: {},
+      mongoStates: {},
+    });
+  });
+
+  const openedTabs = () => useQueryStore.getState().dbStates["query-1"].innerTabs.map((t) => t.id);
+
+  it("a database row's menu acts on that database, not on a table right-clicked before", async () => {
+    const openSqlTab = vi.fn();
+    useQueryStore.setState({ openSqlTab });
+    await renderTree();
+
+    fireEvent.contextMenu(screen.getByText("users"));
+    fireEvent.keyDown(document, { key: "Escape" });
+    fireEvent.contextMenu(screen.getByText("archivedb"));
+
+    expect(screen.getAllByRole("menu")).toHaveLength(1);
+    expect(screen.queryByText("query.openTable")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByText("query.newSql"));
+    expect(openSqlTab).toHaveBeenCalledWith("query-1", "archivedb");
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+  });
+
+  it("right-clicking a table outside the selection acts on that table alone", async () => {
+    await renderTree();
+    fireEvent.click(screen.getByText("users"));
+    fireEvent.click(screen.getByText("orders"), { ctrlKey: true });
+
+    fireEvent.contextMenu(screen.getByText("logs_2024"));
+    fireEvent.click(screen.getByText("query.openTable"));
+
+    expect(openedTabs()).toEqual(["table:archivedb.logs_2024"]);
+  });
+
+  it("right-clicking any selected table acts on the whole selection in tree order", async () => {
+    await renderTree();
+    fireEvent.click(screen.getByText("logs_2024"));
+    fireEvent.click(screen.getByText("users"), { ctrlKey: true });
+
+    // Not the row clicked last: membership in the selection is what counts.
+    fireEvent.contextMenu(screen.getByText("logs_2024"));
+    fireEvent.click(screen.getByText("query.openTables"));
+
+    expect(openedTabs()).toEqual(["table:appdb.users", "table:archivedb.logs_2024"]);
+  });
+
+  it("closes the menu when the right-clicked table leaves the tree, and does not bring it back", async () => {
+    await renderTree();
+    fireEvent.contextMenu(screen.getByText("users"));
+    expect(screen.getByRole("menu")).toBeInTheDocument();
+
+    const setLoading = (loading: boolean) =>
+      act(() =>
+        useQueryStore.setState((s) => ({
+          dbStates: { "query-1": { ...s.dbStates["query-1"], loadingTables: { appdb: loading } } },
+        }))
+      );
+    setLoading(true);
+    setLoading(false);
+
+    expect(screen.getByText("users")).toBeInTheDocument();
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+  });
+});
+
 describe("DatabaseTree — schema-aware selection", () => {
   beforeEach(() => {
     provideDrivers(BUILTIN_DRIVERS);

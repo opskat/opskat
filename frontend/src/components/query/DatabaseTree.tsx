@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { notifySuccess } from "@/lib/notify";
@@ -26,7 +26,6 @@ import {
   Input,
   ScrollArea,
   ContextMenu,
-  ContextMenuTrigger,
   ContextMenuContent,
   ContextMenuItem,
   ContextMenuSeparator,
@@ -90,6 +89,61 @@ interface TableRef {
 
 function tableKey(database: string, table: string): string {
   return `${database}.${table}`;
+}
+
+/** 树上右键的那一行:整棵树共用一个右键菜单,内容随这一行而定。 */
+type TreeMenuTarget =
+  | { kind: "database"; database: string }
+  | { kind: "tables-group"; database: string }
+  | { kind: "schema"; database: string; schema: string }
+  | { kind: "table"; database: string; table: string };
+
+type TreeMenu = TreeMenuTarget & { position: { x: number; y: number } };
+
+interface TreeMenuHandle {
+  open: (event: React.MouseEvent, target: TreeMenuTarget) => void;
+}
+
+/**
+ * 整棵树共用的右键菜单。开关状态放在这里而不在树上:右键只重绘菜单,不重绘成千上万行表。
+ * 菜单所指的那一行离开树(折叠、筛选、刷新或加载中)时关掉,那一行之后回来也不会重新弹出 ——
+ * 不对眼前已经没有的对象动手。
+ */
+function TreeContextMenu({
+  ref,
+  targetShown,
+  renderContent,
+}: {
+  ref: React.Ref<TreeMenuHandle>;
+  targetShown: (target: TreeMenuTarget) => boolean;
+  renderContent: (target: TreeMenuTarget) => React.ReactNode;
+}) {
+  const [menu, setMenu] = useState<TreeMenu | null>(null);
+  useImperativeHandle(
+    ref,
+    () => ({
+      open: (event, target) => {
+        event.preventDefault();
+        event.stopPropagation();
+        setMenu({ ...target, position: { x: event.clientX, y: event.clientY } });
+      },
+    }),
+    []
+  );
+  if (menu && !targetShown(menu)) setMenu(null);
+  if (!menu) return null;
+  return (
+    <ContextMenu
+      open
+      onOpenChange={(open) => {
+        if (!open) setMenu(null);
+      }}
+    >
+      <ContextMenuContent alignToStylePosition style={{ left: menu.position.x, top: menu.position.y }}>
+        {renderContent(menu)}
+      </ContextMenuContent>
+    </ContextMenu>
+  );
 }
 
 interface VisibleDb {
@@ -217,6 +271,7 @@ export function DatabaseTree({ tabId }: DatabaseTreeProps) {
     targets: TableRef[];
   } | null>(null);
   const [executingAction, setExecutingAction] = useState(false);
+  const menuRef = useRef<TreeMenuHandle>(null);
 
   const tab = useTabStore((s) => s.tabs.find((t) => t.id === tabId));
   const tabMeta = tab?.meta as QueryTabMeta | undefined;
@@ -318,6 +373,8 @@ export function DatabaseTree({ tabId }: DatabaseTreeProps) {
     () => visibleTableRefs.map((ref) => tableKey(ref.database, ref.table)),
     [visibleTableRefs]
   );
+  const visibleKeySet = useMemo(() => new Set(visibleKeys), [visibleKeys]);
+  const selectedKeySet = useMemo(() => new Set(selectedKeys), [selectedKeys]);
 
   // 离开树的节点要真的从选中集里删掉。只在渲染时过滤是不够的 —— 重新展开或清掉筛选
   // 会把它们原样复活,之后的批量清空 / 删除就会悄悄多带上几张表。
@@ -325,10 +382,10 @@ export function DatabaseTree({ tabId }: DatabaseTreeProps) {
   /** 改筛选:按改之前树上可见的节点剪枝,用户看得见的留下,被筛掉的不再回来。 */
   const changeFilter = useCallback(
     (value: string) => {
-      setSelectedKeys((prev) => prev.filter((key) => visibleKeys.includes(key)));
+      setSelectedKeys((prev) => prev.filter((key) => visibleKeySet.has(key)));
       setFilter(value);
     },
-    [visibleKeys]
+    [visibleKeySet]
   );
 
   /** 折叠库 / 折叠表目录 / 折叠 schema / 刷新表:该前缀下的节点整批离开树。 */
@@ -338,13 +395,14 @@ export function DatabaseTree({ tabId }: DatabaseTreeProps) {
 
   // 选中集按树的显示顺序排列 —— 批量操作照此顺序执行。
   const selectedVisibleKeys = useMemo(
-    () => visibleKeys.filter((key) => selectedKeys.includes(key)),
-    [selectedKeys, visibleKeys]
+    () => visibleKeys.filter((key) => selectedKeySet.has(key)),
+    [selectedKeySet, visibleKeys]
   );
+  const selectedVisibleKeySet = useMemo(() => new Set(selectedVisibleKeys), [selectedVisibleKeys]);
 
   const selectedRefs = useMemo(
-    () => visibleTableRefs.filter((ref) => selectedKeys.includes(tableKey(ref.database, ref.table))),
-    [selectedKeys, visibleTableRefs]
+    () => visibleTableRefs.filter((ref) => selectedKeySet.has(tableKey(ref.database, ref.table))),
+    [selectedKeySet, visibleTableRefs]
   );
 
   const selectTable = useCallback(
@@ -415,10 +473,10 @@ export function DatabaseTree({ tabId }: DatabaseTreeProps) {
   /** 右键命中选中集则整集生效,否则先重置为单选该表(与结果网格同语义)。 */
   const contextTargets = useCallback(
     (database: string, table: string): TableRef[] => {
-      if (selectedVisibleKeys.includes(tableKey(database, table)) && selectedRefs.length > 0) return selectedRefs;
+      if (selectedVisibleKeySet.has(tableKey(database, table)) && selectedRefs.length > 0) return selectedRefs;
       return [{ database, table }];
     },
-    [selectedRefs, selectedVisibleKeys]
+    [selectedRefs, selectedVisibleKeySet]
   );
 
   const handleConfirmAction = async () => {
@@ -496,9 +554,54 @@ export function DatabaseTree({ tabId }: DatabaseTreeProps) {
   const error = driversState.status === "error" ? driversState.error : dbError;
   // 驱动描述没取到时重取描述(成功后自动加载库列表);否则重新加载库列表,连同已展开库的表。
   const retryLoad = driversState.status === "error" ? refreshDatabaseDrivers : () => loadDatabases(tabId);
+  const openMenu = (event: React.MouseEvent, target: TreeMenuTarget) => menuRef.current?.open(event, target);
+  // 右键菜单所指的那一行此刻是否还在树上(与下面渲染树的条件一致)。
+  const menuTargetShown = (target: TreeMenuTarget): boolean => {
+    if (loadingDbs) return false;
+    const entry = visibleDbs.find((visible) => visible.db === target.database);
+    if (!entry) return false;
+    if (target.kind === "database") return true;
+    const expanded = filterLower ? true : expandedDbs.includes(target.database);
+    if (!expanded || dbState.loadingTables[target.database] === true) return false;
+    switch (target.kind) {
+      case "tables-group":
+        return true;
+      case "table":
+        return visibleKeySet.has(tableKey(target.database, target.table));
+      case "schema": {
+        const tablesOpen = filterLower ? true : (openTables[target.database] ?? true);
+        return canDump && tablesOpen && !!entry.schemas?.some((group) => group.schema === target.schema);
+      }
+    }
+  };
   const renderTableItem = (db: string, tbl: string, label = tbl) => {
     const key = tableKey(db, tbl);
-    const isSelected = selectedVisibleKeys.includes(key);
+    const isSelected = selectedVisibleKeySet.has(key);
+    return (
+      <div
+        key={tbl}
+        data-table-node={key}
+        data-selected={isSelected ? "true" : undefined}
+        className={`flex items-center gap-1.5 rounded-md px-2 py-1 text-xs cursor-pointer select-none transition-colors duration-150 ${
+          isSelected ? "bg-accent text-accent-foreground" : "hover:bg-accent"
+        }`}
+        onClick={(e) => selectTable(db, tbl, e)}
+        onContextMenu={(e) => {
+          if (!isSelected) selectTable(db, tbl);
+          openMenu(e, { kind: "table", database: db, table: tbl });
+        }}
+        onDoubleClick={() => {
+          selectTable(db, tbl);
+          openTableTab(tabId, db, tbl);
+        }}
+      >
+        <Table2 className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+        <span className="truncate">{label}</span>
+      </div>
+    );
+  };
+
+  const renderTableMenu = (db: string, tbl: string) => {
     // 右键会先把选中集调整好(命中则保留、未命中则重置为这一张),菜单内容随后渲染,
     // 所以这里按当前选中集算出的作用范围就是菜单实际生效的范围。
     const targets = contextTargets(db, tbl);
@@ -509,120 +612,170 @@ export function DatabaseTree({ tabId }: DatabaseTreeProps) {
       : null;
     const dumpTables = targets.map((target) => target.table);
     return (
-      <ContextMenu key={tbl}>
-        <ContextMenuTrigger className="block w-full">
-          <div
-            data-table-node={key}
-            data-selected={isSelected ? "true" : undefined}
-            className={`flex items-center gap-1.5 rounded-md px-2 py-1 text-xs cursor-pointer transition-colors duration-150 ${
-              isSelected ? "bg-accent text-accent-foreground" : "hover:bg-accent"
-            }`}
-            onClick={(e) => selectTable(db, tbl, e)}
-            onContextMenu={() => {
-              if (!selectedVisibleKeys.includes(key)) selectTable(db, tbl);
-            }}
-            onDoubleClick={() => {
-              selectTable(db, tbl);
-              openTableTab(tabId, db, tbl);
-            }}
-          >
-            <Table2 className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-            <span className="truncate">{label}</span>
-          </div>
-        </ContextMenuTrigger>
-        <ContextMenuContent>
-          <ContextMenuItem
-            onClick={() => {
-              for (const target of targets) openTableTab(tabId, target.database, target.table);
-            }}
-          >
-            <Table2 className="h-3.5 w-3.5" />
-            {isBatch ? t("query.openTables", { count: targets.length }) : t("query.openTable")}
+      <>
+        <ContextMenuItem
+          onClick={() => {
+            for (const target of targets) openTableTab(tabId, target.database, target.table);
+          }}
+        >
+          <Table2 className="h-3.5 w-3.5" />
+          {isBatch ? t("query.openTables", { count: targets.length }) : t("query.openTable")}
+        </ContextMenuItem>
+        {!access.canAlter && (
+          <ContextMenuItem disabled={isBatch} onClick={() => openDesignerTab(tabId, db, tbl, "view")}>
+            <Columns3 className="h-3.5 w-3.5" />
+            {t("query.viewStructure")}
           </ContextMenuItem>
-          {!access.canAlter && (
-            <ContextMenuItem disabled={isBatch} onClick={() => openDesignerTab(tabId, db, tbl, "view")}>
-              <Columns3 className="h-3.5 w-3.5" />
-              {t("query.viewStructure")}
-            </ContextMenuItem>
-          )}
-          {access.canAlter && (
-            <ContextMenuItem disabled={isBatch} onClick={() => openDesignerTab(tabId, db, tbl, "design")}>
-              <Wrench className="h-3.5 w-3.5" />
-              {t("query.alterTable")}
-            </ContextMenuItem>
-          )}
-          <ContextMenuItem
-            disabled={isBatch}
-            onClick={() => {
-              if (!tabMeta?.assetId) return;
-              GetStarterQuery(tabMeta.assetId, db, tbl, 100).then(
-                (starter) => openSqlTab(tabId, db, starter),
-                (e) => toast.error(errorMessage(e))
-              );
-            }}
-          >
-            <Search className="h-3.5 w-3.5" />
-            {t("query.newSql")}
+        )}
+        {access.canAlter && (
+          <ContextMenuItem disabled={isBatch} onClick={() => openDesignerTab(tabId, db, tbl, "design")}>
+            <Wrench className="h-3.5 w-3.5" />
+            {t("query.alterTable")}
           </ContextMenuItem>
-          {canCreateTable && (
-            <ContextMenuItem
-              data-testid="table-new-table"
-              onClick={() => openNewTable(targetOfTable(db, tbl, schemaAware))}
-            >
-              <Plus className="h-3.5 w-3.5" />
-              {t("query.newTable")}
-              <ContextMenuShortcut className="font-mono">
-                {t("query.newMenu.in", { name: targetLabel(targetOfTable(db, tbl, schemaAware)) })}
-              </ContextMenuShortcut>
-            </ContextMenuItem>
-          )}
-          {canDump && (
-            <>
-              <ContextMenuSeparator />
-              {/* 一次转储针对一个库:选中的表跨了库时置灰。 */}
-              <div title={dumpDatabase === null ? t("query.dumpSqlFileOneDatabaseHint") : undefined}>
-                <DumpSubmenu
-                  testId="table-dump-sql-file"
-                  canDumpData={canDumpData}
-                  onPick={
-                    dumpDatabase === null
-                      ? undefined
-                      : (withData) =>
-                          setDumpTarget({
-                            database: dumpDatabase,
-                            target: { kind: "tables", tables: dumpTables },
-                            withData,
-                          })
-                  }
-                />
-              </div>
-            </>
-          )}
-          {(can("truncate_table") || can("drop_table")) && <ContextMenuSeparator />}
-          {can("truncate_table") && (
-            <ContextMenuItem
-              variant="destructive"
-              data-testid="table-truncate"
-              onClick={() => setConfirmAction({ type: "truncate", targets })}
-            >
-              <Eraser className="h-3.5 w-3.5" />
-              {isBatch ? t("query.truncateTables", { count: targets.length }) : t("query.truncateTable")}
-            </ContextMenuItem>
-          )}
-          {can("drop_table") && (
-            <ContextMenuItem
-              variant="destructive"
-              data-testid="table-drop"
-              onClick={() => setConfirmAction({ type: "drop", targets })}
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-              {isBatch ? t("query.dropTables", { count: targets.length }) : t("query.dropTable")}
-            </ContextMenuItem>
-          )}
-        </ContextMenuContent>
-      </ContextMenu>
+        )}
+        <ContextMenuItem
+          disabled={isBatch}
+          onClick={() => {
+            if (!tabMeta?.assetId) return;
+            GetStarterQuery(tabMeta.assetId, db, tbl, 100).then(
+              (starter) => openSqlTab(tabId, db, starter),
+              (e) => toast.error(errorMessage(e))
+            );
+          }}
+        >
+          <Search className="h-3.5 w-3.5" />
+          {t("query.newSql")}
+        </ContextMenuItem>
+        {canCreateTable && (
+          <ContextMenuItem
+            data-testid="table-new-table"
+            onClick={() => openNewTable(targetOfTable(db, tbl, schemaAware))}
+          >
+            <Plus className="h-3.5 w-3.5" />
+            {t("query.newTable")}
+            <ContextMenuShortcut className="font-mono">
+              {t("query.newMenu.in", { name: targetLabel(targetOfTable(db, tbl, schemaAware)) })}
+            </ContextMenuShortcut>
+          </ContextMenuItem>
+        )}
+        {canDump && (
+          <>
+            <ContextMenuSeparator />
+            {/* 一次转储针对一个库:选中的表跨了库时置灰。 */}
+            <div title={dumpDatabase === null ? t("query.dumpSqlFileOneDatabaseHint") : undefined}>
+              <DumpSubmenu
+                testId="table-dump-sql-file"
+                canDumpData={canDumpData}
+                onPick={
+                  dumpDatabase === null
+                    ? undefined
+                    : (withData) =>
+                        setDumpTarget({
+                          database: dumpDatabase,
+                          target: { kind: "tables", tables: dumpTables },
+                          withData,
+                        })
+                }
+              />
+            </div>
+          </>
+        )}
+        {(can("truncate_table") || can("drop_table")) && <ContextMenuSeparator />}
+        {can("truncate_table") && (
+          <ContextMenuItem
+            variant="destructive"
+            data-testid="table-truncate"
+            onClick={() => setConfirmAction({ type: "truncate", targets })}
+          >
+            <Eraser className="h-3.5 w-3.5" />
+            {isBatch ? t("query.truncateTables", { count: targets.length }) : t("query.truncateTable")}
+          </ContextMenuItem>
+        )}
+        {can("drop_table") && (
+          <ContextMenuItem
+            variant="destructive"
+            data-testid="table-drop"
+            onClick={() => setConfirmAction({ type: "drop", targets })}
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+            {isBatch ? t("query.dropTables", { count: targets.length }) : t("query.dropTable")}
+          </ContextMenuItem>
+        )}
+      </>
     );
   };
+
+  const renderDatabaseMenu = (db: string) => (
+    <>
+      <ContextMenuItem onClick={() => openSqlTab(tabId, db)}>
+        <Search className="h-3.5 w-3.5" />
+        {t("query.newSql")}
+      </ContextMenuItem>
+      {canCreateTable && (
+        <ContextMenuItem data-testid="database-add-table" onClick={() => openNewTable({ database: db })}>
+          <Plus className="h-3.5 w-3.5" />
+          {t("query.newTable")}
+        </ContextMenuItem>
+      )}
+      {canDump && (
+        <DumpSubmenu
+          testId="database-dump-sql-file"
+          canDumpData={canDumpData}
+          onPick={(withData) => setDumpTarget({ database: db, target: { kind: "database" }, withData })}
+        />
+      )}
+      {can("run_sql_file") && (
+        <div title={assetReadOnly ? t("query.runSqlFileReadOnlyHint") : undefined}>
+          <ContextMenuItem
+            data-testid="database-run-sql-file"
+            disabled={assetReadOnly}
+            onClick={() => setRunSqlFileDatabase(db)}
+          >
+            <FileInput className="h-3.5 w-3.5" />
+            {t("query.runSqlFile")}
+          </ContextMenuItem>
+        </div>
+      )}
+      <ContextMenuSeparator />
+      <ContextMenuItem
+        onClick={() => {
+          dropSelectionUnder(`${db}.`);
+          refreshTables(tabId, db);
+        }}
+      >
+        <RefreshCw className="h-3.5 w-3.5" />
+        {t("query.refreshTables")}
+      </ContextMenuItem>
+    </>
+  );
+
+  const renderTablesGroupMenu = (db: string) => (
+    <>
+      {canCreateTable && (
+        <ContextMenuItem data-testid="table-group-new-table" onClick={() => openNewTable({ database: db })}>
+          <Plus className="h-3.5 w-3.5" />
+          {t("query.newTable")}
+        </ContextMenuItem>
+      )}
+      <ContextMenuItem
+        onClick={() => {
+          dropSelectionUnder(`${db}.`);
+          refreshTables(tabId, db);
+        }}
+      >
+        <RefreshCw className="h-3.5 w-3.5" />
+        {t("query.refreshTables")}
+      </ContextMenuItem>
+    </>
+  );
+
+  const renderSchemaMenu = (db: string, schema: string) => (
+    <DumpSubmenu
+      testId="schema-dump-sql-file"
+      canDumpData={canDumpData}
+      onPick={(withData) => setDumpTarget({ database: db, target: { kind: "schema", schema }, withData })}
+    />
+  );
 
   return (
     <PanelSidebar
@@ -759,71 +912,24 @@ export function DatabaseTree({ tabId }: DatabaseTreeProps) {
 
               return (
                 <div key={db}>
-                  {/* Database node with context menu */}
-                  <ContextMenu>
-                    <ContextMenuTrigger className="block w-full">
-                      <div
-                        className="flex items-center gap-1.5 rounded-md px-2 py-1 text-xs cursor-pointer hover:bg-accent transition-colors duration-150"
-                        onClick={() => {
-                          if (filterLower) return;
-                          if (isExpanded) dropSelectionUnder(`${db}.`);
-                          toggleDbExpand(tabId, db);
-                        }}
-                      >
-                        {isExpanded ? (
-                          <ChevronDown className="h-3 w-3 shrink-0 text-muted-foreground" />
-                        ) : (
-                          <ChevronRight className="h-3 w-3 shrink-0 text-muted-foreground" />
-                        )}
-                        <Database className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                        <span className="truncate">{db}</span>
-                      </div>
-                    </ContextMenuTrigger>
-                    <ContextMenuContent>
-                      <ContextMenuItem onClick={() => openSqlTab(tabId, db)}>
-                        <Search className="h-3.5 w-3.5" />
-                        {t("query.newSql")}
-                      </ContextMenuItem>
-                      {canCreateTable && (
-                        <ContextMenuItem
-                          data-testid="database-add-table"
-                          onClick={() => openNewTable({ database: db })}
-                        >
-                          <Plus className="h-3.5 w-3.5" />
-                          {t("query.newTable")}
-                        </ContextMenuItem>
-                      )}
-                      {canDump && (
-                        <DumpSubmenu
-                          testId="database-dump-sql-file"
-                          canDumpData={canDumpData}
-                          onPick={(withData) => setDumpTarget({ database: db, target: { kind: "database" }, withData })}
-                        />
-                      )}
-                      {can("run_sql_file") && (
-                        <div title={assetReadOnly ? t("query.runSqlFileReadOnlyHint") : undefined}>
-                          <ContextMenuItem
-                            data-testid="database-run-sql-file"
-                            disabled={assetReadOnly}
-                            onClick={() => setRunSqlFileDatabase(db)}
-                          >
-                            <FileInput className="h-3.5 w-3.5" />
-                            {t("query.runSqlFile")}
-                          </ContextMenuItem>
-                        </div>
-                      )}
-                      <ContextMenuSeparator />
-                      <ContextMenuItem
-                        onClick={() => {
-                          dropSelectionUnder(`${db}.`);
-                          refreshTables(tabId, db);
-                        }}
-                      >
-                        <RefreshCw className="h-3.5 w-3.5" />
-                        {t("query.refreshTables")}
-                      </ContextMenuItem>
-                    </ContextMenuContent>
-                  </ContextMenu>
+                  {/* Database node */}
+                  <div
+                    className="flex items-center gap-1.5 rounded-md px-2 py-1 text-xs cursor-pointer select-none hover:bg-accent transition-colors duration-150"
+                    onClick={() => {
+                      if (filterLower) return;
+                      if (isExpanded) dropSelectionUnder(`${db}.`);
+                      toggleDbExpand(tabId, db);
+                    }}
+                    onContextMenu={(e) => openMenu(e, { kind: "database", database: db })}
+                  >
+                    {isExpanded ? (
+                      <ChevronDown className="h-3 w-3 shrink-0 text-muted-foreground" />
+                    ) : (
+                      <ChevronRight className="h-3 w-3 shrink-0 text-muted-foreground" />
+                    )}
+                    <Database className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                    <span className="truncate">{db}</span>
+                  </div>
 
                   {/* Tables */}
                   {isExpanded && (
@@ -835,65 +941,42 @@ export function DatabaseTree({ tabId }: DatabaseTreeProps) {
                       ) : (
                         <>
                           {/* Tables group node */}
-                          <ContextMenu>
-                            <ContextMenuTrigger className="block w-full">
-                              <div
-                                data-testid={`tree-table-group-${db}`}
-                                className="group/tables flex items-center gap-1.5 rounded-md px-2 py-1 text-xs cursor-pointer hover:bg-accent transition-colors duration-150"
-                                onClick={() => {
-                                  if (filterLower) return;
-                                  if (isTablesOpen) dropSelectionUnder(`${db}.`);
-                                  setOpenTables((prev) => ({ ...prev, [db]: !(prev[db] ?? true) }));
+                          <div
+                            data-testid={`tree-table-group-${db}`}
+                            className="group/tables flex items-center gap-1.5 rounded-md px-2 py-1 text-xs cursor-pointer select-none hover:bg-accent transition-colors duration-150"
+                            onClick={() => {
+                              if (filterLower) return;
+                              if (isTablesOpen) dropSelectionUnder(`${db}.`);
+                              setOpenTables((prev) => ({ ...prev, [db]: !(prev[db] ?? true) }));
+                            }}
+                            onContextMenu={(e) => openMenu(e, { kind: "tables-group", database: db })}
+                          >
+                            {isTablesOpen ? (
+                              <ChevronDown className="h-3 w-3 shrink-0 text-muted-foreground" />
+                            ) : (
+                              <ChevronRight className="h-3 w-3 shrink-0 text-muted-foreground" />
+                            )}
+                            <Table2 className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                            <span className="truncate text-muted-foreground">
+                              {t("query.objTables")} ({tableCount})
+                            </span>
+                            {canCreateTable && (
+                              <Button
+                                variant="ghost"
+                                size="icon-xs"
+                                data-testid="tree-table-group-new-table"
+                                className="ml-auto size-5 opacity-0 group-hover/tables:opacity-100 focus-visible:opacity-100"
+                                title={t("query.newTableIn", { name: db })}
+                                aria-label={t("query.newTableIn", { name: db })}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  openNewTable({ database: db });
                                 }}
                               >
-                                {isTablesOpen ? (
-                                  <ChevronDown className="h-3 w-3 shrink-0 text-muted-foreground" />
-                                ) : (
-                                  <ChevronRight className="h-3 w-3 shrink-0 text-muted-foreground" />
-                                )}
-                                <Table2 className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                                <span className="truncate text-muted-foreground">
-                                  {t("query.objTables")} ({tableCount})
-                                </span>
-                                {canCreateTable && (
-                                  <Button
-                                    variant="ghost"
-                                    size="icon-xs"
-                                    data-testid="tree-table-group-new-table"
-                                    className="ml-auto size-5 opacity-0 group-hover/tables:opacity-100 focus-visible:opacity-100"
-                                    title={t("query.newTableIn", { name: db })}
-                                    aria-label={t("query.newTableIn", { name: db })}
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      openNewTable({ database: db });
-                                    }}
-                                  >
-                                    <Plus />
-                                  </Button>
-                                )}
-                              </div>
-                            </ContextMenuTrigger>
-                            <ContextMenuContent>
-                              {canCreateTable && (
-                                <ContextMenuItem
-                                  data-testid="table-group-new-table"
-                                  onClick={() => openNewTable({ database: db })}
-                                >
-                                  <Plus className="h-3.5 w-3.5" />
-                                  {t("query.newTable")}
-                                </ContextMenuItem>
-                              )}
-                              <ContextMenuItem
-                                onClick={() => {
-                                  dropSelectionUnder(`${db}.`);
-                                  refreshTables(tabId, db);
-                                }}
-                              >
-                                <RefreshCw className="h-3.5 w-3.5" />
-                                {t("query.refreshTables")}
-                              </ContextMenuItem>
-                            </ContextMenuContent>
-                          </ContextMenu>
+                                <Plus />
+                              </Button>
+                            )}
+                          </div>
                           {isTablesOpen && (
                             <div className="ml-3">
                               {!hasTables ? (
@@ -923,49 +1006,33 @@ export function DatabaseTree({ tabId }: DatabaseTreeProps) {
                                     const isSchemaExpanded = filterLower
                                       ? true
                                       : expandedSchemas.includes(group.schema);
-                                    const schemaRow = (
-                                      <div
-                                        className="flex items-center gap-1.5 rounded-md px-2 py-1 text-xs cursor-pointer hover:bg-accent transition-colors duration-150"
-                                        onClick={() => {
-                                          if (filterLower) return;
-                                          if (isSchemaExpanded) dropSelectionUnder(`${db}.${group.schema}.`);
-                                          toggleSchemaExpand(tabId, db, group.schema);
-                                        }}
-                                      >
-                                        {isSchemaExpanded ? (
-                                          <ChevronDown className="h-3 w-3 shrink-0 text-muted-foreground" />
-                                        ) : (
-                                          <ChevronRight className="h-3 w-3 shrink-0 text-muted-foreground" />
-                                        )}
-                                        <Folder className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                                        <span className="truncate">{group.schema}</span>
-                                      </div>
-                                    );
                                     return (
                                       <div key={group.schema}>
-                                        {/* schema 节点的右键菜单:转储这个 schema 下的全部对象。 */}
-                                        {canDump ? (
-                                          <ContextMenu>
-                                            <ContextMenuTrigger className="block w-full">
-                                              {schemaRow}
-                                            </ContextMenuTrigger>
-                                            <ContextMenuContent>
-                                              <DumpSubmenu
-                                                testId="schema-dump-sql-file"
-                                                canDumpData={canDumpData}
-                                                onPick={(withData) =>
-                                                  setDumpTarget({
-                                                    database: db,
-                                                    target: { kind: "schema", schema: group.schema },
-                                                    withData,
-                                                  })
-                                                }
-                                              />
-                                            </ContextMenuContent>
-                                          </ContextMenu>
-                                        ) : (
-                                          schemaRow
-                                        )}
+                                        <div
+                                          className={`flex items-center gap-1.5 rounded-md px-2 py-1 text-xs cursor-pointer hover:bg-accent transition-colors duration-150${
+                                            canDump ? " select-none" : ""
+                                          }`}
+                                          onClick={() => {
+                                            if (filterLower) return;
+                                            if (isSchemaExpanded) dropSelectionUnder(`${db}.${group.schema}.`);
+                                            toggleSchemaExpand(tabId, db, group.schema);
+                                          }}
+                                          // schema 节点的右键菜单:转储这个 schema 下的全部对象。
+                                          onContextMenu={
+                                            canDump
+                                              ? (e) =>
+                                                  openMenu(e, { kind: "schema", database: db, schema: group.schema })
+                                              : undefined
+                                          }
+                                        >
+                                          {isSchemaExpanded ? (
+                                            <ChevronDown className="h-3 w-3 shrink-0 text-muted-foreground" />
+                                          ) : (
+                                            <ChevronRight className="h-3 w-3 shrink-0 text-muted-foreground" />
+                                          )}
+                                          <Folder className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                                          <span className="truncate">{group.schema}</span>
+                                        </div>
                                         {isSchemaExpanded && (
                                           <div className="ml-3">
                                             {group.tables.map((tbl) =>
@@ -995,6 +1062,23 @@ export function DatabaseTree({ tabId }: DatabaseTreeProps) {
           )}
         </div>
       </ScrollArea>
+
+      <TreeContextMenu
+        ref={menuRef}
+        targetShown={menuTargetShown}
+        renderContent={(target) => {
+          switch (target.kind) {
+            case "database":
+              return renderDatabaseMenu(target.database);
+            case "tables-group":
+              return renderTablesGroupMenu(target.database);
+            case "schema":
+              return renderSchemaMenu(target.database, target.schema);
+            case "table":
+              return renderTableMenu(target.database, target.table);
+          }
+        }}
+      />
 
       <CreateDatabaseDialog
         open={showCreateDatabase}
