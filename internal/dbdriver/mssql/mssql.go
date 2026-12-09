@@ -36,6 +36,8 @@ var descriptor = dbdriver.Descriptor{
 		dbdriver.CapRunSQLFile, dbdriver.CapDumpSQL,
 	},
 	CanDisableForeignKeyChecks: true,
+	// 转储能把行合并成多行 INSERT，每条至多 1000 行（见 import.go 的 MaxInsertRows）。
+	DumpMultiRowInserts: sqldb.InsertsMultipleRows(dialect{}),
 	// SQL Server 没有 CHARACTER SET，只有排序规则；默认空（用服务器默认）。
 	CreateDatabaseOptions: []dbdriver.DatabaseOption{{Key: dbdriver.OptionCollation}},
 	AlterTableAttributes:  alterAttributes,

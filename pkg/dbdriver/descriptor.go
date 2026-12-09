@@ -40,6 +40,11 @@ type Descriptor struct {
 	// 对话框的「关闭外键检查」置灰，宿主拒绝这个选项；外键要在全部数据之后加上，删除段先删外键。只与
 	// CapDumpSQL 一起声明；sqldb 的方言在 DumpSyntax 里给出这两段语句即声明（sqldb.DumpDisablesForeignKeyChecks）。
 	DumpDisablesForeignKeyChecks bool `json:"dumpDisablesForeignKeyChecks,omitempty"`
+	// DumpMultiRowInserts 声明转储（CapDumpSQL）能把表的行合并成多行 INSERT（INSERT INTO t (列) VALUES (…), (…);，
+	// DumpOptions.MultiRowInserts）：PrepareRowStatements 备好的 writer 实现 MultiRowInsertWriter。没声明时转储
+	// 对话框的「合并多行 INSERT」置灰，勾了也每行一条。只与 CapDumpSQL 一起声明；sqldb 的方言实现
+	// MultiRowInserter 即声明（sqldb.InsertsMultipleRows）。扩展提供的驱动不能声明：宿主转发的 writer 没有这个操作。
+	DumpMultiRowInserts bool `json:"dumpMultiRowInserts,omitempty"`
 	// LocatesRowWithoutPrimaryKey 声明表格编辑（CapGridEdit）在表没有主键时也能精确定位要改 / 删
 	// 的那一行（PostgreSQL 的 (tableoid, ctid)、SQLite 的 rowid），而不只是在原值相同的几行里取一行。声明了，
 	// 表格不显示「无主键」提示。
@@ -219,6 +224,9 @@ func (d Descriptor) Validate() error {
 	}
 	if d.DumpDisablesForeignKeyChecks && !d.Supports(CapDumpSQL) {
 		return fmt.Errorf("driver %q: dumpDisablesForeignKeyChecks is declared without capability %q, the only feature that uses it", d.ID, CapDumpSQL)
+	}
+	if d.DumpMultiRowInserts && !d.Supports(CapDumpSQL) {
+		return fmt.Errorf("driver %q: dumpMultiRowInserts is declared without capability %q, the only feature that uses it", d.ID, CapDumpSQL)
 	}
 	if d.AutoIncrementNewTablesOnly && !d.AutoIncrement {
 		return fmt.Errorf("driver %q: auto-increment limited to new tables is declared without auto-increment", d.ID)

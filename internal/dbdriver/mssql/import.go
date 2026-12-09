@@ -31,6 +31,9 @@ func (dialect) ColumnCategory(columnType string) dbdriver.ColumnCategory {
 	return dbdriver.CategoryText
 }
 
+// MaxInsertRows：转储合并多行 INSERT 时每条同样不超过 maxInsertRows 行。
+func (dialect) MaxInsertRows() int { return maxInsertRows }
+
 func (dialect) ImportInsertSQL(ins sqldb.ImportInsert) []string {
 	var statements []string
 	if ins.Conflict == sqldb.ConflictNone {

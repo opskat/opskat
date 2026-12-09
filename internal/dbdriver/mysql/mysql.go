@@ -34,6 +34,8 @@ var descriptor = dbdriver.Descriptor{
 	CanDisableForeignKeyChecks: true,
 	// 转储文件能在开头关闭外键检查（SET FOREIGN_KEY_CHECKS，见 dump.go 的 DumpSyntax）。
 	DumpDisablesForeignKeyChecks: sqldb.DumpDisablesForeignKeyChecks(dialect{}),
+	// 转储能把行合并成多行 INSERT（见 import.go 的 MaxInsertRows）。
+	DumpMultiRowInserts: sqldb.InsertsMultipleRows(dialect{}),
 	CreateDatabaseOptions: []dbdriver.DatabaseOption{
 		{Key: dbdriver.OptionCharset, Default: "utf8mb4"},
 		{Key: dbdriver.OptionCollation, Default: "utf8mb4_0900_ai_ci"},

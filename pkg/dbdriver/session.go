@@ -305,6 +305,18 @@ type RowStatementWriter interface {
 	RowStatements(req RowStatementsRequest) ([]string, error)
 }
 
+// MultiRowInsertWriter 是还能把几行合并成一条 INSERT 的 RowStatementWriter：声明了
+// Descriptor.DumpMultiRowInserts 的驱动备好的 writer 实现它，转储勾了 DumpOptions.MultiRowInserts 时用它写行。
+type MultiRowInsertWriter interface {
+	RowStatementWriter
+	// MultiRowInsertStatements 把 req.Rows 按次序写成合并了多行的 INSERT（req.Kind 须是 RowInsert）：
+	// 表引用、列、修饰写一次，之后是各行的 (值, …)，以「, 」相隔。每条不超过 maxSize 个字符（UTF-16 码元），
+	// 也不超过数据库对一条 VALUES 的行数上限；一行本身就超过 maxSize 时单独成一条；maxSize 不大于 0 时每行
+	// 一条。每行的字面量与 RowStatements 给它的一字不差，只有一行的那条就是 RowStatements 给它的那条。没有行
+	// 时返回空列表。只生成，不执行，也不碰数据库。
+	MultiRowInsertStatements(req RowStatementsRequest, maxSize int) ([]string, error)
+}
+
 // RowStatementsRequest 是 RowStatementWriter.RowStatements 要生成的语句。
 type RowStatementsRequest struct {
 	Kind RowStatementKind `json:"kind"`

@@ -107,3 +107,22 @@ func TestHostABI11DriverMayDeclareDumpForeignKeyChecks(t *testing.T) {
 	_, err = dbregistry.Lookup("fknodumpdb")
 	require.ErrorIs(t, err, dbregistry.ErrDriverUnavailable)
 }
+
+// An extension driver cannot declare multi-row INSERTs in dumps: the host's
+// forwarding row writer has no wire operation for them, so its dumps always
+// write one INSERT per row and the dump dialog must not offer the option. The
+// extension is refused, naming the driver and the declaration.
+func TestExtensionDriverCannotDeclareMultiRowInserts(t *testing.T) {
+	desc := driverDescriptor("multirowdb")
+	desc.Capabilities = []dbdriver.Capability{dbdriver.CapViewDDL, dbdriver.CapExportSQL, dbdriver.CapDumpSQL}
+	desc.DumpMultiRowInserts = true
+	m := driverOnlyManifest("multi-row-db", desc)
+	m.HostABI = "1.1"
+
+	err := registerManifest(t, m, newFakeDriverPlugin())
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "multirowdb")
+	assert.Contains(t, err.Error(), "dumpMultiRowInserts")
+	_, err = dbregistry.Lookup("multirowdb")
+	require.ErrorIs(t, err, dbregistry.ErrDriverUnavailable)
+}

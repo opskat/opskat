@@ -1102,6 +1102,7 @@ export function DatabaseTree({ tabId }: DatabaseTreeProps) {
           withData={dumpTarget.withData}
           canDumpData={canDumpData}
           canDisableForeignKeyChecks={!!driverDescriptor?.dumpDisablesForeignKeyChecks}
+          canMultiRowInsert={!!driverDescriptor?.dumpMultiRowInserts}
         />
       )}
 

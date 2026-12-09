@@ -194,6 +194,16 @@ func TestDescriptorValidateColumnDeclarations(t *testing.T) {
 	}
 }
 
+// 合并多行 INSERT 是转储的细项：只与 CapDumpSQL 一起声明。
+func TestDescriptorValidateDumpMultiRowInserts(t *testing.T) {
+	dumps := Descriptor{ID: "extdb", Capabilities: []Capability{CapViewDDL, CapDumpSQL}, DumpMultiRowInserts: true}
+	require.NoError(t, dumps.Validate())
+
+	err := Descriptor{ID: "extdb", DumpMultiRowInserts: true}.Validate()
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "dumpMultiRowInserts")
+}
+
 // 常用类型的分组名与专属字段的标签一样可以是扩展多语言里的键：Localized 一并翻译，不改原描述。
 func TestDescriptorLocalizedTranslatesColumnTypeGroups(t *testing.T) {
 	d := Descriptor{ID: "extdb", ColumnTypes: &ColumnTypes{

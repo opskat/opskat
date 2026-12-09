@@ -333,6 +333,22 @@ func TestExtensionDriverDumps(t *testing.T) {
 		assert.Contains(t, dump(dbdriver.DumpOptions{Drops: true}), "\nDROP TABLE IF EXISTS [users];\n")
 	})
 
+	t.Run("multi-row inserts stay one per row: the forwarded writer cannot merge", func(t *testing.T) {
+		d := newDriver()
+		s := d.open(t)
+		defer func() { _ = s.Close() }()
+		dump := func(options dbdriver.DumpOptions) string {
+			var out strings.Builder
+			_, err := s.Dump(ctx, dbdriver.DumpRequest{Database: "app", Tables: []string{"users"}, WithData: true, Options: options, Writer: &out})
+			require.NoError(t, err)
+			return out.String()
+		}
+
+		merged := dump(dbdriver.DumpOptions{MultiRowInserts: true})
+		assert.Equal(t, dump(dbdriver.DumpOptions{}), merged)
+		assert.Equal(t, 3, strings.Count(merged, "\nINSERT INTO [users] "), "one INSERT for each of the three rows")
+	})
+
 	t.Run("a function's dependency on a view reaches the host", func(t *testing.T) {
 		d := newDriver()
 		s := d.open(t)

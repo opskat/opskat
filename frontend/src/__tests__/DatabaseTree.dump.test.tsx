@@ -139,6 +139,7 @@ describe("DatabaseTree 的「转储 SQL 文件」", () => {
           triggers: false,
           drops: false,
           disableForeignKeyChecks: false,
+          multiRowInserts: false,
         },
         path: "/tmp/main.sql",
       })
@@ -181,6 +182,7 @@ describe("DatabaseTree 的「转储 SQL 文件」", () => {
           triggers: true,
           drops: false,
           disableForeignKeyChecks: false,
+          multiRowInserts: false,
         },
         path: "/tmp/main.sql",
       })
@@ -215,6 +217,7 @@ describe("DatabaseTree 的「转储 SQL 文件」", () => {
           triggers: true,
           drops: false,
           disableForeignKeyChecks: false,
+          multiRowInserts: false,
         },
         path: "/tmp/sales.sql",
       })
@@ -241,6 +244,28 @@ describe("DatabaseTree 的「转储 SQL 文件」", () => {
     await renderTree("fakedb");
     openSubmenu(dumpTrigger("users")!);
     fireEvent.click(screen.getByText("query.dumpSqlFileStructureOnlyItem"));
+    expect(await screen.findByText("query.dumpSqlFileTitle")).toBeInTheDocument();
+    expect(checkbox()).toBeDisabled();
+    expect(checkbox()).not.toBeChecked();
+  });
+
+  it("「合并多行 INSERT」按驱动描述的 dumpMultiRowInserts 可选,不按驱动名判断", async () => {
+    const checkbox = () => screen.getByRole("checkbox", { name: /query\.dumpSqlFileOptionMultiRowInserts\b/ });
+    provideDrivers([
+      new dbdriver.Descriptor({ ...fakeDriverWith(["view_ddl", "export_sql", "dump_sql"]), dumpMultiRowInserts: true }),
+    ]);
+    await renderTree("fakedb");
+    openSubmenu(dumpTrigger("users")!);
+    fireEvent.click(screen.getByText("query.dumpSqlFileStructureAndDataItem"));
+    expect(await screen.findByText("query.dumpSqlFileTitle")).toBeInTheDocument();
+    expect(checkbox()).toBeEnabled();
+    expect(checkbox()).toBeChecked();
+
+    cleanup();
+    provideDrivers([fakeDriverWith(["view_ddl", "export_sql", "dump_sql"])]);
+    await renderTree("fakedb");
+    openSubmenu(dumpTrigger("users")!);
+    fireEvent.click(screen.getByText("query.dumpSqlFileStructureAndDataItem"));
     expect(await screen.findByText("query.dumpSqlFileTitle")).toBeInTheDocument();
     expect(checkbox()).toBeDisabled();
     expect(checkbox()).not.toBeChecked();

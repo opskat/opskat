@@ -102,8 +102,16 @@ PRAGMA foreign_keys = true;
 
 // 往返：选中的表（结构和数据，含一个视图）转储到文件，再经运行 SQL 文件导入一个空库：两边的表、索引、
 // 视图定义、自增的当前值与每张表的行（含引号、换行、分号、NULL、二进制、中文）都一样；没选中的表不在
-// 文件里。勾了「写入删除语句」，同一个文件再导入一次也成功（删除段先删掉已有的对象）。
+// 文件里。勾了「写入删除语句」，同一个文件再导入一次也成功（删除段先删掉已有的对象）。每行一条 INSERT 与合并
+// 多行 INSERT 还原出的都一样。
 func TestDumpRoundTripsSelectedTablesThroughRunScript(t *testing.T) {
+	multiRow := allOptions
+	multiRow.MultiRowInserts = true
+	t.Run("one insert per row", func(t *testing.T) { roundTripSelectedTables(t, allOptions) })
+	t.Run("multi-row inserts", func(t *testing.T) { roundTripSelectedTables(t, multiRow) })
+}
+
+func roundTripSelectedTables(t *testing.T, options dbdriver.DumpOptions) {
 	ctx := context.Background()
 	source := openFileSession(t, "source.db")
 	execAll(t, source,
@@ -129,7 +137,7 @@ func TestDumpRoundTripsSelectedTablesThroughRunScript(t *testing.T) {
 	tables := []string{"orders", "user_orders", "users"}
 
 	result, err := dbdriver.DumpToFile(ctx, source, dbdriver.DumpRequest{
-		Database: "main", Tables: tables, WithData: true, Options: allOptions, Header: dumpHeader(),
+		Database: "main", Tables: tables, WithData: true, Options: options, Header: dumpHeader(),
 	}, path)
 	require.NoError(t, err)
 	assert.Equal(t, 3, result.Objects)
@@ -160,6 +168,41 @@ func TestDumpRoundTripsSelectedTablesThroughRunScript(t *testing.T) {
 	}
 	assert.Empty(t, queryRows(t, target, "SELECT * FROM pragma_foreign_key_check"))
 	assert.Empty(t, queryRows(t, target, "SELECT name FROM sqlite_master WHERE name = 'unrelated'"))
+}
+
+// 合并多行 INSERT（SQLite 声明了，驱动描述由方言得出）：每一块（500 行）写成一条 INSERT，一行超过一条的字符数
+// 上限（DumpInsertSize）时单独成一条、把那一块分成三条；文件经运行 SQL 文件还原出的行与源库一样。
+func TestDumpMergesRowsIntoMultiRowInsertsThatRestore(t *testing.T) {
+	assert.True(t, descriptor.DumpMultiRowInserts)
+	ctx := context.Background()
+	source := openFileSession(t, "many.db")
+	execAll(t, source,
+		"CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT, blob BLOB)",
+		"WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 1200) "+
+			"INSERT INTO items SELECT i, CASE WHEN i % 7 = 0 THEN NULL ELSE 'it''s ' || i || ', (' END, CASE WHEN i % 5 = 0 THEN randomblob(8) END FROM n",
+		"UPDATE items SET name = replace(hex(zeroblob(524288)), '0', 'x') WHERE id = 700",
+	)
+	options := dbdriver.DumpOptions{MultiRowInserts: true}
+	var out strings.Builder
+	result, err := source.Dump(ctx, dbdriver.DumpRequest{
+		Database: "main", Tables: []string{"items"}, WithData: true, Options: options, Header: dumpHeader(), Writer: &out,
+	})
+	require.NoError(t, err)
+	assert.EqualValues(t, 1201, result.Rows)
+	content := out.String()
+	// 0–499、500–699、700（超过上限，单独一条）、701–999、1000–1200。
+	assert.Equal(t, 5, strings.Count(content, "INSERT INTO "))
+	assert.Contains(t, content, `INSERT INTO "items" ("id", "name", "blob") VALUES ('0', NULL, X'`)
+
+	target := openFileSession(t, "many-target.db")
+	execAll(t, target, "CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT, blob BLOB)")
+	records := content[strings.Index(content, "INSERT INTO "):]
+	run, err := target.RunScript(ctx, dbdriver.ScriptRequest{Database: "main", Script: strings.NewReader(records), Size: int64(len(records))})
+	require.NoError(t, err)
+	require.Nil(t, run.Failure)
+	assert.EqualValues(t, 5, run.Succeeded)
+	query := "SELECT id, name, hex(blob), typeof(blob) FROM items ORDER BY id"
+	assert.Equal(t, queryRows(t, source, query), queryRows(t, target, query))
 }
 
 // wholeDatabase 建出一个带视图（a_top 依赖 b_base；a_label 只在字符串里提到 b_base）与触发器（每插入一行

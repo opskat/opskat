@@ -486,6 +486,92 @@ func TestDumpWritesTheBatchTerminatorAfterStatementsAndDataChunks(t *testing.T) 
 	assert.Contains(t, text, fmt.Sprintf("VALUES (%d, u);\nGO\n", dumpChunkRows-1))
 }
 
+// multiRowDumpWriter 还能把几行合并成一条 INSERT：一块里的行写成一条，记下收到的请求与字符数上限。
+type multiRowDumpWriter struct {
+	dumpWriter
+	sizes *[]int
+}
+
+func (w multiRowDumpWriter) MultiRowInsertStatements(req RowStatementsRequest, maxSize int) ([]string, error) {
+	w.source.written = append(w.source.written, req)
+	*w.sizes = append(*w.sizes, maxSize)
+	tuples := make([]string, 0, len(req.Rows))
+	for _, row := range req.Rows {
+		values := make([]string, len(req.Columns))
+		for i, column := range req.Columns {
+			values[i] = fmt.Sprintf("%v", row[column])
+		}
+		tuples = append(tuples, "("+strings.Join(values, ", ")+")")
+	}
+	return []string{fmt.Sprintf("INSERT INTO %s (%s) VALUES %s;", w.table, strings.Join(req.Columns, ", "), strings.Join(tuples, ", "))}, nil
+}
+
+// multiRowSource 备出能合并多行的 writer。
+type multiRowSource struct {
+	*dumpSource
+	sizes []int
+}
+
+func (s *multiRowSource) PrepareRowStatements(ctx context.Context, database, table string) (RowStatementWriter, error) {
+	writer, err := s.dumpSource.PrepareRowStatements(ctx, database, table)
+	if err != nil {
+		return nil, err
+	}
+	return multiRowDumpWriter{dumpWriter: writer.(dumpWriter), sizes: &s.sizes}, nil
+}
+
+// 勾了「合并多行 INSERT」、writer 又能合并时：每一块行交给它合并（上限是 DumpInsertSize），请求与每行一条时
+// 一样（列、不带库名、修饰、经 JSON 往返的行）；批分隔符仍在每一块之后，行数与进度照旧。
+func TestDumpMergesEachChunkIntoMultiRowInsertsWhenChosen(t *testing.T) {
+	source := &multiRowSource{dumpSource: newDumpSource()}
+	rows := make([][]any, dumpChunkRows+1)
+	for i := range rows {
+		rows[i] = []any{int64(i), "u"}
+	}
+	source.rows["users"] = rows
+	dialect := &dumpDialect{plain: true, file: DumpFileScript{BatchTerminator: "GO"}}
+	var out bytes.Buffer
+
+	result, err := Dump(context.Background(), DumpRequest{
+		Database: "shop", Tables: []string{"users"}, WithData: true, Options: DumpOptions{MultiRowInserts: true},
+		Header: dumpHeader(), Writer: &out,
+	}, source, dialect)
+	require.NoError(t, err)
+
+	text := out.String()
+	assert.Equal(t, 2, strings.Count(text, "INSERT INTO users"), "one INSERT per chunk of %d rows", dumpChunkRows)
+	assert.Contains(t, text, fmt.Sprintf("(%d, u), (%d, u);\nGO\n", dumpChunkRows-2, dumpChunkRows-1))
+	assert.Contains(t, text, fmt.Sprintf("VALUES (%d, u);\nGO\n", dumpChunkRows))
+	assert.EqualValues(t, dumpChunkRows+1, result.Rows)
+	assert.Equal(t, []int{DumpInsertSize, DumpInsertSize}, source.sizes)
+	require.Len(t, source.written, 2)
+	assert.Equal(t, RowStatementsRequest{
+		Kind: RowInsert, Columns: []string{"id", "name"}, OmitDatabase: true, Rows: []map[string]any{{"id": int64(dumpChunkRows), "name": "u"}},
+	}, source.written[1])
+}
+
+// 「合并多行 INSERT」只换行的写法：不勾时即使 writer 能合并也每行一条，文件与 writer 不能合并时一字不差；勾了而
+// writer 不能合并（驱动没有声明）时照旧每行一条。
+func TestDumpWritesOneInsertPerRowUnlessChosenAndSupported(t *testing.T) {
+	dump := func(source DumpSource, options DumpOptions) string {
+		var out bytes.Buffer
+		_, err := Dump(context.Background(), DumpRequest{
+			Database: "shop", Tables: []string{"users", "orders"}, WithData: true, Options: options, Header: dumpHeader(), Writer: &out,
+		}, source, &dumpDialect{})
+		require.NoError(t, err)
+		return out.String()
+	}
+	perRow := dump(newDumpSource(), DumpOptions{})
+	assert.Equal(t, 3, strings.Count(perRow, "INSERT INTO"))
+
+	notChosen := &multiRowSource{dumpSource: newDumpSource()}
+	assert.Equal(t, perRow, dump(notChosen, DumpOptions{}))
+	assert.Empty(t, notChosen.sizes)
+
+	unsupported := dump(newDumpSource(), DumpOptions{MultiRowInserts: true})
+	assert.Equal(t, perRow, unsupported)
+}
+
 // 进度：每个对象开始时一次，写完时一次（带上它写了几行），行多时中途按块报。
 func TestDumpReportsProgressPerObject(t *testing.T) {
 	source := newDumpSource()

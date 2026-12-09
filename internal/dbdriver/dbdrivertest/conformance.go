@@ -743,6 +743,9 @@ func tableProblems(desc dbdriver.Descriptor, s dbdriver.Session, database, table
 		var rowProblems []string
 		writer, rowProblems = rowStatementProblems(ctx, s, database, table, opened)
 		problems = append(problems, rowProblems...)
+		if desc.DumpMultiRowInserts && writer != nil {
+			problems = append(problems, multiRowProblems(writer, opened.FirstPage)...)
+		}
 	}
 	if desc.Supports(dbdriver.CapGridEdit) && opened != nil && opened.FirstPage != nil {
 		problems = append(problems, gridEditProblems(ctx, s, database, table, opened)...)
@@ -816,6 +819,26 @@ func rowStatementProblems(ctx context.Context, s dbdriver.Session, database, tab
 		report("RowStatements without rows: returned null; it must be an empty list")
 	}
 	return writer, problems
+}
+
+// multiRowProblems 检查声明了 DumpMultiRowInserts 的驱动备好的 writer 能合并多行（MultiRowInsertWriter）：第一页
+// 的行合并后至少一条、至多每行一条，没有行时是空列表。语句只生成，这里不执行。
+func multiRowProblems(writer dbdriver.RowStatementWriter, first *dbdriver.RowSet) []string {
+	multi, ok := writer.(dbdriver.MultiRowInsertWriter)
+	if !ok {
+		return []string{"dumpMultiRowInserts is declared, but the writer PrepareRowStatements returns cannot merge rows (dbdriver.MultiRowInsertWriter)"}
+	}
+	rows := firstPageRecords(first)
+	statements, err := multi.MultiRowInsertStatements(dbdriver.RowStatementsRequest{Kind: dbdriver.RowInsert, Columns: first.Columns, Rows: rows}, 1<<20)
+	switch {
+	case err != nil:
+		return []string{fmt.Sprintf("MultiRowInsertStatements: %v", err)}
+	case statements == nil:
+		return []string{"MultiRowInsertStatements: returned null; it must be a list, empty for no rows"}
+	case len(rows) > 0 && (len(statements) == 0 || len(statements) > len(rows)):
+		return []string{fmt.Sprintf("MultiRowInsertStatements: %d statement(s) for %d row(s); there must be at least one and at most one per row", len(statements), len(rows))}
+	}
+	return nil
 }
 
 // importProblems 用打开表时的第一页检查导入语句：把每行当作要追加的一行（值都是 NULL，不依赖列的
@@ -1247,6 +1270,9 @@ func descriptorProblems(desc dbdriver.Descriptor) []string {
 	}
 	if desc.DumpDisablesForeignKeyChecks && !desc.Supports(dbdriver.CapDumpSQL) {
 		report("dumpDisablesForeignKeyChecks is declared without capability %q, the only feature that uses it", dbdriver.CapDumpSQL)
+	}
+	if desc.DumpMultiRowInserts && !desc.Supports(dbdriver.CapDumpSQL) {
+		report("dumpMultiRowInserts is declared without capability %q, the only feature that uses it", dbdriver.CapDumpSQL)
 	}
 	if desc.LocatesRowWithoutPrimaryKey && !desc.Supports(dbdriver.CapGridEdit) {
 		report("locatesRowWithoutPrimaryKey is declared without capability %q, the only feature that uses it", dbdriver.CapGridEdit)

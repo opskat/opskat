@@ -43,6 +43,9 @@ func (dialect) ColumnCategory(columnType string) dbdriver.ColumnCategory {
 	return dbdriver.CategoryText
 }
 
+// MaxInsertRows：多行 INSERT 没有行数上限（3.8.8 起 VALUES 不受 SQLITE_LIMIT_COMPOUND_SELECT 限制）。
+func (dialect) MaxInsertRows() int { return 0 }
+
 func (dialect) ImportInsertSQL(ins sqldb.ImportInsert) []string {
 	switch ins.Conflict {
 	case sqldb.ConflictSkip:

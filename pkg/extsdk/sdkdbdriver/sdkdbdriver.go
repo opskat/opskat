@@ -122,7 +122,9 @@ type driverEntry struct {
 //     user's export options (dbdriver.DumpOptions): the dialect writes indexes only
 //     with Options.Indexes and leaves foreign keys inside a definition out without
 //     Options.ForeignKeys; the host decides whether drops and the deferred foreign
-//     keys are written. A view's, function's or procedure's script may name the
+//     keys are written. Rows are always one INSERT per row: the host's dump does not
+//     merge an extension driver's rows, and a descriptor declaring
+//     dbdriver.Descriptor.DumpMultiRowInserts is refused at load. A view's, function's or procedure's script may name the
 //     views, functions and procedures it uses (Dependencies with their kind, written
 //     before it in one section and dropped after it). A table's script may name the
 //     tables it is created from (Dependencies of kind dbdriver.DumpTable, written
