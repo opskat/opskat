@@ -47,6 +47,24 @@ type InsertRowWriter interface {
 	RowInsertStatement(row InsertRow) (statement string, ok bool, err error)
 }
 
+// MultiRowInserter 是方言里「一条 INSERT 能写几行」：实现它即声明库认得 INSERT INTO t (列) VALUES (…), (…);，
+// 备好的 writer 能把几行合并成一条（dbdriver.MultiRowInsertWriter，转储的「合并多行 INSERT」）。驱动描述的
+// DumpMultiRowInserts 就是它（InsertsMultipleRows）。同时实现 InsertRowWriter 的方言不合并：它自己写的整条
+// 语句合并不进 VALUES。
+type MultiRowInserter interface {
+	// MaxInsertRows 是一条 VALUES 最多能写的行数（SQL Server 的 1000）；0 表示库没有行数上限。
+	MaxInsertRows() int
+}
+
+// InsertsMultipleRows 报告方言的转储能把行合并成多行 INSERT（能转储、能写行语句、实现了 MultiRowInserter），即
+// 驱动描述的 DumpMultiRowInserts。
+func InsertsMultipleRows(dialect Dialect) bool {
+	_, dumps := dialect.(DumpDialect)
+	_, writes := dialect.(RowWriter)
+	_, merges := dialect.(MultiRowInserter)
+	return dumps && writes && merges
+}
+
 // InsertRow 是 InsertRowWriter 写一行语句要的全部：表引用、列（按语句里的次序，带类型与值）、
 // 引号与字面量规则。
 type InsertRow struct {
@@ -100,6 +118,10 @@ func (s *Session) PrepareRowStatements(ctx context.Context, database, table stri
 			if w.key, err = w.inserter.InsertRowKey(ctx, conn, database, table); err != nil {
 				return nil, fmt.Errorf("query row key: %w", err)
 			}
+			return w, nil
+		}
+		if merger, ok := s.dialect.(MultiRowInserter); ok {
+			return multiRowSQL{rowSQL: w, maxRows: merger.MaxInsertRows()}, nil
 		}
 		return w, nil
 	})
@@ -165,11 +187,16 @@ func (w rowSQL) RowStatements(req dbdriver.RowStatementsRequest) ([]string, erro
 	return statements, nil
 }
 
-func (w rowSQL) statement(req dbdriver.RowStatementsRequest, row map[string]any) (string, error) {
-	tableRef := w.tableRef
+// ref 是请求要的表引用：OmitDatabase 时不带库名。
+func (w rowSQL) ref(req dbdriver.RowStatementsRequest) string {
 	if req.OmitDatabase {
-		tableRef = w.bareRef
+		return w.bareRef
 	}
+	return w.tableRef
+}
+
+func (w rowSQL) statement(req dbdriver.RowStatementsRequest, row map[string]any) (string, error) {
+	tableRef := w.ref(req)
 	if req.Kind == dbdriver.RowInsert {
 		if w.inserter != nil {
 			columns := make([]InsertColumn, len(req.Columns))
@@ -183,20 +210,11 @@ func (w rowSQL) statement(req dbdriver.RowStatementsRequest, row map[string]any)
 				return statement, err
 			}
 		}
-		names := make([]string, len(req.Columns))
-		values := make([]string, len(req.Columns))
-		for i, column := range req.Columns {
-			value, err := w.literal(column, row[column])
-			if err != nil {
-				return "", err
-			}
-			names[i], values[i] = w.quote(column), value
+		values, err := w.insertValues(req.Columns, row)
+		if err != nil {
+			return "", err
 		}
-		modifier := ""
-		if req.InsertModifier != "" {
-			modifier = " " + req.InsertModifier
-		}
-		return fmt.Sprintf("INSERT INTO %s (%s)%s VALUES (%s);", tableRef, strings.Join(names, ", "), modifier, strings.Join(values, ", ")), nil
+		return w.insertHead(tableRef, req) + " (" + strings.Join(values, ", ") + ");", nil
 	}
 
 	set := make([]string, len(req.Columns))
@@ -216,6 +234,57 @@ func (w rowSQL) statement(req dbdriver.RowStatementsRequest, row map[string]any)
 		return "", err
 	}
 	return w.update(tableRef, strings.Join(set, ", "), where), nil
+}
+
+// insertHead 是默认 INSERT 在各行的值之前的部分："INSERT INTO 表引用 (列, …)[ 修饰] VALUES"。
+func (w rowSQL) insertHead(tableRef string, req dbdriver.RowStatementsRequest) string {
+	names := make([]string, len(req.Columns))
+	for i, column := range req.Columns {
+		names[i] = w.quote(column)
+	}
+	modifier := ""
+	if req.InsertModifier != "" {
+		modifier = " " + req.InsertModifier
+	}
+	return "INSERT INTO " + tableRef + " (" + strings.Join(names, ", ") + ")" + modifier + " VALUES"
+}
+
+// insertValues 是一行在默认 INSERT 里各列的字面量，按 columns 的次序。
+func (w rowSQL) insertValues(columns []string, row map[string]any) ([]string, error) {
+	values := make([]string, len(columns))
+	for i, column := range columns {
+		value, err := w.literal(column, row[column])
+		if err != nil {
+			return nil, err
+		}
+		values[i] = value
+	}
+	return values, nil
+}
+
+// multiRowSQL 是方言实现了 MultiRowInserter（且没有实现 InsertRowWriter）时备好的 writer：还能把几行合并成一条
+// INSERT（dbdriver.MultiRowInsertWriter）。
+type multiRowSQL struct {
+	rowSQL
+	// maxRows 是方言的 MaxInsertRows。
+	maxRows int
+}
+
+// MultiRowInsertStatements 把各行写成默认 INSERT 的值，再按 maxSize 与方言的行数上限合并（valuesStatements，与
+// 导入的多行 INSERT 同一套）：只有一行的那条与 RowStatements 给它的一字不差。
+func (w multiRowSQL) MultiRowInsertStatements(req dbdriver.RowStatementsRequest, maxSize int) ([]string, error) {
+	if req.Kind != dbdriver.RowInsert {
+		return nil, fmt.Errorf("multi-row statements are inserts, not %q", req.Kind)
+	}
+	rows := make([][]string, len(req.Rows))
+	for i, row := range req.Rows {
+		values, err := w.insertValues(req.Columns, row)
+		if err != nil {
+			return nil, err
+		}
+		rows[i] = values
+	}
+	return valuesStatements(w.insertHead(w.ref(req), req), "", rows, maxSize, w.maxRows), nil
 }
 
 // where 是按 keys 列的值定位 row 的条件（不含关键字）：NULL 写成 IS NULL，其余按方言的相等比较

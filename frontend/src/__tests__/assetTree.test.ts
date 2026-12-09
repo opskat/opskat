@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { buildAssetTree, collectLeafIds } from "@/lib/assetTree";
+import { act, renderHook } from "@testing-library/react";
+import { buildAssetTree, collectLeafIds, useAssetTree, useGroupTree } from "@/lib/assetTree";
+import { useAssetStore } from "@/stores/assetStore";
 import type { TreeNode } from "@opskat/ui";
 import type { asset_entity, group_entity } from "../../wailsjs/go/models";
 
@@ -34,5 +36,26 @@ describe("buildAssetTree", () => {
 
     expect(tree.map((node: TreeNode) => node.label)).toEqual(["SSH", "root-ssh"]);
     expect(selectableIds(tree)).toEqual([1, 5]);
+  });
+});
+
+describe("asset/group tree hooks", () => {
+  it.each([
+    ["useAssetTree", () => useAssetTree()],
+    ["useGroupTree", () => useGroupTree()],
+  ])("%s does not re-render when an unrelated asset store field changes", (_name, hook) => {
+    useAssetStore.setState({ assets: [asset(1, "ssh-a", "ssh", 10)], groups: [group(10, "SSH")] });
+    let renders = 0;
+    renderHook(() => {
+      renders += 1;
+      return hook();
+    });
+    const before = renders;
+
+    act(() => {
+      useAssetStore.getState().selectAsset(1);
+    });
+
+    expect(renders).toBe(before);
   });
 });

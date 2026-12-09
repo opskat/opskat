@@ -52,8 +52,8 @@ function tokenizeJson(value: string): JsonToken[] {
 }
 
 export function RedisStringEditor({ tabId, t }: { tabId: string; t: (key: string) => string }) {
-  const { redisStates, selectKey } = useQueryStore();
-  const state = redisStates[tabId];
+  const state = useQueryStore((s) => s.redisStates[tabId]);
+  const selectKey = useQueryStore((s) => s.selectKey);
   const tab = useTabStore((s) => s.tabs.find((tb) => tb.id === tabId));
   const tabMeta = tab?.meta as QueryTabMeta | undefined;
   const [editing, setEditing] = useState(false);

@@ -59,6 +59,7 @@
     ],
     "canDisableForeignKeyChecks": true,
     "dumpDisablesForeignKeyChecks": true,
+    "dumpMultiRowInserts": true,
     "locatesRowWithoutPrimaryKey": false,
     "createDatabaseOptions": [
       { "key": "charset", "default": "utf8mb4" },
@@ -190,6 +191,7 @@
       "dump_sql"
     ],
     "canDisableForeignKeyChecks": false,
+    "dumpMultiRowInserts": true,
     "locatesRowWithoutPrimaryKey": true,
     "createDatabaseOptions": [
       { "key": "charset", "default": "UTF8" },
@@ -322,6 +324,7 @@
       "dump_sql"
     ],
     "canDisableForeignKeyChecks": true,
+    "dumpMultiRowInserts": true,
     "locatesRowWithoutPrimaryKey": false,
     "createDatabaseOptions": [{ "key": "collation", "default": "" }],
     "alterTableAttributes": ["column_type", "column_nullable"],
@@ -433,6 +436,7 @@
     ],
     "canDisableForeignKeyChecks": true,
     "dumpDisablesForeignKeyChecks": true,
+    "dumpMultiRowInserts": true,
     "locatesRowWithoutPrimaryKey": true,
     "createDatabaseOptions": null,
     "alterTableAttributes": [],

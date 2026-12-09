@@ -781,11 +781,12 @@ describe("AuditLogPage paging, loading and context", () => {
     render(<AuditLogPage />);
     await screen.findByText("cmd-1");
 
+    // 翻页时后端不计数（skip_total 不带 total），这一页比已有总数推算的短，前端得重新计数
     vi.mocked(ListAuditLogs).mockImplementation((q) =>
       Promise.resolve(
         (q.offset >= 30
-          ? { items: [], total: 30 }
-          : { items: [log(2, { Command: "back-on-last-page" })], total: 30 }) as never
+          ? { items: [], total: q.skip_total ? undefined : 30 }
+          : { items: [log(2, { Command: "back-on-last-page" })], total: q.skip_total ? undefined : 30 }) as never
       )
     );
     await user.click(screen.getByRole("button", { name: "audit.lastPage" }));
@@ -793,6 +794,38 @@ describe("AuditLogPage paging, loading and context", () => {
     expect(await screen.findByText("back-on-last-page")).toBeInTheDocument();
     expect(lastQuery().offset).toBe(20);
     expect(screen.getByRole("textbox", { name: "audit.pageNumber" })).toHaveValue("2");
+  });
+
+  it("turns pages without recounting, and recounts when the conditions change or on refresh", async () => {
+    // 后端翻页时不计数：带 skip_total 的请求不返回 total
+    const pageOf = (q: audit_svc.Query) =>
+      Array.from({ length: q.limit }, (_, i) => log(q.offset + i + 1, { Command: `row-${q.offset + i + 1}` }));
+    vi.mocked(ListAuditLogs).mockImplementation((q) =>
+      Promise.resolve({ items: pageOf(q), total: q.skip_total ? undefined : 1234 } as never)
+    );
+    const user = userEvent.setup();
+    render(<AuditLogPage />);
+    await screen.findByText("row-1");
+    expect(lastQuery().skip_total).toBe(false);
+
+    await user.click(screen.getByRole("button", { name: "audit.nextPage" }));
+    expect(await screen.findByText("row-21")).toBeInTheDocument();
+    expect(lastQuery()).toMatchObject({ offset: 20, skip_total: true });
+    // 总数沿用第一次计数的结果：1234 条 / 每页 20 = 62 页
+    expect(screen.getByText("/ 62")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("combobox", { name: "audit.pageSize" }));
+    await user.click((await screen.findAllByRole("option", { name: "audit.perPage" }))[1]);
+    await waitFor(() => expect(lastQuery()).toMatchObject({ offset: 0, limit: 50, skip_total: true }));
+    expect(await screen.findByText("/ 25")).toBeInTheDocument();
+
+    await user.click(within(screen.getByText("row-1").closest("tr")!).getByRole("button", { name: "exec" }));
+    await waitFor(() => expect(lastQuery()).toMatchObject({ tool_name: "exec", skip_total: false }));
+
+    await user.click(screen.getByRole("button", { name: "audit.nextPage" }));
+    await waitFor(() => expect(lastQuery()).toMatchObject({ offset: 50, skip_total: true }));
+    await user.click(screen.getByRole("button", { name: "audit.refresh" }));
+    await waitFor(() => expect(lastQuery()).toMatchObject({ offset: 50, skip_total: false }));
   });
 
   it("changing the page size goes back to the first page", async () => {

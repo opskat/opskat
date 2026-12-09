@@ -46,13 +46,14 @@ function renderDialog(props: Partial<React.ComponentProps<typeof DumpSqlFileDial
         withData
         canDumpData
         canDisableForeignKeyChecks
+        canMultiRowInsert
         {...props}
       />
     </Root>
   );
 }
 
-/** 默认的导出选项(转储选中的表、驱动能关闭外键检查时)。 */
+/** 默认的导出选项(转储选中的表的结构和数据、驱动能关闭外键检查也能合并多行 INSERT 时)。 */
 const defaultOptions = {
   indexes: true,
   foreignKeys: true,
@@ -61,7 +62,11 @@ const defaultOptions = {
   triggers: false,
   drops: false,
   disableForeignKeyChecks: true,
+  multiRowInserts: true,
 };
+
+/** 仅结构时:没有行,也就不合并多行 INSERT。 */
+const structureOnlyOptions = { ...defaultOptions, multiRowInserts: false };
 
 const option = (key: string) => screen.getByRole("checkbox", { name: new RegExp(`query\\.${key}\\b`) });
 
@@ -118,7 +123,7 @@ describe("DumpSqlFileDialog", () => {
         tables: ["users"],
         whole: false,
         withData: false,
-        options: defaultOptions,
+        options: structureOnlyOptions,
         path: "/tmp/users.sql",
       })
     );
@@ -170,7 +175,7 @@ describe("DumpSqlFileDialog", () => {
         tables: [],
         whole: true,
         withData: false,
-        options: { ...defaultOptions, views: true, routines: true, triggers: true },
+        options: { ...structureOnlyOptions, views: true, routines: true, triggers: true },
         path: "/tmp/sales.sql",
       })
     );
@@ -244,6 +249,44 @@ describe("DumpSqlFileDialog", () => {
       7,
       expect.objectContaining({ options: { ...defaultOptions, foreignKeys: false, disableForeignKeyChecks: false } })
     );
+  });
+
+  it("multi-row INSERTs: checked by default with the hint on restore speed and continue-on-error, and can be turned off", async () => {
+    renderDialog();
+    expect(option("dumpSqlFileOptionMultiRowInserts")).toBeChecked();
+    expect(option("dumpSqlFileOptionMultiRowInserts")).toBeEnabled();
+    expect(screen.getByText("query.dumpSqlFileOptionMultiRowInsertsHint")).toBeInTheDocument();
+
+    await userEvent.click(option("dumpSqlFileOptionMultiRowInserts"));
+    expect(option("dumpSqlFileOptionMultiRowInserts")).not.toBeChecked();
+    await startDump();
+    expect(StartDumpSQLFile).toHaveBeenCalledWith(
+      7,
+      expect.objectContaining({ options: { ...defaultOptions, multiRowInserts: false } })
+    );
+  });
+
+  it("a driver that writes one INSERT per row: multi-row INSERTs are greyed out unchecked with the reason and not sent", async () => {
+    renderDialog({ canMultiRowInsert: false });
+    expect(option("dumpSqlFileOptionMultiRowInserts")).not.toBeChecked();
+    expect(option("dumpSqlFileOptionMultiRowInserts")).toBeDisabled();
+    expect(screen.getByText("query.dumpSqlFileNoMultiRowInsertsHint")).toBeInTheDocument();
+
+    await startDump();
+    expect(StartDumpSQLFile).toHaveBeenCalledWith(
+      7,
+      expect.objectContaining({ options: { ...defaultOptions, multiRowInserts: false } })
+    );
+  });
+
+  it("structure only: multi-row INSERTs are greyed out unchecked, and come back checked with the data", async () => {
+    renderDialog({ withData: false });
+    expect(option("dumpSqlFileOptionMultiRowInserts")).not.toBeChecked();
+    expect(option("dumpSqlFileOptionMultiRowInserts")).toBeDisabled();
+
+    await userEvent.click(option("dumpSqlFileOptionData"));
+    expect(option("dumpSqlFileOptionMultiRowInserts")).toBeChecked();
+    expect(option("dumpSqlFileOptionMultiRowInserts")).toBeEnabled();
   });
 
   it("the note switches to the warning about the drop section when DROP statements are on", async () => {

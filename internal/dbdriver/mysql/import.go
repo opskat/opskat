@@ -42,6 +42,9 @@ func isBinaryType(columnType string) bool {
 	return false
 }
 
+// MaxInsertRows：多行 INSERT 没有行数上限，只受 max_allowed_packet 限制（转储每条不超过 1 MiB 字符）。
+func (dialect) MaxInsertRows() int { return 0 }
+
 func (dialect) ImportInsertSQL(ins sqldb.ImportInsert) []string {
 	switch ins.Conflict {
 	case sqldb.ConflictSkip:

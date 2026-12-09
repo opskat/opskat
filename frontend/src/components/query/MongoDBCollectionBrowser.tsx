@@ -13,16 +13,12 @@ interface MongoDBCollectionBrowserProps {
 
 export function MongoDBCollectionBrowser({ tabId, assetId }: MongoDBCollectionBrowserProps) {
   const { t } = useTranslation();
-  const {
-    mongoStates,
-    loadMongoDatabases,
-    loadMongoCollections,
-    toggleMongoDbExpand,
-    openCollectionTab,
-    openMongoQueryTab,
-  } = useQueryStore();
-
-  const mongoState = mongoStates[tabId];
+  const mongoState = useQueryStore((s) => s.mongoStates[tabId]);
+  const loadMongoDatabases = useQueryStore((s) => s.loadMongoDatabases);
+  const loadMongoCollections = useQueryStore((s) => s.loadMongoCollections);
+  const toggleMongoDbExpand = useQueryStore((s) => s.toggleMongoDbExpand);
+  const openCollectionTab = useQueryStore((s) => s.openCollectionTab);
+  const openMongoQueryTab = useQueryStore((s) => s.openMongoQueryTab);
   const loadingDbs = !!mongoState?.loadingDbs;
   const [loadingCollections, setLoadingCollections] = useState<Set<string>>(new Set());
   const [filter, setFilter] = useState("");

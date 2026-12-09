@@ -1,5 +1,5 @@
-import { act, render } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { act, fireEvent, render, screen } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
 import { useTerminalStore } from "../stores/terminalStore";
 import { profiled } from "./renderCount";
@@ -50,5 +50,81 @@ describe("App render isolation", () => {
       });
     });
     expect(counter.commits).toBe(before);
+  });
+
+  describe("asset tree sidebar drag", () => {
+    beforeEach(() => {
+      localStorage.clear();
+    });
+
+    async function renderAndGrabHandle() {
+      const { tree, counter } = profiled(<App />);
+      await act(async () => {
+        render(tree);
+      });
+      const wrapper = screen.getByTestId("asset-tree").parentElement as HTMLElement;
+      const handle = wrapper.querySelector(".cursor-col-resize") as HTMLElement;
+      return { counter, wrapper, handle };
+    }
+
+    async function drag(handle: HTMLElement, fromX: number, moves: number[]) {
+      await act(async () => {
+        fireEvent.mouseDown(handle, { clientX: fromX });
+      });
+      for (const x of moves) {
+        await act(async () => {
+          document.dispatchEvent(new MouseEvent("mousemove", { clientX: x }));
+        });
+      }
+      await act(async () => {
+        document.dispatchEvent(new MouseEvent("mouseup"));
+      });
+    }
+
+    it("does not re-render App on every mousemove while dragging", async () => {
+      const { counter, handle } = await renderAndGrabHandle();
+      async function commitsDuring(moves: number[]) {
+        const before = counter.commits;
+        await drag(handle, 300, moves);
+        return counter.commits - before;
+      }
+      // 先拖一次预热：首次按下会让 Provider 等外层组件各提交一次，与拖拽本身无关。
+      await commitsDuring([301]);
+
+      const oneMove = await commitsDuring([301]);
+      // 60 次 mousemove：每次右移 1px，保持在 160–480 区间内。
+      const sixtyMoves = await commitsDuring(Array.from({ length: 60 }, (_, i) => 301 + i));
+
+      // 拖拽只在开始/结束时提交（切换拖拽遮罩、同步最终宽度），不随 mousemove 次数增长。
+      expect(sixtyMoves).toBe(oneMove);
+    });
+
+    it("clamps the dragged width to 160–480 and persists it on release", async () => {
+      const { wrapper, handle } = await renderAndGrabHandle();
+      expect(wrapper.style.width).toBe("224px");
+
+      await drag(handle, 300, [900]);
+      expect(wrapper.style.width).toBe("480px");
+      expect(localStorage.getItem("asset_tree_width")).toBe("480");
+
+      await drag(handle, 300, [-500]);
+      expect(wrapper.style.width).toBe("160px");
+      expect(localStorage.getItem("asset_tree_width")).toBe("160");
+    });
+
+    it("does not animate width while dragging", async () => {
+      const { wrapper, handle } = await renderAndGrabHandle();
+      expect(wrapper.className).toContain("transition-[width]");
+
+      await act(async () => {
+        fireEvent.mouseDown(handle, { clientX: 300 });
+      });
+      expect(wrapper.className).not.toContain("transition-[width]");
+
+      await act(async () => {
+        document.dispatchEvent(new MouseEvent("mouseup"));
+      });
+      expect(wrapper.className).toContain("transition-[width]");
+    });
   });
 });

@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/opskat/opskat/internal/pkg/dirsync"
@@ -372,7 +373,7 @@ func (s *Service) ReadFile(sessionID, remotePath string) ([]byte, *RemoteFileInf
 		}
 	}()
 
-	data, err := io.ReadAll(io.LimitReader(remoteFile, limit+1))
+	data, err := readRemoteFile(remoteFile, info.Size, limit)
 	if err != nil {
 		return nil, nil, fmt.Errorf("读取远程文件失败: %w", err)
 	}
@@ -383,6 +384,28 @@ func (s *Service) ReadFile(sessionID, remotePath string) ([]byte, *RemoteFileInf
 	sum := sha256.Sum256(data)
 	info.SHA256 = fmt.Sprintf("%x", sum[:])
 	return data, info, nil
+}
+
+// readRemoteFile 读出 f 的全部内容，至多 limit+1 字节（多出的那 1 字节让调用方判断超限）。
+//
+// 按 stat 得到的 size 一次给足缓冲区（多 1 字节用来发现 stat 之后文件变长），pkg/sftp 会把这一次
+// 读拆成多个同时在途的请求；io.ReadAll 从 512 字节起逐步扩容，前 32KB 就是十几次一问一答。
+// 缓冲区读满说明文件变长了，剩下的部分照旧读到 limit+1 为止。
+func readRemoteFile(f io.Reader, size, limit int64) ([]byte, error) {
+	buf := make([]byte, min(size, limit)+1)
+	n, err := io.ReadFull(f, buf)
+	switch {
+	case err == nil:
+		rest, err := io.ReadAll(io.LimitReader(f, limit+1-int64(n)))
+		if err != nil {
+			return nil, err
+		}
+		return append(buf[:n], rest...), nil
+	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
+		return buf[:n], nil
+	default:
+		return nil, err
+	}
 }
 
 // WriteFile 原子替换远程文件内容。
@@ -662,33 +685,81 @@ func (s *Service) Remove(sessionID, path string) error {
 	return sftpClient.Remove(path)
 }
 
-// RemoveDir 递归删除目录
-func (s *Service) RemoveDir(sessionID, path string) error {
+// RemoveDir 递归删除目录。ctx 取消（含应用退出）时不再发起新的删除。
+func (s *Service) RemoveDir(ctx context.Context, sessionID, path string) error {
 	sftpClient, err := s.getSFTPClient(sessionID)
 	if err != nil {
 		return err
 	}
-	return s.removeDirRecursive(sftpClient, path)
+	return s.removeDirRecursive(ctx, sftpClient, path)
 }
 
-func (s *Service) removeDirRecursive(client *sftp.Client, path string) error {
-	entries, err := client.ReadDir(path)
-	if err != nil {
-		return err
+// removeDirRecursive 并发删除一棵目录树（runTreeTasks）：每个条目一次往返，串行时大目录要等上
+// 几十分钟。严格后序 —— 目录只在它的子项全部删除成功后才删除，任一子项失败则它和它的祖先都保留。
+// ReadDir 给出的是条目自身的属性（不跟随符号链接），指向目录的符号链接按普通条目 Remove，
+// 只删链接本身。
+func (s *Service) removeDirRecursive(ctx context.Context, client *sftp.Client, path string) error {
+	return runTreeTasks(ctx, removeTreeDir(client, &removalDir{path: path}))
+}
+
+// removalDir 是一个待删目录，remaining 是它还没删完的子项数；删掉最后一个子项的任务接着删它。
+type removalDir struct {
+	path      string
+	parent    *removalDir
+	remaining atomic.Int64
+}
+
+func removeTreeDir(client *sftp.Client, dir *removalDir) treeTask {
+	return func(ctx context.Context, spawn func(treeTask)) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		entries, err := client.ReadDir(dir.path)
+		if err != nil {
+			return err
+		}
+		if len(entries) == 0 {
+			return removeEmptiedDirs(ctx, client, dir)
+		}
+		dir.remaining.Store(int64(len(entries)))
+		for _, entry := range entries {
+			fullPath := dir.path + "/" + entry.Name()
+			if entry.IsDir() {
+				spawn(removeTreeDir(client, &removalDir{path: fullPath, parent: dir}))
+				continue
+			}
+			spawn(func(ctx context.Context, _ func(treeTask)) error {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				if err := client.Remove(fullPath); err != nil {
+					return err
+				}
+				if dir.remaining.Add(-1) == 0 {
+					return removeEmptiedDirs(ctx, client, dir)
+				}
+				return nil
+			})
+		}
+		return nil
 	}
-	for _, entry := range entries {
-		fullPath := path + "/" + entry.Name()
-		if entry.IsDir() {
-			if err := s.removeDirRecursive(client, fullPath); err != nil {
-				return err
-			}
-		} else {
-			if err := client.Remove(fullPath); err != nil {
-				return err
-			}
+}
+
+// removeEmptiedDirs 删除已清空的 dir；它若是父目录最后一个子项，接着删父目录，依次向上。
+func removeEmptiedDirs(ctx context.Context, client *sftp.Client, dir *removalDir) error {
+	for dir != nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := client.RemoveDirectory(dir.path); err != nil {
+			return err
+		}
+		dir = dir.parent
+		if dir != nil && dir.remaining.Add(-1) != 0 {
+			return nil
 		}
 	}
-	return client.RemoveDirectory(path)
+	return nil
 }
 
 // remoteTarget 描述上传目标路径当前的状态，决定用哪条写入路径。

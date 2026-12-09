@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect, useMemo, memo, useCallback, useDeferredValue } from "react";
+import { useState, useRef, useEffect, useMemo, memo, useCallback } from "react";
 import { useShallow } from "zustand/shallow";
 import {
   Loader2,
@@ -16,10 +16,6 @@ import {
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { notifyCopied } from "@/lib/notify";
-import Markdown, { type Options } from "react-markdown";
-import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
-import { markdownComponents, markdownUrlTransform } from "@/components/MarkdownLink";
-import remarkGfm from "remark-gfm";
 import {
   Button,
   ScrollArea,
@@ -52,37 +48,8 @@ import { RetryBanner } from "@/components/ai/RetryBanner";
 import { ApprovalBlock } from "@/components/approval/ApprovalBlock";
 import { AISetupWizard } from "@/components/ai/AISetupWizard";
 import { CompactContext, useCompact } from "@/components/ai/AIChatContentContext";
+import { MarkdownContent } from "@/components/ai/MarkdownContent";
 
-// 常量化 Markdown 插件数组，避免每次渲染创建新引用导致 Markdown 重解析
-const mdRemarkPlugins = [remarkGfm];
-const mdSanitizeSchema = {
-  ...defaultSchema,
-  protocols: {
-    ...defaultSchema.protocols,
-    href: [...(defaultSchema.protocols?.href ?? ["http", "https", "mailto"]), "opsctl"],
-  },
-};
-const mdRehypePlugins: NonNullable<Options["rehypePlugins"]> = [[rehypeSanitize, mdSanitizeSchema]];
-
-// 流式输出时整段 markdown 会按 RAF 频率重新塞进 <Markdown>。
-// react-markdown 是同步主线程解析，长文本下会直接卡住键盘 IME。
-// 这里加两层保护：
-//   1. memo 让"内容没变"的历史 block 一次也不重渲染（参数 content 是稳定字符串引用）。
-//   2. useDeferredValue 让正在增长的最后一个 block 在主线程有更高优先级任务（按键）时
-//      自动让位，等空闲帧再渲染——React 19 并发渲染会自然兜住延迟。
-const MarkdownContent = memo(function MarkdownContent({ content }: { content: string }) {
-  const deferred = useDeferredValue(content);
-  return (
-    <Markdown
-      remarkPlugins={mdRemarkPlugins}
-      rehypePlugins={mdRehypePlugins}
-      urlTransform={markdownUrlTransform}
-      components={markdownComponents}
-    >
-      {deferred}
-    </Markdown>
-  );
-});
 // 统一助手消息选中态样式，避免不同气泡的选区反馈不一致。
 const messageSelectionClass = "select-text selection:bg-primary/25 selection:text-foreground";
 
@@ -995,7 +962,7 @@ export const AssistantMessage = memo(function AssistantMessage({
       <div
         className={`rounded-xl rounded-bl-sm bg-muted px-3.5 py-2.5 max-w-[95%] min-w-0 overflow-hidden break-words prose prose-sm dark:prose-invert max-w-none prose-p:my-1 prose-pre:my-1 prose-pre:overflow-x-auto shadow-sm ${messageSelectionClass}`}
       >
-        <MarkdownContent content={msg.content} />
+        <MarkdownContent content={msg.content} streaming={msg.streaming} />
         {msg.streaming && <Loader2 className="h-3 w-3 animate-spin inline-block ml-1" />}
       </div>
       <AssistantToolbar msg={msg} index={index} sending={sending} onRegenerate={onRegenerate} />
@@ -1033,7 +1000,8 @@ const BubbleSegment = memo(function BubbleSegment({
             key={idx}
             className="prose prose-sm dark:prose-invert max-w-none prose-p:my-1 prose-pre:my-1 overflow-x-auto break-words"
           >
-            <MarkdownContent content={block.content} />
+            {/* 流式文本只会追加到最后一个 block（aiStore appendText） */}
+            <MarkdownContent content={block.content} streaming={streaming && idx === blocks.length - 1} />
           </div>
         ) : block.type === "thinking" ? (
           <ThinkingBlock key={idx} block={block} />

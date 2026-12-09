@@ -79,8 +79,10 @@ function formatResult(parsed: RedisResult): string {
 
 export function RedisKeyDetail({ tabId }: RedisKeyDetailProps) {
   const { t } = useTranslation();
-  const { redisStates, removeKey, loadDbKeyCounts, selectKey } = useQueryStore();
-  const state = redisStates[tabId];
+  const state = useQueryStore((s) => s.redisStates[tabId]);
+  const removeKey = useQueryStore((s) => s.removeKey);
+  const loadDbKeyCounts = useQueryStore((s) => s.loadDbKeyCounts);
+  const selectKey = useQueryStore((s) => s.selectKey);
   const tab = useTabStore((s) => s.tabs.find((tb) => tb.id === tabId));
   const tabMeta = tab?.meta as QueryTabMeta | undefined;
   const isCluster = tabMeta?.redisMode === "cluster";

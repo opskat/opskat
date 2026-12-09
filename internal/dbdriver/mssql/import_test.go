@@ -285,6 +285,32 @@ func TestImportExtendedInsertStaysWithinTheRowLimitForSQLServer(t *testing.T) {
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
+// 转储合并多行 INSERT（SQL Server 声明了）也守 1000 行的上限；值与每行一条时一样带 N 前缀。
+func TestMultiRowInsertsStayWithinTheRowLimitForSQLServer(t *testing.T) {
+	assert.True(t, descriptor.DumpMultiRowInserts)
+	session, mock := newMock(t)
+	expectColumns(mock, "dbo", "users", [2]string{"name", "nvarchar"})
+	writer, err := session.PrepareRowStatements(context.Background(), "appdb", "dbo.users")
+	require.NoError(t, err)
+	multi, ok := writer.(dbdriver.MultiRowInsertWriter)
+	require.True(t, ok)
+	rows := make([]map[string]any, 2001)
+	for i := range rows {
+		rows[i] = map[string]any{"name": "中"}
+	}
+
+	statements, err := multi.MultiRowInsertStatements(dbdriver.RowStatementsRequest{
+		Kind: dbdriver.RowInsert, Columns: []string{"name"}, Rows: rows, OmitDatabase: true,
+	}, 1<<20)
+	require.NoError(t, err)
+	require.Len(t, statements, 3)
+	for i, want := range []int{1000, 1000, 1} {
+		assert.Equal(t, want, strings.Count(statements[i], "(N'中')"), "statement %d", i)
+	}
+	assert.True(t, strings.HasPrefix(statements[2], "INSERT INTO [dbo].[users] ([name]) VALUES (N'中');"))
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
 // 打开表时按 SQL Server 的类型系统给出列的类别：image 是二进制，smalldatetime 是日期时间。
 func TestOpenTableReportsColumnCategoriesForSQLServer(t *testing.T) {
 	session, mock := newMock(t)

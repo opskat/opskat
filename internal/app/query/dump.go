@@ -65,7 +65,7 @@ type DumpSQLFileRequest struct {
 	// WithData 为真时是「结构和数据」，否则是「仅结构」。
 	WithData bool `json:"withData"`
 	// Options 是对话框里其余的导出选项。视图、函数与过程、触发器只在 Whole 时可选；关闭外键检查要驱动声明了
-	// DumpDisablesForeignKeyChecks，且包含外键。
+	// DumpDisablesForeignKeyChecks，且包含外键；合并多行 INSERT 在驱动没有声明 DumpMultiRowInserts 时照旧每行一条。
 	Options dbdriver.DumpOptions `json:"options"`
 	// Path 是本机上要写的文件（SelectDumpFile 选出的）。
 	Path string `json:"path"`
@@ -177,7 +177,7 @@ func (q *Query) StartDumpSQLFile(assetID int64, request DumpSQLFileRequest) (str
 		zap.String("schema", request.Schema), zap.Bool("withData", request.WithData),
 		zap.Bool("indexes", request.Options.Indexes), zap.Bool("foreignKeys", request.Options.ForeignKeys), zap.Bool("views", request.Options.Views),
 		zap.Bool("routines", request.Options.Routines), zap.Bool("triggers", request.Options.Triggers), zap.Bool("drops", request.Options.Drops),
-		zap.Bool("disableForeignKeyChecks", request.Options.DisableForeignKeyChecks))
+		zap.Bool("disableForeignKeyChecks", request.Options.DisableForeignKeyChecks), zap.Bool("multiRowInserts", request.Options.MultiRowInserts))
 	go q.dumpSQLFile(runCtx, dumpID, log, panel, request.Path, dbdriver.DumpRequest{
 		Database: panel.database, Schema: request.Schema, Tables: request.Tables, WithData: request.WithData, Whole: request.Whole,
 		Options: request.Options,

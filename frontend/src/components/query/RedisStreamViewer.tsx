@@ -26,8 +26,9 @@ export function RedisStreamViewer({
   tabId: string;
   t: (key: string, opts?: Record<string, unknown>) => string;
 }) {
-  const { loadMoreValues, redisStates, selectKey } = useQueryStore();
-  const state = redisStates[tabId];
+  const loadMoreValues = useQueryStore((s) => s.loadMoreValues);
+  const state = useQueryStore((s) => s.redisStates[tabId]);
+  const selectKey = useQueryStore((s) => s.selectKey);
   const tab = useTabStore((s) => s.tabs.find((tb) => tb.id === tabId));
   const tabMeta = tab?.meta as QueryTabMeta | undefined;
   const entries = (info.value as RedisStreamEntry[]) || [];

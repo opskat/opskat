@@ -84,12 +84,13 @@ export function resolveTimeRange(range: AuditTimeRange, nowMs = Date.now()): { s
   return { start: preset ? Math.floor(nowMs / 1000) - preset.seconds : 0, end: 0 };
 }
 
-/** 组装后端查询 */
+/** 组装后端查询；skipTotal：已有这组条件的总数，后端只取这一页、不计数 */
 export function buildAuditQuery(
   f: AuditFilters,
   range: AuditTimeRange,
   page: number,
   pageSize: number,
+  skipTotal = false,
   nowMs = Date.now()
 ): audit_svc.Query {
   const { start, end } = resolveTimeRange(range, nowMs);
@@ -106,6 +107,7 @@ export function buildAuditQuery(
     end_time: end,
     offset: page * pageSize,
     limit: pageSize,
+    skip_total: skipTotal,
   });
 }
 

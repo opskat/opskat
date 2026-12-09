@@ -72,6 +72,8 @@ export function useResizeHandle({
       const startSize = clamp(currentSize ?? sizeRef.current, minSize, maxSize);
       const target = targetRefRef.current?.current ?? null;
       const styleProp = axis === "x" ? "width" : "height";
+      // React 上次提交的内联尺寸：拖拽结束时还原它，把元素交还给 React。
+      const committedStyle = target?.style[styleProp] ?? "";
 
       let pending = startSize;
       let rafId: number | null = null;
@@ -104,9 +106,10 @@ export function useResizeHandle({
         setIsResizing(false);
         document.removeEventListener("mousemove", onMouseMove);
         document.removeEventListener("mouseup", onMouseUp);
-        // 拖拽结束，把最终值同步进 state —— 取消拖拽中 DOM 的 inline 覆盖，让 React 重新掌管
+        // 拖拽结束，把最终值同步进 state —— 还原 React 提交过的内联值，让 React 重新掌管。
+        // 不能清空：尺寸没变（按下即松开）时 React 不会重写这条样式，元素会丢掉尺寸。
         if (target) {
-          target.style[styleProp] = "";
+          target.style[styleProp] = committedStyle;
           setSize(pending);
         }
         if (storageKey) {

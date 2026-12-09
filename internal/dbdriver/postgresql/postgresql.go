@@ -31,6 +31,8 @@ var descriptor = dbdriver.Descriptor{
 		dbdriver.CapGridEdit, dbdriver.CapCreateTable, dbdriver.CapAlterTable, dbdriver.CapDropTable, dbdriver.CapTruncateTable,
 		dbdriver.CapImport, dbdriver.CapExportSQL, dbdriver.CapCopySQL, dbdriver.CapReadOnly, dbdriver.CapRunSQLFile, dbdriver.CapDumpSQL,
 	},
+	// 转储能把行合并成多行 INSERT（见 import.go 的 MaxInsertRows）。
+	DumpMultiRowInserts: sqldb.InsertsMultipleRows(dialect{}),
 	// 没有主键的表按 (tableoid, ctid) 定位单行。
 	LocatesRowWithoutPrimaryKey: true,
 	// 排序规则默认留空：不写 LC_COLLATE / LC_CTYPE，沿用模板库的（写死的值与模板库的拼写不一致时

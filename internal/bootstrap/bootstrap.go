@@ -108,8 +108,13 @@ func masterKeyOpts(opts Options, dataDir string) credential_svc.MasterKeyOptions
 // SQLiteDSN 返回主库 opskat.db 的连接串。桌面端与 opsctl 是两个进程，会同时写这个文件：
 // 事务一开始就取写锁（_txlock=immediate），"检查再写入"因此在跨进程之间串行；
 // 拿不到锁时最多等 busy_timeout，而不是立刻报 database is locked。
+//
+// WAL：读不挡写、写不挡读，一方读审计页时另一方的写入不必等它读完（回滚日志下 opsctl 在
+// 桌面端写库时 p95 要等近 1 秒）。synchronous 保持默认 FULL，不拿断电时最后几笔提交换速度。
+// journal_size_limit 让检查点后的 -wal 文件截回上限以内，长期有读者时不会一直涨。
+// WAL 依赖共享内存（-shm），数据目录不能放在网络文件系统上。
 func SQLiteDSN(path string) string {
-	return path + "?_txlock=immediate&_pragma=busy_timeout(10000)"
+	return path + "?_txlock=immediate&_pragma=busy_timeout(10000)&_pragma=journal_mode(WAL)&_pragma=journal_size_limit(33554432)"
 }
 
 // Init 初始化数据库、凭证服务、注册 Repository、运行迁移

@@ -72,15 +72,37 @@ export interface AuditLogsResult {
 
 const EMPTY_LOGS: AuditLogsResult = { items: [], total: 0 };
 
-/** 审计记录分页查询 */
+/**
+ * 审计记录分页查询。只翻页、改页大小时沿用这组条件已有的总数，后端不再计数（大表上 COUNT
+ * 往往比取一页慢得多）；筛选或时间范围变了、刷新或重试时重新计数。
+ */
 export function useAuditLogs(filters: AuditFilters, range: AuditTimeRange, page: number, pageSize: number) {
-  const key = JSON.stringify([filters, range, page, pageSize]);
-  return useLatestFetch<AuditLogsResult>(
-    key,
-    () =>
-      ListAuditLogs(buildAuditQuery(filters, range, page, pageSize)).then((r) => ({ items: r.items, total: r.total })),
+  const countKey = JSON.stringify([filters, range]);
+  // 已有的总数及它属于哪组条件
+  const counted = useRef<{ key: string; total: number } | null>(null);
+  const logs = useLatestFetch<AuditLogsResult>(
+    JSON.stringify([countKey, page, pageSize]),
+    async () => {
+      const known = counted.current?.key === countKey ? counted.current.total : null;
+      if (known !== null) {
+        const r = await ListAuditLogs(buildAuditQuery(filters, range, page, pageSize, true));
+        // 相对时间范围每次按当前时刻换算，旧记录滑出窗口后这一页会比已有总数推算的短：总数过时了，重新计数
+        if (r.items.length >= Math.min(pageSize, known - page * pageSize)) return { items: r.items, total: known };
+      }
+      const r = await ListAuditLogs(buildAuditQuery(filters, range, page, pageSize));
+      // 计数的请求总带 total
+      const total = r.total!;
+      counted.current = { key: countKey, total };
+      return { items: r.items, total };
+    },
     EMPTY_LOGS
   );
+  const { reload: refetch } = logs;
+  const reload = useCallback(() => {
+    counted.current = null;
+    refetch();
+  }, [refetch]);
+  return { ...logs, reload };
 }
 
 export interface AuditFacets {
