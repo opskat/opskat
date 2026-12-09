@@ -65,6 +65,12 @@ type DumpOptions struct {
 	// DisableForeignKeyChecks：文件开头关闭外键检查、结尾恢复（DumpFileScript.DisableForeignKeyChecks /
 	// EnableForeignKeyChecks）。只有声明了 Descriptor.DumpDisablesForeignKeyChecks 的驱动给出这两段语句。
 	DisableForeignKeyChecks bool `json:"disableForeignKeyChecks"`
+	// MultiRowInserts：表的行合并成多行 INSERT（INSERT INTO t (列) VALUES (…), (…);）：一块（dumpChunkRows 行）
+	// 写成尽量少的几条，每条不超过 DumpInsertSize 个字符，运行文件还原时少很多次往返与提交。值的写法与每行一条
+	// 时一字不差。只换行的写法，不增减内容：备好的 writer 能合并（MultiRowInsertWriter，驱动描述声明了
+	// Descriptor.DumpMultiRowInserts）时才合并，否则照旧每行一条；会话自己写行的表（TableStatementSource）
+	// 也是每行一条。
+	MultiRowInserts bool `json:"multiRowInserts"`
 }
 
 // DumpHeader 是转储文件注释头里写的来源：OpsKat 版本、资产名与生成时间（库名、schema 与内容取自
@@ -227,12 +233,18 @@ type DumpSource interface {
 	TableRowSource
 }
 
-// dumpChunkRows 是一块数据的行数：按块生成 INSERT、报进度、写批分隔符。
+// dumpChunkRows 是一块数据的行数：按块生成 INSERT、报进度、写批分隔符。合并多行 INSERT 时一条也不跨块，
+// 至多这么多行。
 const dumpChunkRows = 500
+
+// DumpInsertSize 是合并多行 INSERT（DumpOptions.MultiRowInserts）时一条语句的字符数（UTF-16 码元）上限，
+// 与导入合并多行的默认上限一样是 1 MiB；一行本身就超过时单独成一条。
+const DumpInsertSize = 1 << 20
 
 // Dump 是转储的编排，各驱动的 Session.Dump 用它：依次写出注释头（含所选的导出选项）、方言的文件开头（勾了
 // 「关闭外键检查」时接着关闭）、删除段（勾了「写入删除语句」时，见 dropSection）、类型、每张表（注释分隔行、
-// 定义；结构和数据时接着是它的全部行，每行一条与「复制为 INSERT」一样的 INSERT，只写方言给出的列；表名不带
+// 定义；结构和数据时接着是它的全部行，每行一条与「复制为 INSERT」一样的 INSERT——勾了「合并多行 INSERT」且
+// writer 能合并时是合并了多行的，见 DumpOptions.MultiRowInserts——只写方言给出的列；表名不带
 // 库名，文件导入哪个库数据就写进哪个库）、全部表之后的外键（勾了「包含外键」时）、视图与整库或整个 schema
 // 时的函数和过程（同一段，只有定义，按依赖顺序，见 DumpObjectScript.Dependencies）、整库或整个 schema 时的
 // 触发器（在所有数据之后，导入数据时不会触发它们；视图、函数与过程、触发器各自勾了时才有）、数据之后的收尾、
@@ -708,7 +720,7 @@ func (d *dump) rows(table string, script *DumpObjectScript) (written int64, err 
 		if len(chunk) == 0 {
 			return nil
 		}
-		statements, err := InsertStatements(writer, RowStatementsRequest{
+		statements, err := d.insertStatements(writer, RowStatementsRequest{
 			Kind: RowInsert, Columns: columns, OmitDatabase: true, InsertModifier: script.InsertModifier,
 		}, chunk)
 		if err != nil {
@@ -800,11 +812,37 @@ func rowMap(columns []string, values []any) map[string]any {
 	return row
 }
 
+// insertStatements 生成转储里一块行的 INSERT：勾了「合并多行 INSERT」且 writer 能合并时合并成多行的，否则每行
+// 一条（InsertStatements）。行一样经 JSON 往返（sentRows）。
+func (d *dump) insertStatements(writer RowStatementWriter, req RowStatementsRequest, rows []map[string]any) ([]string, error) {
+	multi, ok := writer.(MultiRowInsertWriter)
+	if !d.req.Options.MultiRowInserts || !ok {
+		return InsertStatements(writer, req, rows)
+	}
+	sent, err := sentRows(rows)
+	if err != nil {
+		return nil, err
+	}
+	req.Rows = sent
+	return multi.MultiRowInsertStatements(req, DumpInsertSize)
+}
+
 // InsertStatements 生成转储里一块行的 INSERT（req 是除了行之外的请求，rows 是游标读出的样子，会被改写）。行先
 // 转成前端拿到再带回来的样子（经 JSON：nil、字符串、数字、布尔），语句才与「复制为 INSERT」对这些行给出的一字
 // 不差；二进制的值（见 binaryValue）、整数（见 ExactNumbers）与 JSON 写不出的浮点数（见 nonFiniteText）除外。
 // 自己读行的 TableStatementSource 用它写出与转储经游标、writer 写出的一样的语句。
 func InsertStatements(writer RowStatementWriter, req RowStatementsRequest, rows []map[string]any) ([]string, error) {
+	sent, err := sentRows(rows)
+	if err != nil {
+		return nil, err
+	}
+	req.Rows = sent
+	return writer.RowStatements(req)
+}
+
+// sentRows 是游标读出的行（会被改写）交给 writer 的样子：经 JSON 往返成前端拿到再带回的值，二进制、整数与
+// JSON 写不出的浮点数除外（见 InsertStatements）。
+func sentRows(rows []map[string]any) ([]map[string]any, error) {
 	for _, row := range rows {
 		for column, value := range row {
 			if text, ok := nonFiniteText(value); ok {
@@ -833,8 +871,7 @@ func InsertStatements(writer RowStatementWriter, req RowStatementsRequest, rows 
 			}
 		}
 	}
-	req.Rows = sent
-	return writer.RowStatements(req)
+	return sent, nil
 }
 
 // ExactNumbers 把经 JSON（json.Decoder.UseNumber）解出的数字（json.Number，列表里的也是）换回 writer 认得的

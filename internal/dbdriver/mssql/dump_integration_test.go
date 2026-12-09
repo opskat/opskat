@@ -77,8 +77,15 @@ var structureOptions = dbdriver.DumpOptions{Indexes: true, ForeignKeys: true, Vi
 
 // 往返：把样例库整库转储（结构和数据），在另一个名字的空库（预先建好 sales schema）上运行这个文件，两边的列、
 // 约束、索引、外键、IDENTITY 的当前值、视图 / 函数 / 过程 / 触发器的原文与状态、每张表的行数与数据校验和都一样，
-// 两边再插一行得到的 IDENTITY 值也一样。
+// 两边再插一行得到的 IDENTITY 值也一样。每行一条 INSERT 与合并多行 INSERT（在 IDENTITY_INSERT 的开关之间）还原出的
+// 都一样。
 func TestIntegrationDumpRestoresIntoAnotherDatabase(t *testing.T) {
+	for name, multiRow := range map[string]bool{"one insert per row": false, "multi-row inserts": true} {
+		t.Run(name, func(t *testing.T) { restoreIntoAnotherDatabase(t, multiRow) })
+	}
+}
+
+func restoreIntoAnotherDatabase(t *testing.T, multiRow bool) {
 	master := openDDLDatabase(t, "master")
 	suffix := time.Now().UnixNano()
 	source, target := fmt.Sprintf("opskat_dump_src_%d", suffix), fmt.Sprintf("opskat_dump_dst_%d", suffix)
@@ -94,14 +101,21 @@ func TestIntegrationDumpRestoresIntoAnotherDatabase(t *testing.T) {
 
 	ctx := context.Background()
 	var file bytes.Buffer
+	options := structureOptions
+	options.MultiRowInserts = multiRow
 	dumped, err := newSession(sourceDB).Dump(ctx, dbdriver.DumpRequest{
-		Database: source, Whole: true, WithData: true, Writer: &file, Options: structureOptions,
+		Database: source, Whole: true, WithData: true, Writer: &file, Options: options,
 		Header: dbdriver.DumpHeader{Version: "test", Asset: "mssql", Time: time.Now()},
 	})
 	require.NoError(t, err)
 	assert.NotContains(t, file.String(), "DROP", "without the drop option the file has no drop statement at all")
 	assert.Equal(t, 8, dumped.Objects)
 	assert.EqualValues(t, 5, dumped.Rows)
+	inserts := 5
+	if multiRow {
+		inserts = 2
+	}
+	assert.Equal(t, inserts, strings.Count(file.String(), "\nINSERT INTO "), "one INSERT per row, or one per table")
 
 	result, err := newSession(targetDB).RunScript(ctx, dbdriver.ScriptRequest{
 		Database: target, Script: bytes.NewReader(file.Bytes()), Size: int64(file.Len()),

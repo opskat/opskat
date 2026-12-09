@@ -37,7 +37,9 @@ var capabilitySince = map[dbdriver.Capability]string{
 // files (dbdriver.CapRunSQLFile) and dumping them (dbdriver.CapDumpSQL) have wire
 // operations only since hostABI 1.1 (capabilitySince): an extension built for an
 // earlier hostABI whose driver declares either is refused, naming the extension
-// and the capability.
+// and the capability. Multi-row INSERTs in dumps (Descriptor.DumpMultiRowInserts)
+// have no wire operation at all — the forwarding row writer writes one INSERT per
+// row — so a driver declaring them is refused, naming it.
 func (dbDriversPoint) Check(v extension.ExtensionView) error {
 	var drivers []dbdriver.Descriptor
 	if err := decodeContribution(v, extwire.KeyDatabaseDrivers, &drivers); err != nil {
@@ -65,6 +67,10 @@ func (dbDriversPoint) Check(v extension.ExtensionView) error {
 		described[id] = struct{}{}
 		if !slices.Contains(m.Contributes.DatabaseDrivers, id) {
 			return fmt.Errorf("databaseDrivers[%s]: describe() provides database driver %q that manifest contributes.databaseDrivers does not declare", id, id)
+		}
+		if drv.DumpMultiRowInserts {
+			return fmt.Errorf("databaseDrivers[%s]: database driver %q declares dumpMultiRowInserts, which an extension driver cannot provide: the host forwards its rows one INSERT per row",
+				id, id)
 		}
 		if drv.UsesField(dbdriver.FieldKerberos) && !m.Permissions.Kerberos {
 			return fmt.Errorf("databaseDrivers[%s]: database driver %q declares the Kerberos field group (form field %q), which requires manifest permissions.kerberos",

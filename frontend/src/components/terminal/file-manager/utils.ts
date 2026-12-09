@@ -1,4 +1,5 @@
 import { sftp_svc } from "../../../../wailsjs/go/models";
+import { cachedDateTimeFormat } from "@/lib/formatDateTime";
 
 export const HANDLE_PX = 4;
 
@@ -9,12 +10,10 @@ export function formatBytes(bytes: number): string {
   return (bytes / Math.pow(1024, i)).toFixed(i > 0 ? 1 : 0) + " " + units[i];
 }
 
+const formatMonthDay = cachedDateTimeFormat({ month: "2-digit", day: "2-digit" });
+
 export function formatDate(timestamp: number): string {
-  const d = new Date(timestamp * 1000);
-  return d.toLocaleDateString(undefined, {
-    month: "2-digit",
-    day: "2-digit",
-  });
+  return formatMonthDay(new Date(timestamp * 1000));
 }
 
 export function normalizeRemotePath(basePath: string, nextPath: string): string {

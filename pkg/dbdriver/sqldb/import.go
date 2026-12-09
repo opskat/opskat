@@ -79,14 +79,21 @@ func (ins ImportInsert) OnConflictDoUpdate() string {
 // Values 是 "prefix (行) suffix;" 形式的 INSERT：每行一条，或按 MaxStatementSize（与 MaxRows）合并成
 // 多行（"prefix (行), (行)suffix;"）。一行本身就超过上限时单独成一条。长度按字符（UTF-16 码元）计。
 func (ins ImportInsert) Values(prefix, suffix string) []string {
-	tuples := make([]string, len(ins.Rows))
-	for i, row := range ins.Rows {
+	return valuesStatements(prefix, suffix, ins.Rows, ins.MaxStatementSize, ins.MaxRows)
+}
+
+// valuesStatements 是 "prefix (行) suffix;" 形式的 INSERT（rows 是各行已写好的字面量）：maxSize 不大于 0 时
+// 每行一条，否则按次序合并成 "prefix (行), (行)suffix;"，每条不超过 maxSize 个字符（UTF-16 码元）、maxRows
+// 大于 0 时也不超过这么多行；一行本身就超过 maxSize 时单独成一条。导入与转储的多行 INSERT 都用它。
+func valuesStatements(prefix, suffix string, rows [][]string, maxSize, maxRows int) []string {
+	tuples := make([]string, len(rows))
+	for i, row := range rows {
 		tuples[i] = "(" + strings.Join(row, ", ") + ")"
 	}
 	statement := func(chunk []string) string {
 		return prefix + " " + strings.Join(chunk, ", ") + suffix + ";"
 	}
-	if ins.MaxStatementSize <= 0 {
+	if maxSize <= 0 {
 		statements := make([]string, len(tuples))
 		for i, tuple := range tuples {
 			statements[i] = statement([]string{tuple})
@@ -103,7 +110,7 @@ func (ins ImportInsert) Values(prefix, suffix string) []string {
 		if len(chunk) > 0 {
 			grown += len(", ")
 		}
-		if len(chunk) > 0 && (fixed+grown > ins.MaxStatementSize || (ins.MaxRows > 0 && len(chunk) == ins.MaxRows)) {
+		if len(chunk) > 0 && (fixed+grown > maxSize || (maxRows > 0 && len(chunk) == maxRows)) {
 			statements = append(statements, statement(chunk))
 			chunk, grown = nil, utf16Len(tuple)
 		}

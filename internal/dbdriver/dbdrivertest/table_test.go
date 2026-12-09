@@ -453,6 +453,28 @@ func TestTableConformanceReportsBrokenBatches(t *testing.T) {
 	}
 }
 
+// 声明了合并多行 INSERT，备好的 writer 就得能合并：假驱动的 writer 只会每行一条，声明了它的假驱动不合格。
+func TestTableConformanceCatchesAMultiRowDeclarationWithoutAMergingWriter(t *testing.T) {
+	fake := NewFake()
+	fake.Desc.Capabilities = append(fake.Desc.Capabilities, dbdriver.CapExportSQL, dbdriver.CapViewDDL, dbdriver.CapDumpSQL)
+	assert.Empty(t, tableProblemsMatching(t, fake, "dumpMultiRowInserts"))
+
+	fake.Desc.DumpMultiRowInserts = true
+	assert.NotEmpty(t, tableProblemsMatching(t, fake, "dumpMultiRowInserts"))
+}
+
+// tableProblemsMatching 是假驱动的表一致性问题里提到 text 的那些。
+func tableProblemsMatching(t *testing.T, fake *Fake, text string) []string {
+	session := openFake(t, fake, &dbdriver.Config{Driver: "fakedb", Host: "h"})
+	var matching []string
+	for _, problem := range tableProblems(fake.Desc, session, "app", "users") {
+		if strings.Contains(problem, text) {
+			matching = append(matching, problem)
+		}
+	}
+	return matching
+}
+
 // 表格编辑的语句由假会话直接给出：新增、改动、删除各一组，每个一条一眼能与真实方言区分的语句，
 // 收到的请求原样记下，不执行任何语句；没声明 grid_edit 的假驱动拒绝，且什么也没记下。
 func TestFakeSessionGeneratesGridEditStatementsWithoutExecuting(t *testing.T) {

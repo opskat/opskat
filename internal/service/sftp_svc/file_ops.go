@@ -210,7 +210,7 @@ func (s *Service) Paste(ctx context.Context, req PasteRequest) error {
 		}
 		if req.Mode == "cut" {
 			if item.IsDir {
-				if err := s.removeDirRecursive(srcClient, item.Path); err != nil {
+				if err := s.removeDirRecursive(ctx, srcClient, item.Path); err != nil {
 					return fmt.Errorf("remove source directory %s: %w", item.Path, err)
 				}
 			} else if err := srcClient.Remove(item.Path); err != nil {
@@ -493,6 +493,9 @@ func copyRemoteFile(ctx context.Context, srcClient, dstClient remoteCopyClient, 
 	return nil
 }
 
+// copyRemoteDir 并发复制一棵目录树（runTreeTasks）：每个目录在列出其子项之前建好、只建一次
+// （MkdirAll，目标里已有的目录沿用），文件各自交给 copyRemoteFile，最多 transfer.Workers 个同时
+// 在复制。第一个失败的条目取消其余复制并作为返回值。
 func copyRemoteDir(ctx context.Context, srcClient, dstClient remoteCopyClient, srcDir, dstDir string) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
@@ -503,24 +506,42 @@ func copyRemoteDir(ctx context.Context, srcClient, dstClient remoteCopyClient, s
 	if info, err := srcClient.Stat(srcDir); err == nil {
 		_ = dstClient.Chmod(dstDir, info.Mode())
 	}
-	entries, err := srcClient.ReadDir(srcDir)
-	if err != nil {
-		return err
-	}
-	for _, entry := range entries {
-		srcPath := pathpkg.Join(srcDir, entry.Name())
-		dstPath := pathpkg.Join(dstDir, entry.Name())
-		if entry.IsDir() {
-			if err := copyRemoteDir(ctx, srcClient, dstClient, srcPath, dstPath); err != nil {
-				return err
-			}
-			continue
+	return runTreeTasks(ctx, copyTreeDir(srcClient, dstClient, srcDir, dstDir))
+}
+
+// copyTreeDir 列出 srcDir（对应的 dstDir 已建好）：子目录建好后在同一任务里接着列它，文件各派一个复制任务。
+func copyTreeDir(srcClient, dstClient remoteCopyClient, srcDir, dstDir string) treeTask {
+	return func(ctx context.Context, spawn func(treeTask)) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
 		}
-		if err := copyRemoteFile(ctx, srcClient, dstClient, srcPath, dstPath); err != nil {
+		entries, err := srcClient.ReadDir(srcDir)
+		if err != nil {
 			return err
 		}
+		for _, entry := range entries {
+			srcPath := pathpkg.Join(srcDir, entry.Name())
+			dstPath := pathpkg.Join(dstDir, entry.Name())
+			if !entry.IsDir() {
+				spawn(func(ctx context.Context, _ func(treeTask)) error {
+					return copyRemoteFile(ctx, srcClient, dstClient, srcPath, dstPath)
+				})
+				continue
+			}
+			spawn(func(ctx context.Context, spawn func(treeTask)) error {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				if err := dstClient.MkdirAll(dstPath); err != nil {
+					return err
+				}
+				// 条目是目录本身（ReadDir 不跟随符号链接），它的属性就是 Stat 会给出的，省一次往返。
+				_ = dstClient.Chmod(dstPath, entry.Mode())
+				return copyTreeDir(srcClient, dstClient, srcPath, dstPath)(ctx, spawn)
+			})
+		}
+		return nil
 	}
-	return nil
 }
 
 // countRemoteDir 递归统计目录下条目数与总大小。

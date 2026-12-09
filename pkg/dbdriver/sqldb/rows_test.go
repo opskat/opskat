@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/DATA-DOG/go-sqlmock"
@@ -312,4 +313,149 @@ func TestRowStatementsLetTheDialectWriteWholeInsertStatements(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.Equal(t, []string{"UPDATE <db>.<t> SET <memo> = 'x' WHERE <id> = '1' ONE ROW;"}, statements)
+}
+
+// multiRowDialect 能把几行写进一条 INSERT，每条最多 maxRows 行（0 表示不限）。
+type multiRowDialect struct {
+	rowsDialect
+	maxRows int
+}
+
+func (d multiRowDialect) MaxInsertRows() int { return d.maxRows }
+
+// multiRowDumpDialect 还能转储：合并多行 INSERT 是转储的细项。
+type multiRowDumpDialect struct{ multiRowDialect }
+
+func (multiRowDumpDialect) DumpSyntax() DumpSyntax { return DumpSyntax{} }
+
+// multiRowWriter 在 dialect 上备好 t 表的 writer，要求它能合并多行。
+func multiRowWriter(t *testing.T, dialect Dialect) dbdriver.MultiRowInsertWriter {
+	t.Helper()
+	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	expectColumnTypes(mock)
+	writer, err := NewSession(db, dialect).PrepareRowStatements(context.Background(), "db", "t")
+	require.NoError(t, err)
+	multi, ok := writer.(dbdriver.MultiRowInsertWriter)
+	require.True(t, ok, "a dialect implementing MultiRowInserter prepares a writer that merges rows")
+	return multi
+}
+
+// 合并多行：表引用、列与修饰写一次，各行的值与每行一条时的字面量一字不差（N 前缀、引号、缺的列是 NULL），只有
+// 一行的那条就是每行一条时的那条；没有行时是空列表。
+func TestMultiRowInsertsWriteTheSameLiteralsAsOneStatementPerRow(t *testing.T) {
+	writer := multiRowWriter(t, multiRowDialect{})
+	req := dbdriver.RowStatementsRequest{
+		Kind: dbdriver.RowInsert, Columns: []string{"id", "name", "memo"}, OmitDatabase: true, InsertModifier: "MOD",
+		Rows: []map[string]any{
+			{"id": float64(1), "name": "中文", "memo": nil},
+			{"id": int64(2), "name": "O'Reilly"},
+			{"id": float64(3), "name": "x", "memo": "a, b), (c"},
+		},
+	}
+
+	merged, err := writer.MultiRowInsertStatements(req, 1<<20)
+	require.NoError(t, err)
+	assert.Equal(t, []string{
+		"INSERT INTO <t> (<id>, <name>, <memo>) MOD VALUES ('1', N'中文', NULL), ('2', N'O''Reilly', NULL), ('3', N'x', 'a, b), (c');",
+	}, merged)
+
+	perRow, err := writer.RowStatements(req)
+	require.NoError(t, err)
+	for i, row := range req.Rows {
+		one := req
+		one.Rows = []map[string]any{row}
+		alone, err := writer.MultiRowInsertStatements(one, 1<<20)
+		require.NoError(t, err)
+		assert.Equal(t, []string{perRow[i]}, alone)
+	}
+
+	none := req
+	none.Rows = nil
+	statements, err := writer.MultiRowInsertStatements(none, 1<<20)
+	require.NoError(t, err)
+	assert.Equal(t, []string{}, statements)
+
+	update := req
+	update.Kind = dbdriver.RowUpdate
+	_, err = writer.MultiRowInsertStatements(update, 1<<20)
+	require.Error(t, err)
+}
+
+// 每条不超过字符数上限：放不下下一行就另起一条，一行本身就超过上限时单独成一条；上限不大于 0 时每行一条。
+func TestMultiRowInsertsStayWithinTheStatementSize(t *testing.T) {
+	writer := multiRowWriter(t, multiRowDialect{})
+	long := strings.Repeat("x", 200)
+	req := dbdriver.RowStatementsRequest{
+		Kind: dbdriver.RowInsert, Columns: []string{"id", "memo"},
+		Rows: []map[string]any{{"id": int64(1), "memo": "a"}, {"id": int64(2), "memo": "b"}, {"id": int64(3), "memo": long}, {"id": int64(4), "memo": "d"}},
+	}
+	two := "INSERT INTO <db>.<t> (<id>, <memo>) VALUES ('1', 'a'), ('2', 'b');"
+
+	statements, err := writer.MultiRowInsertStatements(req, len(two))
+	require.NoError(t, err)
+	assert.Equal(t, []string{
+		two,
+		"INSERT INTO <db>.<t> (<id>, <memo>) VALUES ('3', '" + long + "');",
+		"INSERT INTO <db>.<t> (<id>, <memo>) VALUES ('4', 'd');",
+	}, statements)
+
+	perRow, err := writer.RowStatements(req)
+	require.NoError(t, err)
+	statements, err = writer.MultiRowInsertStatements(req, 0)
+	require.NoError(t, err)
+	assert.Equal(t, perRow, statements)
+}
+
+// 方言对一条 VALUES 的行数有上限时（SQL Server 的 1000 行），行再短、字符数上限再大，每条也不超过它。
+func TestMultiRowInsertsStayWithinTheDialectsRowLimit(t *testing.T) {
+	writer := multiRowWriter(t, multiRowDialect{maxRows: 2})
+	rows := make([]map[string]any, 5)
+	for i := range rows {
+		rows[i] = map[string]any{"id": int64(i)}
+	}
+
+	statements, err := writer.MultiRowInsertStatements(dbdriver.RowStatementsRequest{Kind: dbdriver.RowInsert, Columns: []string{"id"}, Rows: rows}, 1<<20)
+	require.NoError(t, err)
+	assert.Equal(t, []string{
+		"INSERT INTO <db>.<t> (<id>) VALUES ('0'), ('1');",
+		"INSERT INTO <db>.<t> (<id>) VALUES ('2'), ('3');",
+		"INSERT INTO <db>.<t> (<id>) VALUES ('4');",
+	}, statements)
+}
+
+// 合并多行由方言开启：没实现 MultiRowInserter 的方言，以及自己写某些行整条语句的方言（InsertRowWriter，合并不了
+// 它写的块），备好的 writer 都不能合并，转储照旧每行一条。
+func TestOnlyMultiRowDialectsPrepareWritersThatMergeRows(t *testing.T) {
+	for name, dialect := range map[string]Dialect{
+		"plain":            rowsDialect{},
+		"whole statements": multiRowBlockDialect{},
+	} {
+		t.Run(name, func(t *testing.T) {
+			db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = db.Close() })
+			expectColumnTypes(mock)
+			if _, ok := dialect.(InsertRowWriter); ok {
+				expectRowKey(mock)
+			}
+			writer, err := NewSession(db, dialect).PrepareRowStatements(context.Background(), "db", "t")
+			require.NoError(t, err)
+			_, ok := writer.(dbdriver.MultiRowInsertWriter)
+			assert.False(t, ok)
+		})
+	}
+}
+
+// multiRowBlockDialect 既能合并多行，又自己写某些行的整条语句。
+type multiRowBlockDialect struct{ blockInsertDialect }
+
+func (multiRowBlockDialect) MaxInsertRows() int { return 0 }
+
+// 驱动描述的 DumpMultiRowInserts 从方言得出：能转储、能写行语句、实现了 MultiRowInserter 才算。
+func TestInsertsMultipleRowsComesFromTheDialect(t *testing.T) {
+	assert.True(t, InsertsMultipleRows(multiRowDumpDialect{}))
+	assert.False(t, InsertsMultipleRows(multiRowDialect{}), "a dialect that does not dump")
+	assert.False(t, InsertsMultipleRows(plainDumpDialect{}), "a dumping dialect without MultiRowInserter")
 }

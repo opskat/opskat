@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { act, renderHook } from "@testing-library/react";
+import { act, render, renderHook } from "@testing-library/react";
+import { createElement, useRef } from "react";
 import type React from "react";
 import { useResizeHandle } from "../useResizeHandle";
 
@@ -48,5 +49,32 @@ describe("useResizeHandle", () => {
 
     expect(result.current.size).toBe(500);
     expect(localStorage.getItem("panel_width")).toBe("500");
+  });
+
+  it("hands the element back to React's width after a press-and-release without moving", () => {
+    localStorage.setItem("panel_width", "300");
+    let handleMouseDown: (e: React.MouseEvent) => void = () => {};
+    function Panel() {
+      const ref = useRef<HTMLDivElement>(null);
+      const handle = useResizeHandle({
+        defaultSize: 224,
+        minSize: 160,
+        maxSize: 480,
+        storageKey: "panel_width",
+        targetRef: ref,
+      });
+      handleMouseDown = handle.handleMouseDown;
+      return createElement("div", { ref, "data-testid": "panel", style: { width: handle.size } });
+    }
+    const { getByTestId } = render(createElement(Panel));
+
+    act(() => {
+      handleMouseDown(mouseDownAt(300));
+    });
+    act(() => {
+      document.dispatchEvent(new MouseEvent("mouseup"));
+    });
+
+    expect(getByTestId("panel").style.width).toBe("300px");
   });
 });

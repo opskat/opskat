@@ -44,6 +44,8 @@ type Query struct {
 	EndTime   int64   `json:"end_time"`
 	Offset    int     `json:"offset"`
 	Limit     int     `json:"limit"`
+	// SkipTotal 只取这一页、不计数：调用方已有同一组筛选条件的总数（翻页、改页大小）
+	SkipTotal bool `json:"skip_total"`
 }
 
 // InvalidFilterError 表示某个筛选字段取了不认识的值
@@ -87,6 +89,7 @@ func (q Query) options() (audit_repo.ListOptions, error) {
 		EndTime:   q.EndTime,
 		Offset:    q.Offset,
 		Limit:     q.Limit,
+		SkipTotal: q.SkipTotal,
 	}
 	if q.Result != "" {
 		success := q.Result == ResultSuccess
@@ -98,7 +101,7 @@ func (q Query) options() (audit_repo.ListOptions, error) {
 	return opts, nil
 }
 
-// List 按条件分页查询审计记录，返回当前页与总数
+// List 按条件分页查询审计记录，返回当前页与总数（SkipTotal 时不计数，总数为 0）
 func List(ctx context.Context, q Query) ([]*audit_entity.AuditLog, int64, error) {
 	opts, err := q.options()
 	if err != nil {

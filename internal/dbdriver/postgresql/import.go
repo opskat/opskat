@@ -26,6 +26,9 @@ func (dialect) ColumnCategory(columnType string) dbdriver.ColumnCategory {
 	return dbdriver.CategoryText
 }
 
+// MaxInsertRows：多行 INSERT 没有行数上限（INSERT 的 VALUES 按目标列的类型转换，与每行一条一样）。
+func (dialect) MaxInsertRows() int { return 0 }
+
 func (dialect) ImportInsertSQL(ins sqldb.ImportInsert) []string {
 	prefix := ins.Head("INSERT INTO")
 	if ins.Identity {

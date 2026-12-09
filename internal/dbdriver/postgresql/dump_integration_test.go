@@ -149,7 +149,14 @@ func nextValues(t *testing.T, db *sql.DB) []string {
 // 在一个临时库里建出样例，经 Session.Dump 整库转储（结构和数据），再经 Session.RunScript 运行到另一个名字的空临时库：
 // 每条语句都成功，两边的结构（列、约束、索引、序列与当前值、注释、视图、函数、过程、触发器、枚举、schema）、
 // 每张表的行数与数据校验和、序列的下一个值都一样；触发器在新库里照样生效。
+// 每行一条 INSERT 与合并多行 INSERT（GENERATED ALWAYS 身份列的 OVERRIDING SYSTEM VALUE 写一次）还原出的都一样。
 func TestIntegrationDumpRestoresAWholeDatabaseOnAnEmptyOne(t *testing.T) {
+	for name, multiRow := range map[string]bool{"one insert per row": false, "multi-row inserts": true} {
+		t.Run(name, func(t *testing.T) { restoreWholeDatabaseOnAnEmptyOne(t, multiRow) })
+	}
+}
+
+func restoreWholeDatabaseOnAnEmptyOne(t *testing.T, multiRow bool) {
 	admin := openDDLDatabase(t, os.Getenv("E2E_POSTGRES_DATABASE"))
 	suffix := time.Now().UnixNano()
 	source, target := fmt.Sprintf("opskat_dump_src_%d", suffix), fmt.Sprintf("opskat_dump_dst_%d", suffix)
@@ -161,8 +168,10 @@ func TestIntegrationDumpRestoresAWholeDatabaseOnAnEmptyOne(t *testing.T) {
 
 	ctx := context.Background()
 	var out strings.Builder
+	options := structureOptions
+	options.MultiRowInserts = multiRow
 	dumped, err := newSession(sourceDB).Dump(ctx, dbdriver.DumpRequest{
-		Database: source, Whole: true, WithData: true, Writer: &out, Options: structureOptions,
+		Database: source, Whole: true, WithData: true, Writer: &out, Options: options,
 		Header: dbdriver.DumpHeader{Version: "test", Asset: "pg", Time: time.Now()},
 	})
 	require.NoError(t, err)
@@ -172,6 +181,11 @@ func TestIntegrationDumpRestoresAWholeDatabaseOnAnEmptyOne(t *testing.T) {
 	// 表 3 张、视图 2 个、函数 describe 与 stamp、过程 purge、触发器 events_stamp。
 	assert.Equal(t, 9, dumped.Objects)
 	assert.EqualValues(t, 7, dumped.Rows)
+	inserts := 7
+	if multiRow {
+		inserts = 3
+	}
+	assert.Equal(t, inserts, strings.Count(script, "\nINSERT INTO "), "one INSERT per row, or one per table")
 
 	result, err := newSession(targetDB).RunScript(ctx, dbdriver.ScriptRequest{
 		Database: target, Script: strings.NewReader(script), Size: int64(len(script)),

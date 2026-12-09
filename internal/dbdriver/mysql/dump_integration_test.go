@@ -100,8 +100,14 @@ func bare(text string, databases ...string) string {
 
 // 往返：真实的 MySQL 上把一个包含各类对象的源库整库转储（结构和数据），把文件运行到另一个名字的空库：
 // 表（SHOW CREATE TABLE 含自增当前值）、视图、过程、函数、触发器的定义，每张表的行数与数据校验和都一样；
-// 文件里没有源库的名字，所以数据没有写回源库。
+// 文件里没有源库的名字，所以数据没有写回源库。每行一条 INSERT 与合并多行 INSERT 还原出的都一样。
 func TestDumpRoundTripsAWholeDatabaseOnARealMySQL(t *testing.T) {
+	for name, multiRow := range map[string]bool{"one insert per row": false, "multi-row inserts": true} {
+		t.Run(name, func(t *testing.T) { roundTripWholeDatabase(t, multiRow) })
+	}
+}
+
+func roundTripWholeDatabase(t *testing.T, multiRow bool) {
 	admin := openScriptDatabase(t, "")
 	ctx := context.Background()
 	source := createScratchDatabase(t, admin, "src")
@@ -113,6 +119,7 @@ func TestDumpRoundTripsAWholeDatabaseOnARealMySQL(t *testing.T) {
 	var file strings.Builder
 	withoutDrops := allOptions
 	withoutDrops.Drops = false
+	withoutDrops.MultiRowInserts = multiRow
 	result, err := newSession(sourceDB).Dump(ctx, dbdriver.DumpRequest{
 		Database: source, Whole: true, WithData: true, Options: withoutDrops, Header: dumpHeader(), Writer: &file,
 	})
@@ -121,6 +128,13 @@ func TestDumpRoundTripsAWholeDatabaseOnARealMySQL(t *testing.T) {
 	assert.NotContains(t, content, "DROP", "without the drop option the file has no drop statement at all")
 	assert.Equal(t, 7, result.Objects, "2 tables, 2 views, 1 procedure, 1 function and 1 trigger")
 	assert.NotContains(t, content, quoteIdent(source)+".", "the file must not refer to the source database")
+	inserts := map[string]int{"parent": 6, "child": 4}
+	if multiRow {
+		inserts = map[string]int{"parent": 1, "child": 1}
+	}
+	for table, want := range inserts {
+		assert.Equal(t, want, strings.Count(content, "INSERT INTO "+quoteIdent(table)+" "), table)
+	}
 
 	run, err := newSession(targetDB).RunScript(ctx, dbdriver.ScriptRequest{
 		Database: target, Script: strings.NewReader(content), Size: int64(len(content)),

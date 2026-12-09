@@ -216,8 +216,9 @@ export function RedisCollectionTable({
   tabId: string;
   t: (key: string, opts?: Record<string, unknown>) => string;
 }) {
-  const { loadMoreValues, selectKey, redisStates } = useQueryStore();
-  const state = redisStates[tabId];
+  const loadMoreValues = useQueryStore((s) => s.loadMoreValues);
+  const selectKey = useQueryStore((s) => s.selectKey);
+  const state = useQueryStore((s) => s.redisStates[tabId]);
   const tab = useTabStore((s) => s.tabs.find((tb) => tb.id === tabId));
   const tabMeta = tab?.meta as QueryTabMeta | undefined;
   const itemCount = getItemCount(info);

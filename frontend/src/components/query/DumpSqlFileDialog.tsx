@@ -63,6 +63,8 @@ interface DumpSqlFileDialogProps {
   canDumpData: boolean;
   /** 驱动能在转储文件里关闭外键检查(驱动描述的 dumpDisablesForeignKeyChecks)。 */
   canDisableForeignKeyChecks: boolean;
+  /** 驱动能把行合并成多行 INSERT(驱动描述的 dumpMultiRowInserts)。 */
+  canMultiRowInsert: boolean;
 }
 
 type Phase = "idle" | "starting" | "running" | "finished";
@@ -76,9 +78,10 @@ interface DumpChoices {
   triggers: boolean;
   drops: boolean;
   disableForeignKeyChecks: boolean;
+  multiRowInserts: boolean;
 }
 
-/** 默认:结构全勾,「写入删除语句」不勾,「关闭外键检查」勾(能关时)。 */
+/** 默认:结构全勾,「写入删除语句」不勾,「关闭外键检查」与「合并多行 INSERT」勾(能用时)。 */
 const DEFAULT_CHOICES: DumpChoices = {
   indexes: true,
   foreignKeys: true,
@@ -87,19 +90,30 @@ const DEFAULT_CHOICES: DumpChoices = {
   triggers: true,
   drops: false,
   disableForeignKeyChecks: true,
+  multiRowInserts: true,
 };
+
+/** 驱动在转储里能做的事(驱动描述的细项),决定哪些选项可选。 */
+interface DumpAbilities {
+  whole: boolean;
+  dumpData: boolean;
+  canDisableForeignKeyChecks: boolean;
+  canMultiRowInsert: boolean;
+}
 
 /**
  * 交给转储的选项:置灰的选项都不勾——只转储选中的表时没有视图、函数 / 过程与触发器;驱动不能关闭外键检查
- * 或不包含外键时不关闭外键检查。
+ * 或不包含外键时不关闭外键检查;驱动不能合并或不导出数据时不合并多行 INSERT。
  */
-function effectiveOptions(choices: DumpChoices, whole: boolean, canDisableForeignKeyChecks: boolean): DumpChoices {
+function effectiveOptions(choices: DumpChoices, abilities: DumpAbilities): DumpChoices {
+  const { whole, dumpData, canDisableForeignKeyChecks, canMultiRowInsert } = abilities;
   return {
     ...choices,
     views: whole && choices.views,
     routines: whole && choices.routines,
     triggers: whole && choices.triggers,
     disableForeignKeyChecks: canDisableForeignKeyChecks && choices.foreignKeys && choices.disableForeignKeyChecks,
+    multiRowInserts: canMultiRowInsert && dumpData && choices.multiRowInserts,
   };
 }
 
@@ -155,6 +169,7 @@ export function DumpSqlFileDialog({
   withData,
   canDumpData,
   canDisableForeignKeyChecks,
+  canMultiRowInsert,
 }: DumpSqlFileDialogProps) {
   const { t } = useTranslation();
   const [dumpData, setDumpData] = useState(withData && canDumpData);
@@ -171,8 +186,8 @@ export function DumpSqlFileDialog({
   const target = `${assetName} / ${database}`;
   const whole = dumpTarget.kind !== "tables";
   const options = useMemo(
-    () => effectiveOptions(choices, whole, canDisableForeignKeyChecks),
-    [choices, whole, canDisableForeignKeyChecks]
+    () => effectiveOptions(choices, { whole, dumpData, canDisableForeignKeyChecks, canMultiRowInsert }),
+    [choices, whole, dumpData, canDisableForeignKeyChecks, canMultiRowInsert]
   );
 
   const apply = useCallback(
@@ -311,6 +326,7 @@ export function DumpSqlFileDialog({
             options={options}
             whole={whole}
             canDisableForeignKeyChecks={canDisableForeignKeyChecks}
+            canMultiRowInsert={canMultiRowInsert}
             onChoicesChange={setChoices}
           />
 
@@ -487,6 +503,7 @@ interface DumpOptionsPanelProps {
   options: DumpChoices;
   whole: boolean;
   canDisableForeignKeyChecks: boolean;
+  canMultiRowInsert: boolean;
   onChoicesChange: (choices: DumpChoices) => void;
 }
 
@@ -500,6 +517,7 @@ function DumpOptionsPanel({
   options,
   whole,
   canDisableForeignKeyChecks,
+  canMultiRowInsert,
   onChoicesChange,
 }: DumpOptionsPanelProps) {
   const { t } = useTranslation();
@@ -548,6 +566,14 @@ function DumpOptionsPanel({
           t("query.dumpSqlFileOptionForeignKeyChecks"),
           foreignKeyChecksHint,
           !canDisableForeignKeyChecks || !options.foreignKeys
+        )}
+        {option(
+          "multiRowInserts",
+          t("query.dumpSqlFileOptionMultiRowInserts"),
+          canMultiRowInsert
+            ? t("query.dumpSqlFileOptionMultiRowInsertsHint")
+            : t("query.dumpSqlFileNoMultiRowInsertsHint"),
+          !canMultiRowInsert || !dumpData
         )}
       </DumpOptionGroup>
       {foreignKeyRisk && (

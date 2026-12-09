@@ -164,7 +164,7 @@ func (s *SSH) SFTPCancelTransfer(transferID string) {
 // SFTPDelete 删除远程文件或目录
 func (s *SSH) SFTPDelete(sessionID, remotePath string, isDir bool) error {
 	if isDir {
-		return s.sftp.RemoveDir(sessionID, remotePath)
+		return s.sftp.RemoveDir(s.ctx, sessionID, remotePath)
 	}
 	return s.sftp.Remove(sessionID, remotePath)
 }

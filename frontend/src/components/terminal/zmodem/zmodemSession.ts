@@ -12,14 +12,21 @@ import {
 } from "../../../../wailsjs/go/ssh/SSH";
 import { bytesToBase64 } from "@/lib/terminalEncode";
 import { createOrderedQueue } from "@/lib/orderedQueue";
+import { createByteBatcher } from "./byteBatcher";
 import { useSFTPStore, type SFTPTransferTarget } from "@/stores/sftpStore";
 import { useTerminalStore } from "@/stores/terminalStore";
 import { notifySuccess } from "@/lib/notify";
 import i18n from "@/i18n";
 
-// 每次从后端拉取/下发的分块大小。ZMODEM 子包不大，瓶颈在跨 Wails 边界的 base64，
-// 8KB 兼顾内存与事件量。
-const UPLOAD_CHUNK = 8 * 1024;
+// 瓶颈在跨 Wails 边界的 base64 + IPC 次数，而 zmodem.js 固定按 8KB 切子包、每个子包回调一次。
+// 上传每次从后端读一大块，其产出的全部子包合并成一次 WriteSSH；下载把连续子包攒够再落盘。
+// 上传有背压(上一批写完才读下一块)，在途内存约为 一块 + 一批。
+const UPLOAD_CHUNK = 256 * 1024;
+// 出站合并上限：留足 ZDLE 转义与子包头的膨胀余量，保证一块读入的子包通常一次写完。
+const OUTBOUND_FLUSH_BYTES = 512 * 1024;
+const DOWNLOAD_FLUSH_BYTES = 256 * 1024;
+// 慢速下载时也按此间隔落盘，进度不至于长时间停滞。
+const DOWNLOAD_FLUSH_DELAY_MS = 200;
 const QUEUED_UPLOAD_TTL_MS = 10_000;
 
 export interface ZmodemController {
@@ -66,11 +73,17 @@ export function createZmodemController(opts: ZmodemControllerOptions): ZmodemCon
   // (transport 层 orderedBySession)负责，这里只管下载这条独立的本地写流。
   const appendQueue = createOrderedQueue();
 
+  // 出站到远端的全部字节(协议帧、文件子包、中止序列、Ctrl-C)都经此合并，同一轮同步产出的
+  // 子包合成一次 write；保序由注入的 write 负责。
+  const outbound = createByteBatcher((bytes) => write(sessionId, bytesToBase64(bytes)), {
+    maxBytes: OUTBOUND_FLUSH_BYTES,
+    delay: "microtask",
+    onError: (e) => console.error("zmodem write error", e),
+  });
+
   const sentry: ZmodemSentry = new Zmodem.Sentry({
     to_terminal: (octets) => toTerminal(toUint8(octets)),
-    sender: (octets) => {
-      write(sessionId, bytesToBase64(toUint8(octets))).catch((e) => console.error("zmodem write error", e));
-    },
+    sender: (octets) => outbound.push(octets),
     on_retract: () => {
       // 握手被收回（探测到的 ZMODEM 其实不是）：无在途状态可清，留待下次。
     },
@@ -100,7 +113,9 @@ export function createZmodemController(opts: ZmodemControllerOptions): ZmodemCon
   }
 
   function interruptRemoteCommand() {
-    write(sessionId, bytesToBase64(new Uint8Array([3]))).catch(console.error);
+    // 走同一个合并器，排在 session.abort() 刚产出的中止序列之后。
+    outbound.push(new Uint8Array([3]));
+    void outbound.flush();
   }
 
   function abort(interruptRemote = true) {
@@ -175,27 +190,36 @@ export function createZmodemController(opts: ZmodemControllerOptions): ZmodemCon
       return;
     }
 
+    // 连续子包攒够(或攒满一个间隔)再整段追加，按序经 appendQueue 落盘。
+    const received = createByteBatcher(
+      (bytes) => appendQueue.push(() => ZmodemAppendChunk(transferId, bytesToBase64(bytes))),
+      {
+        maxBytes: DOWNLOAD_FLUSH_BYTES,
+        delay: DOWNLOAD_FLUSH_DELAY_MS,
+        onError: (e) => console.error("zmodem append error", e),
+      }
+    );
+
     useSFTPStore.getState().subscribeExternalTransfer(transferId, target, "download", () => abort());
     currentAbort = () => {
+      // 未落盘的字节直接丢弃：后端会删掉半截文件。
+      received.discard();
       ZmodemAbortDownload(transferId).catch(console.error);
     };
 
-    offer.on("input", (payload) => {
-      appendQueue.push(() =>
-        ZmodemAppendChunk(transferId, bytesToBase64(toUint8(payload))).catch((e) =>
-          console.error("zmodem append error", e)
-        )
-      );
-    });
+    offer.on("input", (payload) => received.push(payload));
 
     try {
       await offer.accept();
-      // accept() resolve 时分块多半仍在队列在途；先排空再收尾，避免文件被提前关闭而截断。
+      // accept() resolve 时尾部字节可能仍在缓冲、分块多半仍在队列在途；先下发再排空后收尾，
+      // 避免文件被提前关闭而截断。
+      void received.flush();
       await appendQueue.drain();
       await ZmodemFinishDownload(transferId);
       notifySuccess(i18n.t("zmodem.downloadComplete", { name }));
     } catch (e) {
       console.error("zmodem receive offer failed", e);
+      received.discard();
       await ZmodemAbortDownload(transferId).catch(console.error);
     } finally {
       currentAbort = null;
@@ -273,7 +297,11 @@ export function createZmodemController(opts: ZmodemControllerOptions): ZmodemCon
       while (!eof) {
         const chunk = await ZmodemReadChunk(transferId, UPLOAD_CHUNK);
         const bytes = base64ToBytes(chunk.data);
-        if (bytes.length > 0) xfer.send(bytes);
+        if (bytes.length > 0) {
+          // send 同步产出本块的全部子包；立即整批写出并等其完成再读下一块(背压)。
+          xfer.send(bytes);
+          await outbound.flush();
+        }
         eof = chunk.eof;
       }
       await xfer.end();

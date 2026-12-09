@@ -48,7 +48,7 @@ Inside the data directory:
 
 | Path | What it is |
 |------|------------|
-| `opskat.db` | SQLite database — assets, credentials, audit log, conversations, … (a transient `opskat.db-journal` may appear during writes) |
+| `opskat.db` | SQLite database — assets, credentials, audit log, conversations, … (WAL mode: `opskat.db-wal` / `opskat.db-shm` sit next to it while a process has it open) |
 | `config.json` | App config (incl. `debug_mode`, AI provider, update channel) |
 | `logs/opskat.log` | Main log, level depends on `debug_mode` (rotated) |
 | `logs/error.log` | Errors only (`error`+), always written |
@@ -157,9 +157,11 @@ tail -50 "$DIR/logs/error.log" | jq -c '{ts,msg,error,caller}'
 
 ## 4. Inspecting the database
 
-`opskat.db` is a live SQLite file the running app holds open. It runs in rollback-journal
-(`delete`) mode — **not** WAL — so there are no persistent `-wal`/`-shm` files; at most a
-transient `opskat.db-journal` appears mid-write. Read it **without ever writing to it**.
+`opskat.db` is a live SQLite file the running app holds open. It runs in **WAL** mode
+(`bootstrap.SQLiteDSN`): while the desktop app or `opsctl` has it open, recent commits live in
+`opskat.db-wal` next to it (with `opskat.db-shm`), and a clean close checkpoints and removes
+both. Copy the three files together if you need a snapshot of a running app — `opskat.db`
+alone can miss the latest writes. Read it **without ever writing to it**.
 
 > ### ⚠️ Safety
 > - **Read-only, always.** Query with the read-only flag so you cannot corrupt the file:
@@ -167,8 +169,8 @@ transient `opskat.db-journal` appears mid-write. Read it **without ever writing 
 >   DB="$DIR/opskat.db"
 >   sqlite3 -readonly "$DB" "SELECT 1;"
 >   ```
->   A read-only query takes only a SHARED lock. If the app happens to be mid-write you
->   may see `database is locked` — just retry, or query a copy / a stopped app.
+>   In WAL mode a reader is not blocked by the app's writes (and does not block them);
+>   it sees the database as of its last commit.
 > - **Never** open it read-write, run a second writer, or hand-edit rows. Schema is
 >   owned by the migrations in `/migrations/`; manual edits drift it.
 > - **Credentials are encrypted** (Argon2id + AES-256-GCM; the master key is resolved

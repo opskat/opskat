@@ -2,7 +2,7 @@ import { useState, useCallback, useRef, useEffect, lazy, Suspense } from "react"
 import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
 import { ThemeProvider } from "@/components/theme-provider";
-import { TooltipProvider, Toaster } from "@opskat/ui";
+import { cn, TooltipProvider, Toaster, useResizeHandle } from "@opskat/ui";
 import { Sidebar } from "@/components/layout/Sidebar";
 import { AssetTree } from "@/components/layout/AssetTree";
 import { MainPanel } from "@/components/layout/MainPanel";
@@ -187,12 +187,19 @@ function App() {
   // Snippet chosen in the command palette that needs a host picked before it runs.
   const snippetRunTarget = useSnippetStore((s) => s.runTarget);
   const clearSnippetHostPick = useSnippetStore((s) => s.clearHostPick);
-  const [assetTreeWidth, setAssetTreeWidth] = useState(() => {
-    const saved = localStorage.getItem("asset_tree_width");
-    return saved ? Math.max(160, Math.min(480, Number(saved))) : 224;
+  // 拖拽期间由 useResizeHandle 经 rAF 直接写 style.width，App 不随 mousemove 重渲染。
+  const assetTreeRef = useRef<HTMLDivElement>(null);
+  const {
+    size: assetTreeWidth,
+    isResizing: assetTreeResizing,
+    handleMouseDown: handleAssetTreeResizeStart,
+  } = useResizeHandle({
+    defaultSize: 224,
+    minSize: 160,
+    maxSize: 480,
+    storageKey: "asset_tree_width",
+    targetRef: assetTreeRef,
   });
-  const [assetTreeResizing, setAssetTreeResizing] = useState(false);
-  const assetTreeWidthRef = useRef(assetTreeWidth);
 
   const toggleAIPanel = useCallback(() => {
     setAiPanelCollapsed((prev) => {
@@ -212,29 +219,6 @@ function App() {
       localStorage.setItem("sidebar_collapsed", String(!prev));
       return !prev;
     });
-  }, []);
-
-  const handleAssetTreeResizeStart = useCallback((e: React.MouseEvent) => {
-    e.preventDefault();
-    setAssetTreeResizing(true);
-    const startX = e.clientX;
-    const startWidth = assetTreeWidthRef.current;
-
-    const onMouseMove = (ev: MouseEvent) => {
-      const newWidth = Math.max(160, Math.min(480, startWidth + ev.clientX - startX));
-      assetTreeWidthRef.current = newWidth;
-      setAssetTreeWidth(newWidth);
-    };
-
-    const onMouseUp = () => {
-      setAssetTreeResizing(false);
-      document.removeEventListener("mousemove", onMouseMove);
-      document.removeEventListener("mouseup", onMouseUp);
-      localStorage.setItem("asset_tree_width", String(assetTreeWidthRef.current));
-    };
-
-    document.addEventListener("mousemove", onMouseMove);
-    document.addEventListener("mouseup", onMouseUp);
   }, []);
 
   const toggleCommandPalette = useCallback(() => {
@@ -451,7 +435,11 @@ function App() {
                     />
                   )}
                   <div
-                    className="relative overflow-hidden shrink-0 transition-[width] duration-200"
+                    ref={assetTreeRef}
+                    className={cn(
+                      "relative overflow-hidden shrink-0",
+                      !assetTreeResizing && "transition-[width] duration-200"
+                    )}
                     style={{ width: assetTreeCollapsed ? 0 : assetTreeWidth }}
                   >
                     <AssetTree
