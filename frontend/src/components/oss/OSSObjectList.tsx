@@ -1,4 +1,4 @@
-import { createElement } from "react";
+import { createElement, memo, useLayoutEffect, useMemo, useRef, type KeyboardEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { Checkbox } from "@opskat/ui";
@@ -30,6 +30,29 @@ export interface OSSObjectListProps {
   onFocusObject?: (key: string) => void;
 }
 
+/**
+ * Shared by every row, with a stable identity: the parent passes inline callbacks and a fresh
+ * selection Set on every toggle, so rows read them through here instead of as props — otherwise
+ * checking one object would re-render every row (742 ms at 5000 objects in WebKit).
+ */
+interface RowHandlers {
+  navigatePrefix: (prefix: string) => void;
+  toggleSelect: (key: string) => void;
+  focusObject: (key: string) => void;
+  download?: (key: string) => void;
+  downloadFolder?: (prefix: string) => void;
+  /** See OSSObjectList's copy rule; returns false when there is nothing to copy. */
+  copyKeys: (focusedFallback: string | null) => boolean;
+  downloadLabel: string;
+}
+
+const rowClassName =
+  "group cursor-pointer outline-none hover:bg-accent/50 focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring/45";
+const downloadButtonClassName =
+  "cursor-pointer rounded-sm p-0.5 opacity-0 outline-none group-hover:opacity-100 focus:opacity-100 focus-visible:ring-1 focus-visible:ring-ring/45";
+
+const isCopyKey = (e: KeyboardEvent) => (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "c";
+
 export function OSSObjectList({
   prefixes,
   objects,
@@ -49,25 +72,60 @@ export function OSSObjectList({
 }: OSSObjectListProps) {
   const { t } = useTranslation();
 
-  // Ctrl/Cmd+C on the list copies the checked objects, or the row under the cursor when
-  // nothing is checked. Returns false when there is nothing to copy, so the caller leaves
-  // the key to the browser.
-  const copyKeys = (focusedFallback: string | null): boolean => {
-    const textSelection = window.getSelection();
-    if (textSelection && !textSelection.isCollapsed && textSelection.toString().length > 0) return false;
-    const keys =
-      selection.size > 0
-        ? objects.filter((o) => selection.has(o.key)).map((o) => o.key)
-        : focusedFallback != null
-          ? [focusedFallback]
-          : [];
-    if (keys.length === 0) return false;
-    void navigator.clipboard
-      .writeText(keys.join("\n"))
-      .then(() => notifyCopied(t("oss.keyCopied")))
-      .catch((e) => toast.error(errorMessage(e)));
-    return true;
-  };
+  const latest = useRef({
+    objects,
+    selection,
+    onNavigatePrefix,
+    onToggleSelect,
+    onFocusObject,
+    onDownload,
+    onDownloadFolder,
+  });
+  useLayoutEffect(() => {
+    latest.current = {
+      objects,
+      selection,
+      onNavigatePrefix,
+      onToggleSelect,
+      onFocusObject,
+      onDownload,
+      onDownloadFolder,
+    };
+  }, [objects, selection, onNavigatePrefix, onToggleSelect, onFocusObject, onDownload, onDownloadFolder]);
+
+  const hasDownload = onDownload != null;
+  const hasDownloadFolder = onDownloadFolder != null;
+  const handlers = useMemo<RowHandlers>(
+    () => ({
+      navigatePrefix: (prefix) => latest.current.onNavigatePrefix(prefix),
+      toggleSelect: (key) => latest.current.onToggleSelect(key),
+      focusObject: (key) => latest.current.onFocusObject?.(key),
+      download: hasDownload ? (key) => latest.current.onDownload?.(key) : undefined,
+      downloadFolder: hasDownloadFolder ? (prefix) => latest.current.onDownloadFolder?.(prefix) : undefined,
+      // Ctrl/Cmd+C on the list copies the checked objects, or the row under the cursor when
+      // nothing is checked. Returns false when there is nothing to copy, so the caller leaves
+      // the key to the browser.
+      copyKeys: (focusedFallback) => {
+        const textSelection = window.getSelection();
+        if (textSelection && !textSelection.isCollapsed && textSelection.toString().length > 0) return false;
+        const { objects: current, selection: checked } = latest.current;
+        const keys =
+          checked.size > 0
+            ? current.filter((o) => checked.has(o.key)).map((o) => o.key)
+            : focusedFallback != null
+              ? [focusedFallback]
+              : [];
+        if (keys.length === 0) return false;
+        void navigator.clipboard
+          .writeText(keys.join("\n"))
+          .then(() => notifyCopied(t("oss.keyCopied")))
+          .catch((e) => toast.error(errorMessage(e)));
+        return true;
+      },
+      downloadLabel: t("oss.transfer.download"),
+    }),
+    [hasDownload, hasDownloadFolder, t]
+  );
 
   return (
     <OSSObjectCollectionFrame
@@ -95,110 +153,136 @@ export function OSSObjectList({
         </thead>
         <tbody>
           {prefixes.map((p) => (
-            <tr
-              key={p}
-              className="group cursor-pointer outline-none hover:bg-accent/50 focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring/45"
-              role="button"
-              tabIndex={0}
-              onDoubleClick={() => onNavigatePrefix(p)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") onNavigatePrefix(p);
-                // A folder row has no key of its own, but the list's checked objects still copy.
-                if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "c" && copyKeys(null)) e.preventDefault();
-              }}
-              data-testid={`oss-folder-${p}`}
-            >
-              <td className="px-2 py-1" />
-              <td className="px-2 py-1">
-                <span className="flex items-center gap-1">
-                  <Folder className="size-3 text-warning" />
-                  {prefixLeafName(p)}
-                </span>
-              </td>
-              <td className="px-2 py-1 text-muted-foreground">—</td>
-              <td className="px-2 py-1 text-muted-foreground">—</td>
-              <td className="px-2 py-1 text-muted-foreground">—</td>
-              <td className="px-2 py-1 text-right">
-                {onDownloadFolder && (
-                  <button
-                    type="button"
-                    className="cursor-pointer rounded-sm p-0.5 opacity-0 outline-none group-hover:opacity-100 focus:opacity-100 focus-visible:ring-1 focus-visible:ring-ring/45"
-                    onClick={() => onDownloadFolder(p)}
-                    // The row itself opens the folder on double-click / Enter; the button must not.
-                    onDoubleClick={(e) => e.stopPropagation()}
-                    onKeyDown={(e) => e.stopPropagation()}
-                    title={t("oss.transfer.download")}
-                    data-testid={`oss-download-${p}`}
-                  >
-                    <Download className="size-3" />
-                  </button>
-                )}
-              </td>
-            </tr>
+            <FolderRow key={p} prefix={p} h={handlers} />
           ))}
           {objects.map((o) => (
-            <tr
+            <ObjectRow
               key={o.key}
-              className={`group cursor-pointer outline-none hover:bg-accent/50 focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring/45 ${
-                o.key === focusedKey ? "bg-accent" : ""
-              }`}
-              role="button"
-              tabIndex={0}
-              onClick={() => onFocusObject?.(o.key)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") onFocusObject?.(o.key);
-                if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "c" && copyKeys(o.key)) e.preventDefault();
-              }}
-              data-testid={`oss-object-${o.key}`}
-            >
-              <td className="px-2 py-1" onClick={(e) => e.stopPropagation()}>
-                <Checkbox
-                  checked={selection.has(o.key)}
-                  onCheckedChange={() => onToggleSelect(o.key)}
-                  data-testid={`oss-select-${o.key}`}
-                />
-              </td>
-              <td className="px-2 py-1">
-                <span className="flex items-center gap-1">
-                  {createElement(typeIcon(o.contentType, o.key), {
-                    className: `size-3 shrink-0 ${typeIconColor(o.contentType, o.key)}`,
-                  })}
-                  <span className="truncate">{prefixLeafName(o.key)}</span>
-                </span>
-              </td>
-              <td className="px-2 py-1 text-muted-foreground">{formatBytes(o.size)}</td>
-              <td className="px-2 py-1">
-                {o.storageClass ? (
-                  <span className="inline-flex items-center rounded bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground">
-                    {o.storageClass}
-                  </span>
-                ) : (
-                  <span className="text-muted-foreground">—</span>
-                )}
-              </td>
-              <td className="px-2 py-1 text-muted-foreground">
-                {o.lastModified ? new Date(o.lastModified * 1000).toLocaleString() : "—"}
-              </td>
-              <td className="px-2 py-1 text-right">
-                {onDownload && (
-                  <button
-                    type="button"
-                    className="cursor-pointer rounded-sm p-0.5 opacity-0 outline-none group-hover:opacity-100 focus:opacity-100 focus-visible:ring-1 focus-visible:ring-ring/45"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onDownload(o.key);
-                    }}
-                    title={t("oss.transfer.download")}
-                    data-testid={`oss-download-${o.key}`}
-                  >
-                    <Download className="size-3" />
-                  </button>
-                )}
-              </td>
-            </tr>
+              object={o}
+              selected={selection.has(o.key)}
+              focused={o.key === focusedKey}
+              h={handlers}
+            />
           ))}
         </tbody>
       </table>
     </OSSObjectCollectionFrame>
   );
 }
+
+const FolderRow = memo(function FolderRow({ prefix, h }: { prefix: string; h: RowHandlers }) {
+  const { downloadFolder } = h;
+  return (
+    <tr
+      className={rowClassName}
+      role="button"
+      tabIndex={0}
+      onDoubleClick={() => h.navigatePrefix(prefix)}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") h.navigatePrefix(prefix);
+        // A folder row has no key of its own, but the list's checked objects still copy.
+        if (isCopyKey(e) && h.copyKeys(null)) e.preventDefault();
+      }}
+      data-testid={`oss-folder-${prefix}`}
+    >
+      <td className="px-2 py-1" />
+      <td className="px-2 py-1">
+        <span className="flex items-center gap-1">
+          <Folder className="size-3 text-warning" />
+          {prefixLeafName(prefix)}
+        </span>
+      </td>
+      <td className="px-2 py-1 text-muted-foreground">—</td>
+      <td className="px-2 py-1 text-muted-foreground">—</td>
+      <td className="px-2 py-1 text-muted-foreground">—</td>
+      <td className="px-2 py-1 text-right">
+        {downloadFolder && (
+          <button
+            type="button"
+            className={downloadButtonClassName}
+            onClick={() => downloadFolder(prefix)}
+            // The row itself opens the folder on double-click / Enter; the button must not.
+            onDoubleClick={(e) => e.stopPropagation()}
+            onKeyDown={(e) => e.stopPropagation()}
+            title={h.downloadLabel}
+            data-testid={`oss-download-${prefix}`}
+          >
+            <Download className="size-3" />
+          </button>
+        )}
+      </td>
+    </tr>
+  );
+});
+
+const ObjectRow = memo(function ObjectRow({
+  object: o,
+  selected,
+  focused,
+  h,
+}: {
+  object: oss_svc.ObjectItem;
+  selected: boolean;
+  focused: boolean;
+  h: RowHandlers;
+}) {
+  const { download } = h;
+  return (
+    <tr
+      className={`${rowClassName} ${focused ? "bg-accent" : ""}`}
+      role="button"
+      tabIndex={0}
+      onClick={() => h.focusObject(o.key)}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") h.focusObject(o.key);
+        if (isCopyKey(e) && h.copyKeys(o.key)) e.preventDefault();
+      }}
+      data-testid={`oss-object-${o.key}`}
+    >
+      <td className="px-2 py-1" onClick={(e) => e.stopPropagation()}>
+        <Checkbox
+          checked={selected}
+          onCheckedChange={() => h.toggleSelect(o.key)}
+          data-testid={`oss-select-${o.key}`}
+        />
+      </td>
+      <td className="px-2 py-1">
+        <span className="flex items-center gap-1">
+          {createElement(typeIcon(o.contentType, o.key), {
+            className: `size-3 shrink-0 ${typeIconColor(o.contentType, o.key)}`,
+          })}
+          <span className="truncate">{prefixLeafName(o.key)}</span>
+        </span>
+      </td>
+      <td className="px-2 py-1 text-muted-foreground">{formatBytes(o.size)}</td>
+      <td className="px-2 py-1">
+        {o.storageClass ? (
+          <span className="inline-flex items-center rounded bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground">
+            {o.storageClass}
+          </span>
+        ) : (
+          <span className="text-muted-foreground">—</span>
+        )}
+      </td>
+      <td className="px-2 py-1 text-muted-foreground">
+        {o.lastModified ? new Date(o.lastModified * 1000).toLocaleString() : "—"}
+      </td>
+      <td className="px-2 py-1 text-right">
+        {download && (
+          <button
+            type="button"
+            className={downloadButtonClassName}
+            onClick={(e) => {
+              e.stopPropagation();
+              download(o.key);
+            }}
+            title={h.downloadLabel}
+            data-testid={`oss-download-${o.key}`}
+          >
+            <Download className="size-3" />
+          </button>
+        )}
+      </td>
+    </tr>
+  );
+});
