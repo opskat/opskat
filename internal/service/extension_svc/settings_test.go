@@ -375,3 +375,19 @@ func TestSaveSettingsRefusesAModelThatDoesNotExistAndSavesNothing(t *testing.T) 
 		assert.Equal(t, before, f.stored(t), "a refused save leaves the stored settings as they were")
 	}
 }
+
+// A required format:"model" field left empty is not a value: the save is refused
+// with "required" (a blank is dropped before validation), so nothing is stored
+// for it and the extension reads as not set up like any other required field.
+func TestRequiredModelFieldLeftEmptyIsNotSetUp(t *testing.T) {
+	schema := map[string]any{
+		"properties": map[string]any{"judge": map[string]any{"type": "string", "format": "model"}},
+		"required":   []any{"judge"},
+	}
+	assert.Equal(t, []SettingsFieldError{{Field: "judge", Code: SettingsErrRequired}}, validateSettings(schema, map[string]any{}))
+
+	f := newSettingsFixture(t)
+	errs := f.save(t, map[string]any{"baseURL": "https://a.example", "apiKey": "k", "judge": ""})
+	assert.NotContains(t, errs, SettingsFieldError{Field: "judge", Code: SettingsErrModelNotFound}, "an empty ref is blank, not a missing model")
+	assert.NotContains(t, f.stored(t), "judge")
+}
