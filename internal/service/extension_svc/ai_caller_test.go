@@ -24,7 +24,7 @@ import (
 	"github.com/opskat/opskat/pkg/extension"
 )
 
-const fakeAPIKey = "sk-fake-never-leaks"
+const fakeAPIKey = "sk-fake-never-leaks" //nolint:gosec // G101: 测试用的假密钥，只用于断言不泄露
 
 // modelServer serves an OpenAI-compatible chat completion and records the
 // request it got.
