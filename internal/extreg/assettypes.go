@@ -62,6 +62,9 @@ func checkAssetType(at extwire.AssetType, assetEndpoint bool) error {
 	if err := CheckConfigSchema(at.ConfigSchema, at.Auth); err != nil {
 		return err
 	}
+	if fields := ModelFieldsFromSchema(at.ConfigSchema); len(fields) > 0 {
+		return fmt.Errorf(`configSchema.properties.%s: format:"model" is only for the extension's settings, not an asset type's config`, fields[0])
+	}
 	if err := assettype.CheckExtensionConfigFields(ConfigSchemaProperties(at.ConfigSchema), connectionSpec(at.Connection)); err != nil {
 		return err
 	}

@@ -654,6 +654,14 @@ ever shows whether it is set. The extension never receives a secret's plaintext:
   redirect off them fails before it is followed; any other address gets nothing
   injected and follows `network.http`).
 
+A settings field tagged `format:"model"` holds one of the models the user configured
+under Settings › AI, as `"<provider ID>:<model ID>"` — the value to pass on to
+[`opskat.CallModel`](#calling-a-model). The form renders it as one dropdown grouped by
+provider, with no default entry; a save naming a provider or model that does not exist
+is refused on that field, and a model deleted later shows as deleted until the user
+picks another. Only settings may declare one: an asset type's configSchema with a
+`format:"model"` field fails the load.
+
 The load fails, naming the rule, when the schema breaks an asset-config rule, when an
 endpoint field or `auth` is declared without `network.settingsEndpoint`, or when the
 permission is declared with no endpoint field. In tests, `opskat.NewTestHost(opskat.WithSettings(values, secrets))`
