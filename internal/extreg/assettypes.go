@@ -106,16 +106,17 @@ func CheckConfigSchema(schema map[string]any, auth *extwire.Auth) error {
 	return checkAuth(auth, declared, secrets)
 }
 
-// checkStringFormats checks that a format:"password" or format:"endpoint" field is
-// a string (or declares no type, which the form renders as a text input): a
-// secret is encrypted as a string and an endpoint parsed from one, so the host
-// could store or reach neither from another type.
+// checkStringFormats checks that a format:"password", format:"endpoint" or
+// format:"model" field is a string (or declares no type, which the form renders as
+// a text input): a secret is encrypted as a string, an endpoint parsed from one and
+// a model ref read from one, so the host could store, reach or resolve none of them
+// from another type.
 func checkStringFormats(schema map[string]any) error {
 	props, _ := schema["properties"].(map[string]any)
 	for _, name := range ConfigSchemaProperties(schema) {
 		prop, _ := props[name].(map[string]any)
 		format, _ := prop["format"].(string)
-		if format != "password" && format != "endpoint" {
+		if format != "password" && format != "endpoint" && format != extwire.FormatModel {
 			continue
 		}
 		if typ, ok := prop["type"]; ok && typ != "string" {

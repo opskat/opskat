@@ -79,7 +79,7 @@ interface ExtInfo {
   /** Set when the host refused the extension: it is listed but neither loaded nor toggleable. */
   loadError?: { kind: string; message: string };
   manifest?: {
-    permissions?: ExtPermissions & { ai?: boolean };
+    permissions?: ExtPermissions;
     /** What the user approved at install: commandReviewer marks the extension providing the command reviewer. */
     contributes?: { commandReviewer?: boolean };
     tools?: { name: string; hostOnly?: boolean; i18n?: { description?: string } }[];

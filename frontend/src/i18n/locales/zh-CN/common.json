@@ -4198,9 +4198,15 @@
         "required": "必填",
         "type": "值的类型不对",
         "enum": "请从选项中选择",
-        "unknown": "不是此扩展的设置项"
+        "unknown": "不是此扩展的设置项",
+        "model_not_found": "该模型已不存在，请重新选择"
       },
-      "saveAndTest": "保存并测试"
+      "saveAndTest": "保存并测试",
+      "modelPlaceholder": "选择模型",
+      "noProvider": "还没有配置 AI 供应商",
+      "addProvider": "添加供应商",
+      "modelDeleted": "（已删除）",
+      "modelReselect": "该模型或其供应商已被删除，请重新选择。"
     },
     "assetRouteWarning": "此扩展可以沿资产的连接路径连到你没有填写的地址，例如数据库重定向的目标、集群节点、隧道后面的主机。请确认你信任它的作者后再使用。",
     "kerberosWarning": "此扩展可以用资产里保存的 Kerberos 凭据去申请票据，请确认你信任它的作者后再使用。",

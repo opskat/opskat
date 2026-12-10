@@ -71,3 +71,16 @@ export function defaultValues(schema?: ExtensionConfigSchema): Record<string, un
   }
   return out;
 }
+
+/** format:"model" 字段的值：供应商 ID 与模型 ID，与后端 extwire.ModelRef 的写法一致。 */
+export function modelRef(providerId: number, model: string): string {
+  return `${providerId}:${model}`;
+}
+
+/** format:"model" 字段可选的一个 AI 供应商（AI store 里的供应商信息的子集）。 */
+export interface ModelProvider {
+  id: number;
+  name: string;
+  model?: string;
+  models?: Array<{ id: string; displayName?: string }>;
+}

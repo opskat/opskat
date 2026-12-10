@@ -11,13 +11,17 @@ import (
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 	"go.uber.org/zap"
 	"gorm.io/gorm"
 
 	"github.com/opskat/opskat/internal/extreg"
+	"github.com/opskat/opskat/internal/model/entity/ai_provider_entity"
 	"github.com/opskat/opskat/internal/model/entity/extension_data_entity"
 	"github.com/opskat/opskat/internal/model/entity/extension_settings_entity"
 	"github.com/opskat/opskat/internal/model/entity/extension_state_entity"
+	"github.com/opskat/opskat/internal/repository/ai_provider_repo"
+	"github.com/opskat/opskat/internal/repository/ai_provider_repo/mock_ai_provider_repo"
 	"github.com/opskat/opskat/internal/repository/extension_data_repo"
 	"github.com/opskat/opskat/internal/repository/extension_settings_repo"
 	"github.com/opskat/opskat/internal/repository/extension_state_repo"
@@ -64,6 +68,7 @@ func newSettingsFixture(t *testing.T) *settingsFixture {
 				"mode":    map[string]any{"type": "string", "enum": []any{"fast", "safe"}},
 				"timeout": map[string]any{"type": "integer"},
 				"verbose": map[string]any{"type": "boolean"},
+				"judge":   map[string]any{"type": "string", "format": "model"},
 			},
 			"required": []any{"baseURL", "apiKey"},
 		},
@@ -338,4 +343,35 @@ func TestSettingsFormIsLocalized(t *testing.T) {
 	assert.Equal(t, map[string]bool{"apiKey": true}, form.Secrets)
 	assert.Equal(t, map[string]any{"baseURL": "https://a.example"}, form.Values)
 	require.NotNil(t, form.Auth)
+}
+
+// A format:"model" field is saved only while it names a model that exists: a
+// ref to a missing provider or model is a field error and nothing is stored.
+func TestSaveSettingsRefusesAModelThatDoesNotExistAndSavesNothing(t *testing.T) {
+	f := newSettingsFixture(t)
+	provider := &ai_provider_entity.AIProvider{ID: 3, Type: "openai"}
+	require.NoError(t, provider.SetModels([]ai_provider_entity.ProviderModel{{ID: "gpt-a"}}))
+	old := ai_provider_repo.AIProvider()
+	t.Cleanup(func() { ai_provider_repo.RegisterAIProvider(old) })
+	repo := mock_ai_provider_repo.NewMockAIProviderRepo(gomock.NewController(t))
+	ai_provider_repo.RegisterAIProvider(repo)
+	repo.EXPECT().Find(gomock.Any(), int64(3)).Return(provider, nil).AnyTimes()
+	repo.EXPECT().Find(gomock.Any(), int64(9)).Return(nil, gorm.ErrRecordNotFound).AnyTimes()
+	base := map[string]any{"baseURL": "https://a.example", "apiKey": "s3cret"}
+	with := func(judge string) map[string]any {
+		v := map[string]any{"judge": judge}
+		for k, x := range base {
+			v[k] = x
+		}
+		return v
+	}
+
+	require.Empty(t, f.save(t, with("3:gpt-a")))
+	before := f.stored(t)
+	assert.Equal(t, "3:gpt-a", before["judge"])
+
+	for _, ref := range []string{"9:gpt-a", "3:other", "gpt-a"} {
+		assert.Equal(t, []SettingsFieldError{{Field: "judge", Code: SettingsErrModelNotFound}}, f.save(t, with(ref)), ref)
+		assert.Equal(t, before, f.stored(t), "a refused save leaves the stored settings as they were")
+	}
 }

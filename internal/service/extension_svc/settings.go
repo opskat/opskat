@@ -5,12 +5,14 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"slices"
 	"sort"
 
 	"github.com/opskat/opskat/internal/extreg"
+	"github.com/opskat/opskat/internal/service/ai_provider_svc"
 	"github.com/opskat/opskat/internal/service/credential_svc"
 	"github.com/opskat/opskat/pkg/extension"
 	"github.com/opskat/opskat/pkg/extwire"
@@ -40,6 +42,9 @@ const (
 	SettingsErrEnum = "enum"
 	// SettingsErrUnknown: configSchema declares no such field.
 	SettingsErrUnknown = "unknown"
+	// SettingsErrModelNotFound: a format:"model" field names a provider or a model
+	// that does not exist (or is not a model ref at all).
+	SettingsErrModelNotFound = "model_not_found"
 )
 
 // SettingsView is the stored settings as the form and config.get see them:
@@ -215,7 +220,13 @@ func (s *Service) SaveSettings(ctx context.Context, extName string, values map[s
 			row.Secrets[f] = old
 		}
 	}
-	if errs := validateSettings(def.ConfigSchema, next); len(errs) > 0 {
+	errs := validateSettings(def.ConfigSchema, next)
+	modelErrs, err := checkModelFields(ctx, def.ConfigSchema, next, errs)
+	if err != nil {
+		return nil, fmt.Errorf("check extension %q model settings: %w", extName, err)
+	}
+	if errs = append(errs, modelErrs...); len(errs) > 0 {
+		sort.Slice(errs, func(i, j int) bool { return errs[i].Field < errs[j].Field })
 		return errs, nil
 	}
 	for _, f := range typed {
@@ -264,6 +275,30 @@ func validateSettings(schema map[string]any, values map[string]any) []SettingsFi
 	}
 	sort.Slice(errs, func(i, j int) bool { return errs[i].Field < errs[j].Field })
 	return errs
+}
+
+// checkModelFields checks that each format:"model" value in values, one that is
+// not already in failed, names a provider and model that exist: the form offers
+// only those, so anything else was deleted since or never was a model ref.
+func checkModelFields(ctx context.Context, schema map[string]any, values map[string]any, failed []SettingsFieldError) ([]SettingsFieldError, error) {
+	var errs []SettingsFieldError
+	for _, f := range extreg.ModelFieldsFromSchema(schema) {
+		v, ok := values[f].(string)
+		if !ok || slices.ContainsFunc(failed, func(e SettingsFieldError) bool { return e.Field == f }) {
+			continue
+		}
+		ref, err := extwire.ParseModelRef(v)
+		if err == nil {
+			_, _, err = ai_provider_svc.ResolveModelRef(ctx, ref)
+			if err != nil && !errors.Is(err, ai_provider_svc.ErrModelNotFound) {
+				return nil, err
+			}
+		}
+		if err != nil {
+			errs = append(errs, SettingsFieldError{Field: f, Code: SettingsErrModelNotFound})
+		}
+	}
+	return errs, nil
 }
 
 // checkSettingValue returns the error code of v against one property; "" when it fits.

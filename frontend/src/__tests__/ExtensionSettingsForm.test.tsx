@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { ExtensionSettingsForm } from "../components/settings/ExtensionSettingsForm";
+import { useAIStore } from "@/stores/aiStore";
+import { ai } from "../../wailsjs/go/models";
 import { GetExtensionSettings, SaveExtensionSettings, TestCommandReviewer } from "../../wailsjs/go/extension/Extension";
 
 const toastError = vi.hoisted(() => vi.fn());
@@ -89,6 +91,26 @@ describe("ExtensionSettingsForm", () => {
     expect(screen.getByLabelText(/Service URL/)).toHaveAttribute("aria-invalid", "true");
     expect(screen.getByText("extension.settings.error.required")).toBeInTheDocument();
     expect(toastError).toHaveBeenCalledWith("extension.settings.invalid");
+    expect(notifySuccess).not.toHaveBeenCalled();
+  });
+
+  it("marks a model field whose saved model was deleted and shows the host's rejection under it", async () => {
+    const base = form() as unknown as {
+      configSchema: { properties: Record<string, unknown>; propertyOrder: string[] };
+    };
+    base.configSchema.propertyOrder.push("judge");
+    base.configSchema.properties.judge = { type: "string", format: "model", title: "Review model" };
+    useAIStore.setState({
+      providers: [ai.AIProviderInfo.createFrom({ id: 3, name: "OpenAI", models: [{ id: "gpt-a" }] })],
+    });
+    vi.mocked(GetExtensionSettings).mockResolvedValue({ ...base, values: { judge: "3:gone" } } as never);
+    vi.mocked(SaveExtensionSettings).mockResolvedValue([{ field: "judge", code: "model_not_found" }] as never);
+    await renderForm();
+    expect(screen.getByRole("combobox")).toHaveTextContent("extension.settings.modelDeleted");
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("extension-settings-save"));
+    });
+    expect(screen.getByText("extension.settings.error.model_not_found")).toBeInTheDocument();
     expect(notifySuccess).not.toHaveBeenCalled();
   });
 
