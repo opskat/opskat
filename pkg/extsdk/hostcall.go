@@ -22,6 +22,7 @@ type hostCaller interface {
 	ToolEvent(eventType string, data []byte)
 	ToolShouldStop() bool
 	KerberosTicket(spn string) ([]byte, error)
+	CallModel(req ModelRequest) (ModelAnswer, error)
 }
 
 // Package-level host call functions. All SDK code calls through these.
@@ -46,3 +47,6 @@ func hostKVSet(key string, value []byte) error      { return currentHost.KVSet(k
 func hostToolEvent(eventType string, data []byte)   { currentHost.ToolEvent(eventType, data) }
 func hostToolShouldStop() bool                      { return currentHost.ToolShouldStop() }
 func hostKerberosTicket(spn string) ([]byte, error) { return currentHost.KerberosTicket(spn) }
+func hostCallModel(req ModelRequest) (ModelAnswer, error) {
+	return currentHost.CallModel(req)
+}

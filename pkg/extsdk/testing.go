@@ -61,6 +61,13 @@ func WithKerberosTickets(source func(spn string) ([]byte, error)) TestOption {
 	return func(h *TestHost) { h.kerberosTickets = source }
 }
 
+// WithModel stands in for the user's model: CallModel answers what model returns
+// for the request the extension made — an error as the host's refusal (no
+// permissions.ai, a malformed request) would come back.
+func WithModel(model func(req ModelRequest) (ModelAnswer, error)) TestOption {
+	return func(h *TestHost) { h.model = model }
+}
+
 // TestHost simulates the host environment for extension unit testing.
 type TestHost struct {
 	assetConfigs map[int64]json.RawMessage
@@ -77,6 +84,8 @@ type TestHost struct {
 
 	// kerberosTickets is the source set via WithKerberosTickets.
 	kerberosTickets func(spn string) ([]byte, error)
+	// model is the fake set via WithModel.
+	model func(req ModelRequest) (ModelAnswer, error)
 }
 
 // NewTestHost creates a TestHost and installs it as the active host.
@@ -259,6 +268,14 @@ func (h *TestHost) KerberosTicket(spn string) ([]byte, error) {
 		return nil, fmt.Errorf("kerberos ticket refused: no ticket source in test (use WithKerberosTickets)")
 	}
 	return h.kerberosTickets(spn)
+}
+
+// CallModel answers from the fake set via WithModel; without one it refuses.
+func (h *TestHost) CallModel(req ModelRequest) (ModelAnswer, error) {
+	if h.model == nil {
+		return ModelAnswer{}, fmt.Errorf("model call refused: no model in test (use WithModel)")
+	}
+	return h.model(req)
 }
 
 // ToolShouldStop returns the cancellation flag (default false; set via WithToolCancel).
