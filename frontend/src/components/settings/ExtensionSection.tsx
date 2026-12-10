@@ -79,7 +79,7 @@ interface ExtInfo {
   /** Set when the host refused the extension: it is listed but neither loaded nor toggleable. */
   loadError?: { kind: string; message: string };
   manifest?: {
-    permissions?: ExtPermissions;
+    permissions?: ExtPermissions & { ai?: boolean };
     /** What the user approved at install: commandReviewer marks the extension providing the command reviewer. */
     contributes?: { commandReviewer?: boolean };
     tools?: { name: string; hostOnly?: boolean; i18n?: { description?: string } }[];
@@ -484,6 +484,7 @@ function ExtensionDetail({ ext }: { ext: ExtInfo }) {
     manifest?.policies?.groups || [];
   const pages: { id: string; i18n?: { name?: string }; slot?: string }[] = manifest?.frontend?.pages || [];
   const credentialsRead = ext.manifest?.permissions?.credentials === "read";
+  const aiPermission = ext.manifest?.permissions?.ai === true;
   const commandReviewer = ext.manifest?.contributes?.commandReviewer === true;
   const reviewQuestions = useReviewQuestions(ext.name, commandReviewer);
   // 纯审核扩展没有对外的工具、策略组和页面：只显示这个扩展真有的东西。
@@ -498,6 +499,15 @@ function ExtensionDetail({ ext }: { ext: ExtInfo }) {
         >
           <ShieldAlert className="h-4 w-4 mt-0.5 shrink-0" />
           <span>{t("extension.credentialsReadWarning")}</span>
+        </div>
+      )}
+      {aiPermission && (
+        <div
+          role="alert"
+          className="flex items-start gap-2 rounded-md border border-warning/40 bg-warning/15 p-3 text-sm text-warning"
+        >
+          <ShieldAlert className="h-4 w-4 mt-0.5 shrink-0" />
+          <span>{t("extension.aiWarning")}</span>
         </div>
       )}
       {commandReviewer && (
