@@ -26,11 +26,10 @@ func TestResolveModelRef(t *testing.T) {
 		ai_provider_repo.RegisterAIProvider(repo)
 		repo.EXPECT().Find(gomock.Any(), int64(3)).Return(provider, nil)
 
-		p, m, err := ResolveModelRef(context.Background(), extwire.ModelRef{ProviderID: 3, Model: "gpt-b"})
+		p, err := ResolveModelRef(context.Background(), extwire.ModelRef{ProviderID: 3, Model: "gpt-b"})
 
 		require.NoError(t, err)
 		require.Equal(t, int64(3), p.ID)
-		require.Equal(t, "gpt-b", m.ID)
 	})
 
 	t.Run("model not under the provider", func(t *testing.T) {
@@ -38,7 +37,7 @@ func TestResolveModelRef(t *testing.T) {
 		ai_provider_repo.RegisterAIProvider(repo)
 		repo.EXPECT().Find(gomock.Any(), int64(3)).Return(provider, nil)
 
-		_, _, err := ResolveModelRef(context.Background(), extwire.ModelRef{ProviderID: 3, Model: "other"})
+		_, err := ResolveModelRef(context.Background(), extwire.ModelRef{ProviderID: 3, Model: "other"})
 
 		require.ErrorIs(t, err, ErrModelNotFound)
 	})
@@ -48,7 +47,7 @@ func TestResolveModelRef(t *testing.T) {
 		ai_provider_repo.RegisterAIProvider(repo)
 		repo.EXPECT().Find(gomock.Any(), int64(9)).Return(nil, gorm.ErrRecordNotFound)
 
-		_, _, err := ResolveModelRef(context.Background(), extwire.ModelRef{ProviderID: 9, Model: "gpt-a"})
+		_, err := ResolveModelRef(context.Background(), extwire.ModelRef{ProviderID: 9, Model: "gpt-a"})
 
 		require.ErrorIs(t, err, ErrModelNotFound)
 	})
@@ -58,7 +57,7 @@ func TestResolveModelRef(t *testing.T) {
 		ai_provider_repo.RegisterAIProvider(repo)
 		repo.EXPECT().Find(gomock.Any(), int64(3)).Return(nil, errors.New("database offline"))
 
-		_, _, err := ResolveModelRef(context.Background(), extwire.ModelRef{ProviderID: 3, Model: "gpt-a"})
+		_, err := ResolveModelRef(context.Background(), extwire.ModelRef{ProviderID: 3, Model: "gpt-a"})
 
 		require.ErrorContains(t, err, "database offline")
 		require.NotErrorIs(t, err, ErrModelNotFound)

@@ -111,6 +111,23 @@ func TestCallModelSendsPromptsWithProviderConfigAndCapsTokens(t *testing.T) {
 	assert.EqualValues(t, modelCallMaxTokens, tokenLimit(srv.body))
 }
 
+// System is optional: a call without one sends the user message alone, not an
+// empty system message (which OpenAI-compatible services refuse for its missing
+// content).
+func TestCallModelWithoutSystemSendsOnlyTheUserMessage(t *testing.T) {
+	srv := newModelServer(t, http.StatusOK, "ok")
+	useProvider(t, srv.URL)
+
+	req := goodRequest()
+	req.System = ""
+	ans := call(context.Background(), req)
+
+	assert.Equal(t, extension.ModelAnswer{Text: "ok"}, ans)
+	msgs := srv.body["messages"].([]any)
+	require.Len(t, msgs, 1)
+	assert.Equal(t, map[string]any{"role": "user", "content": "USR"}, msgs[0])
+}
+
 func TestCallModelKeepsASmallerRequestedCap(t *testing.T) {
 	srv := newModelServer(t, http.StatusOK, "ok")
 	useProvider(t, srv.URL)

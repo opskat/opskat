@@ -63,7 +63,7 @@ func callModel(ctx context.Context, ref extwire.ModelRef, refErr error, req exte
 	if refErr != nil {
 		return extension.ModelAnswer{Reason: extwire.ReviewReasonNotConfigured}, refErr
 	}
-	p, _, err := ai_provider_svc.ResolveModelRef(ctx, ref)
+	p, err := ai_provider_svc.ResolveModelRef(ctx, ref)
 	if errors.Is(err, ai_provider_svc.ErrModelNotFound) {
 		return extension.ModelAnswer{Reason: extwire.ReviewReasonNotConfigured}, err
 	}
@@ -87,12 +87,16 @@ func callModel(ctx context.Context, ref extwire.ModelRef, refErr error, req exte
 	if effort := runner.NormalizeReasoningEffort(p.Type, req.ReasoningEffort); effort != "" {
 		thinking = &cagoProvider.ThinkingConfig{Effort: cagoProvider.ThinkingEffort(effort)}
 	}
+	// System is optional: an empty one is left out rather than sent as a system
+	// message without content, which OpenAI-compatible services refuse.
+	var msgs []cagoProvider.Message
+	if req.System != "" {
+		msgs = append(msgs, cagoProvider.Message{Role: cagoProvider.RoleSystem, Content: req.System})
+	}
+	msgs = append(msgs, cagoProvider.Message{Role: cagoProvider.RoleUser, Content: req.User})
 	resp, err := prov.ChatCompletion(ctx, &cagoProvider.CompletionRequest{
-		Model: ref.Model,
-		Messages: []cagoProvider.Message{
-			{Role: cagoProvider.RoleSystem, Content: req.System},
-			{Role: cagoProvider.RoleUser, Content: req.User},
-		},
+		Model:     ref.Model,
+		Messages:  msgs,
 		MaxTokens: &maxTokens,
 		Thinking:  thinking,
 	})

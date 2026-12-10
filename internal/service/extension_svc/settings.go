@@ -289,7 +289,7 @@ func checkModelFields(ctx context.Context, schema map[string]any, values map[str
 		}
 		ref, err := extwire.ParseModelRef(v)
 		if err == nil {
-			_, _, err = ai_provider_svc.ResolveModelRef(ctx, ref)
+			_, err = ai_provider_svc.ResolveModelRef(ctx, ref)
 			if err != nil && !errors.Is(err, ai_provider_svc.ErrModelNotFound) {
 				return nil, err
 			}
