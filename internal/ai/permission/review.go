@@ -17,17 +17,15 @@ import (
 
 // applyReviews 按生效权限模式（结合 AI 会话级模式与资产/分组安全上限，见 resolveEffectiveMode）
 // 就地处理 results 里"需要人确认"的结果，不区分资产类型：
-//   - 默认 / ask / read_only：原样保留，问人；
-//   - 辅助审批（assisted）：模型审核通过就放行，否则仍然问人；
-//   - Autopilot：模型审核通过就放行，否则直接拒绝，不等人；
-//   - 会话自动执行（auto）：同样先交给模型审核，通过就放行、未通过直接拒绝（不打扰人）；没有可用审核器、
-//     审核失败或不送审时退回问人，删除确认始终问人——任何命令都不会未经审核就自动执行。
+//   - 默认 / 会话 ask / allowlist：原样保留，问人；
+//   - 辅助审批（资产 assisted 或会话 assisted）：模型审核通过就放行，否则仍然问人；
+//   - Autopilot：模型审核通过就放行，否则直接拒绝，不等人。
 //
 // 规则已经放行或拒绝的结果原样保留。需要审核的命令一次交给审核端口（见 Reviewer）；shell
 // 命令送审前先限长，并判断是否既解码又执行代码，是就不送审（见 reviewRequestFor）。
 // 标上 UnreviewableReason 的结果和还会从管道读入内容（PipedInput）的命令只能由人判断，不交给
-// 模型也不由 auto 自动放行：辅助审批和 auto 照常问人，Autopilot 直接拒绝。不送审的命令都记为
-// ReviewSkipped 并写明原因，审批弹窗与审计据此说明为什么没有模型审核（issue #384）。
+// 模型：辅助审批照常问人，Autopilot 直接拒绝。不送审的命令都记为 ReviewSkipped 并写明原因，
+// 审批弹窗与审计据此说明为什么没有模型审核（issue #384）。
 // 没有注入审核端口时，需要审核的命令按审核失败处理（见 SetReviewer）。
 func applyReviews(ctx context.Context, reqs []PermissionRequest, results []aictx.CheckResult) {
 	var idx []int
@@ -38,12 +36,6 @@ func applyReviews(ctx context.Context, reqs []PermissionRequest, results []aictx
 			continue
 		}
 		mode := resolveEffectiveMode(ctx, reqs[i].AssetID)
-		if mode == policyent.SessionPermissionModeAuto &&
-			ApprovalKindFor(ctx, reqs[i].AssetID, ApprovalTypeFor(reqs[i].AssetType), reqs[i].Command) == ApprovalKindDelete {
-			logger.Ctx(ctx).Info("session auto mode kept confirmation for delete operation",
-				zap.Int64("assetID", reqs[i].AssetID), zap.String("assetType", reqs[i].AssetType))
-			continue
-		}
 		if !reviewedMode(mode) {
 			continue
 		}
@@ -131,30 +123,14 @@ func applyReview(ctx context.Context, req PermissionRequest, result aictx.CheckR
 
 	if info.Outcome == aictx.ReviewPass {
 		source := aictx.SourceAssistedAllow
-		switch mode {
-		case policyent.PermissionModeAutopilot:
+		if mode == policyent.PermissionModeAutopilot {
 			source = aictx.SourceAutopilotAllow
-		case policyent.SessionPermissionModeAuto:
-			source = aictx.SourceSessionAutoAllow
 		}
 		return aictx.CheckResult{Decision: aictx.Allow, DecisionSource: source, Review: info}
 	}
 	if mode == policyent.PermissionModeAssisted {
 		result.Review = info
 		return result
-	}
-	// 会话自动执行：只有审核明确不通过才直接拒绝；没有审核器、审核失败或不送审时退回问人。
-	if mode == policyent.SessionPermissionModeAuto {
-		if info.Outcome != aictx.ReviewReject {
-			result.Review = info
-			return result
-		}
-		return aictx.CheckResult{
-			Decision:       aictx.Deny,
-			DecisionSource: aictx.SourceSessionAutoDeny,
-			Message:        autopilotDenyMessage(ctx, info),
-			Review:         info,
-		}
 	}
 	return aictx.CheckResult{
 		Decision:       aictx.Deny,
@@ -166,8 +142,7 @@ func applyReview(ctx context.Context, req PermissionRequest, result aictx.CheckR
 
 // reviewedMode 判断这种权限模式下，原本要问人的命令会不会先交给模型审核。
 func reviewedMode(mode string) bool {
-	return mode == policyent.PermissionModeAssisted || mode == policyent.PermissionModeAutopilot ||
-		mode == policyent.SessionPermissionModeAuto
+	return mode == policyent.PermissionModeAssisted || mode == policyent.PermissionModeAutopilot
 }
 
 // ReviewsCommands 判断这台资产上原本要问人的命令会不会交给模型审核：生效的权限模式需要审核。

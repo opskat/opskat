@@ -18,7 +18,6 @@ func TestDeciderOf(t *testing.T) {
 		SourceAssistedAllow:         DeciderAssisted,
 		SourceAutopilotAllow:        DeciderAutopilot,
 		SourceAutopilotDeny:         DeciderAutopilot,
-		SourceSessionAutoAllow:      DeciderSessionAuto,
 		SourceExecUnsupportedType:   DeciderExecGate,
 		SourceExecGateBlocked:       DeciderExecGate,
 		SourceExecPrecheckFailed:    DeciderExecGate,

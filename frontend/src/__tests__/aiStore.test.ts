@@ -2993,7 +2993,7 @@ describe("session permission mode", () => {
       pendingReasoningByTab: {},
       pendingPermissionModeByTab: {},
       defaultReasoningEffort: "none",
-      defaultPermissionMode: "read_only",
+      defaultPermissionMode: "allowlist",
       lastSelectedModel: null,
       sidebarTabs: [],
       activeSidebarTabId: null,
@@ -3009,7 +3009,7 @@ describe("session permission mode", () => {
 
     vi.mocked(GetCommandReviewSettings).mockResolvedValueOnce({ defaultPermissionMode: "invalid-mode" } as any);
     await useAIStore.getState().loadDefaultPermissionMode();
-    expect(useAIStore.getState().defaultPermissionMode).toBe("read_only");
+    expect(useAIStore.getState().defaultPermissionMode).toBe("allowlist");
 
     useAIStore.getState().setDefaultPermissionMode("ask");
     expect(useAIStore.getState().defaultPermissionMode).toBe("ask");
@@ -3026,14 +3026,14 @@ describe("session permission mode", () => {
       pendingProviderByTab: {},
       pendingModelByTab: {},
       pendingReasoningByTab: {},
-      pendingPermissionModeByTab: { "tab-a": "auto" as const },
+      pendingPermissionModeByTab: { "tab-a": "assisted" as const },
       defaultReasoningEffort: "none" as const,
       defaultPermissionMode: "ask" as const,
     };
 
     expect(resolveConversationSelection(baseState, 1, "ai-1").permissionMode).toBe("assisted");
     expect(resolveConversationSelection(baseState, 2, "ai-2").permissionMode).toBe("ask");
-    expect(resolveConversationSelection(baseState, null, "tab-a").permissionMode).toBe("auto");
+    expect(resolveConversationSelection(baseState, null, "tab-a").permissionMode).toBe("assisted");
     expect(resolveConversationSelection(baseState, null, "tab-b").permissionMode).toBe("ask");
   });
 
@@ -3045,7 +3045,7 @@ describe("session permission mode", () => {
         Title: "新对话",
         ProviderID: 1,
         Model: "gpt-5",
-        PermissionMode: "read_only",
+        PermissionMode: "allowlist",
       })
     );
     vi.mocked(SetConversationPermissionMode).mockResolvedValue(undefined as any);
@@ -3079,7 +3079,7 @@ describe("session permission mode", () => {
         Title: "新对话",
         ProviderID: 1,
         Model: "gpt-5",
-        PermissionMode: "read_only",
+        PermissionMode: "allowlist",
       })
     );
     vi.mocked(SetConversationPermissionMode).mockResolvedValue(undefined as any);

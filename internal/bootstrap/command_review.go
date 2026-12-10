@@ -27,8 +27,8 @@ func registerCommandReview() {
 	permission.SetReviewer(svc)
 }
 
-// DefaultAIPermissionMode 返回新建 AI 会话的默认权限模式（ask / read_only / assisted / auto），
-// 没设置或取值非法时为 read_only。
+// DefaultAIPermissionMode 返回新建 AI 会话的默认权限模式（ask / allowlist / assisted），
+// 没设置或取值非法时为 allowlist。
 func DefaultAIPermissionMode() string {
 	return policy.NormalizeSessionPermissionMode(GetConfig().DefaultAIPermissionMode)
 }

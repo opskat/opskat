@@ -22,7 +22,7 @@ function makeConversation(overrides: Partial<conversation_entity.Conversation> &
     Model: "gpt-5",
     ProviderID: 1,
     ReasoningEffort: "none",
-    PermissionMode: "read_only",
+    PermissionMode: "allowlist",
     SessionData: "",
     ExternalSessionID: "",
     WorkDir: "",
@@ -52,7 +52,7 @@ describe("PermissionModePicker", () => {
       pendingReasoningByTab: {},
       pendingPermissionModeByTab: {},
       defaultReasoningEffort: "none",
-      defaultPermissionMode: "read_only",
+      defaultPermissionMode: "allowlist",
       lastSelectedModel: null,
       sidebarTabs: [],
       activeSidebarTabId: null,
@@ -68,16 +68,16 @@ describe("PermissionModePicker", () => {
     );
   });
 
-  it("renders all 4 modes with shortcut header and switches non-auto modes for an existing conversation", async () => {
+  it("renders the 3 modes with shortcut header and switches mode for an existing conversation", async () => {
     const user = userEvent.setup();
-    const conv = makeConversation({ ID: 10, PermissionMode: "read_only" });
+    const conv = makeConversation({ ID: 10, PermissionMode: "allowlist" });
     useAIStore.setState({ conversations: [conv] });
 
     render(<PermissionModePicker conversationId={10} hostTabId="ai-10" />);
 
     const trigger = screen.getByTestId("ai-permission-mode-picker");
-    expect(trigger).toHaveAttribute("data-mode", "read_only");
-    expect(trigger).toHaveTextContent("ai.permissionModeReadOnly");
+    expect(trigger).toHaveAttribute("data-mode", "allowlist");
+    expect(trigger).toHaveTextContent("ai.permissionModeAllowlist");
 
     await user.click(trigger);
 
@@ -85,7 +85,7 @@ describe("PermissionModePicker", () => {
     expect(screen.getByText("ai.permissionModeRecommended")).toBeInTheDocument();
 
     const options = screen.getAllByTestId("ai-permission-mode-option");
-    expect(options.map((el) => el.getAttribute("data-mode"))).toEqual(["ask", "read_only", "assisted", "auto"]);
+    expect(options.map((el) => el.getAttribute("data-mode"))).toEqual(["ask", "allowlist", "assisted"]);
 
     await user.click(options[2]); // assisted
 
@@ -103,7 +103,7 @@ describe("PermissionModePicker", () => {
     render(<PermissionModePicker conversationId={null} hostTabId="sidebar-blank" />);
 
     const trigger = screen.getByTestId("ai-permission-mode-picker");
-    expect(trigger).toHaveAttribute("data-mode", "read_only");
+    expect(trigger).toHaveAttribute("data-mode", "allowlist");
 
     await user.click(trigger);
     await user.click(screen.getAllByTestId("ai-permission-mode-option")[0]); // ask
@@ -113,41 +113,7 @@ describe("PermissionModePicker", () => {
     expect(screen.getByTestId("ai-permission-mode-picker")).toHaveAttribute("data-mode", "ask");
   });
 
-  it("requires confirmation dialog before switching to auto and preserves previous mode on cancel", async () => {
-    const user = userEvent.setup();
-    const conv = makeConversation({ ID: 11, PermissionMode: "read_only" });
-    useAIStore.setState({ conversations: [conv] });
-
-    render(<PermissionModePicker conversationId={11} hostTabId="ai-11" />);
-
-    await user.click(screen.getByTestId("ai-permission-mode-picker"));
-    await user.click(screen.getAllByTestId("ai-permission-mode-option")[3]); // auto
-
-    expect(await screen.findByText("ai.permissionModeAutoConfirmTitle")).toBeInTheDocument();
-    expect(screen.getByText("ai.permissionModeAutoConfirmDesc")).toBeInTheDocument();
-    expect(SetConversationPermissionMode).not.toHaveBeenCalled();
-
-    // Cancel leaves previous mode intact.
-    await user.click(screen.getByRole("button", { name: "action.cancel" }));
-    await waitFor(() => expect(screen.queryByText("ai.permissionModeAutoConfirmTitle")).not.toBeInTheDocument());
-    expect(SetConversationPermissionMode).not.toHaveBeenCalled();
-    expect(screen.getByTestId("ai-permission-mode-picker")).toHaveAttribute("data-mode", "read_only");
-
-    // Confirm applies auto mode.
-    await user.click(screen.getByTestId("ai-permission-mode-picker"));
-    await user.click(screen.getAllByTestId("ai-permission-mode-option")[3]); // auto
-    await user.click(await screen.findByTestId("ai-permission-mode-auto-confirm"));
-
-    await waitFor(() => {
-      expect(SetConversationPermissionMode).toHaveBeenCalledWith(11, "auto");
-    });
-    expect(useAIStore.getState().conversations[0].PermissionMode).toBe("auto");
-    expect(screen.getByTestId("ai-permission-mode-picker")).toHaveAttribute("data-mode", "auto");
-    expect(screen.getByTestId("ai-permission-mode-picker").className).toContain("text-warning");
-  });
-
-  it("cycles ask -> read_only -> assisted -> auto (with confirm dialog) -> ask via imperative handle", async () => {
-    const user = userEvent.setup();
+  it("cycles ask -> allowlist -> assisted -> ask via imperative handle", async () => {
     const pickerRef = createRef<PermissionModePickerHandle>();
     const conv = makeConversation({ ID: 12, PermissionMode: "ask" });
     useAIStore.setState({ conversations: [conv] });
@@ -155,28 +121,17 @@ describe("PermissionModePicker", () => {
     render(<PermissionModePicker ref={pickerRef} conversationId={12} hostTabId="ai-12" />);
     expect(screen.getByTestId("ai-permission-mode-picker")).toHaveAttribute("data-mode", "ask");
 
-    // ask -> read_only
+    // ask -> allowlist
     act(() => pickerRef.current?.cycleMode());
-    await waitFor(() => expect(SetConversationPermissionMode).toHaveBeenCalledWith(12, "read_only"));
-    expect(screen.getByTestId("ai-permission-mode-picker")).toHaveAttribute("data-mode", "read_only");
+    await waitFor(() => expect(SetConversationPermissionMode).toHaveBeenCalledWith(12, "allowlist"));
+    expect(screen.getByTestId("ai-permission-mode-picker")).toHaveAttribute("data-mode", "allowlist");
 
-    // read_only -> assisted
+    // allowlist -> assisted
     act(() => pickerRef.current?.cycleMode());
     await waitFor(() => expect(SetConversationPermissionMode).toHaveBeenCalledWith(12, "assisted"));
     expect(screen.getByTestId("ai-permission-mode-picker")).toHaveAttribute("data-mode", "assisted");
 
-    // assisted -> auto MUST open ConfirmDialog rather than silently enabling auto
-    act(() => pickerRef.current?.cycleMode());
-    expect(await screen.findByText("ai.permissionModeAutoConfirmTitle")).toBeInTheDocument();
-    expect(SetConversationPermissionMode).not.toHaveBeenCalledWith(12, "auto");
-    expect(screen.getByTestId("ai-permission-mode-picker")).toHaveAttribute("data-mode", "assisted");
-
-    // Confirm auto
-    await user.click(screen.getByTestId("ai-permission-mode-auto-confirm"));
-    await waitFor(() => expect(SetConversationPermissionMode).toHaveBeenCalledWith(12, "auto"));
-    expect(screen.getByTestId("ai-permission-mode-picker")).toHaveAttribute("data-mode", "auto");
-
-    // auto -> ask
+    // assisted -> ask
     act(() => pickerRef.current?.cycleMode());
     await waitFor(() => expect(SetConversationPermissionMode).toHaveBeenCalledWith(12, "ask"));
     expect(screen.getByTestId("ai-permission-mode-picker")).toHaveAttribute("data-mode", "ask");
@@ -189,7 +144,7 @@ describe("PermissionModePicker", () => {
       assets: [asset_entity.Asset.createFrom({ ID: 42, Name: "prod-db", Type: "mysql", GroupID: 0 })],
       groups: [],
     });
-    const conv = makeConversation({ ID: 13, PermissionMode: "read_only" });
+    const conv = makeConversation({ ID: 13, PermissionMode: "allowlist" });
     useAIStore.setState({ conversations: [conv] });
 
     render(
@@ -208,15 +163,15 @@ describe("PermissionModePicker", () => {
     const editor = screen.getByRole("textbox");
     await userEvent.click(editor);
 
-    // Shift+Tab cycles read_only -> assisted
+    // Shift+Tab cycles allowlist -> assisted
     fireEvent.keyDown(editor, { key: "Tab", code: "Tab", shiftKey: true });
     await waitFor(() => expect(SetConversationPermissionMode).toHaveBeenCalledWith(13, "assisted"));
 
-    // Open @ mention suggestion popup: Shift+Tab should NOT cycle to auto while popup is active
+    // Open @ mention suggestion popup: Shift+Tab should NOT cycle the mode while popup is active
     await userEvent.keyboard("@prod");
     await waitFor(() => expect(screen.getByRole("listbox")).toBeInTheDocument());
     fireEvent.keyDown(editor, { key: "Tab", code: "Tab", shiftKey: true });
-    expect(screen.queryByText("ai.permissionModeAutoConfirmTitle")).not.toBeInTheDocument();
+    expect(SetConversationPermissionMode).not.toHaveBeenCalledWith(13, "ask");
   });
 
   it("shows asset security ceiling indicator on trigger and dropdown when linked asset or parent group caps mode", async () => {
@@ -239,8 +194,8 @@ describe("PermissionModePicker", () => {
     await user.click(screen.getByTestId("ai-permission-mode-picker"));
     expect(screen.getByTestId("ai-permission-mode-capped-hint")).toHaveTextContent("ai.permissionModeCappedHint");
 
-    // Switching down to read_only (within ceiling "default") clears the cap indicator
-    await user.click(screen.getAllByTestId("ai-permission-mode-option")[1]); // read_only
+    // Switching down to allowlist (within ceiling "default") clears the cap indicator
+    await user.click(screen.getAllByTestId("ai-permission-mode-option")[1]); // allowlist
     await waitFor(() => expect(screen.queryByTestId("ai-permission-mode-capped")).not.toBeInTheDocument());
   });
 
@@ -277,7 +232,7 @@ describe("PermissionModePicker", () => {
     const user = userEvent.setup();
     const toastErrorSpy = vi.spyOn(toast, "error").mockImplementation(() => "");
     vi.mocked(SetConversationPermissionMode).mockRejectedValueOnce(new Error("db error"));
-    const conv = makeConversation({ ID: 16, PermissionMode: "read_only" });
+    const conv = makeConversation({ ID: 16, PermissionMode: "allowlist" });
     useAIStore.setState({ conversations: [conv] });
 
     try {
@@ -289,8 +244,8 @@ describe("PermissionModePicker", () => {
       await waitFor(() => {
         expect(toastErrorSpy).toHaveBeenCalledWith(i18n.t("ai.switchPermissionModeFailed"));
       });
-      expect(useAIStore.getState().conversations[0].PermissionMode).toBe("read_only");
-      expect(screen.getByTestId("ai-permission-mode-picker")).toHaveAttribute("data-mode", "read_only");
+      expect(useAIStore.getState().conversations[0].PermissionMode).toBe("allowlist");
+      expect(screen.getByTestId("ai-permission-mode-picker")).toHaveAttribute("data-mode", "allowlist");
     } finally {
       toastErrorSpy.mockRestore();
     }

@@ -276,13 +276,13 @@ func TestSessionPermissionMode_Ask(t *testing.T) {
 	})
 }
 
-func TestSessionPermissionMode_ReadOnlyAssistedAutoAndCeilings(t *testing.T) {
+func TestSessionPermissionMode_AllowlistAssistedAndCeilings(t *testing.T) {
 	const writeCmd = "systemctl restart nginx"
 
-	t.Run("read_only honors allow-list, prompts on writes, never invokes reviewer even if asset is assisted/autopilot", func(t *testing.T) {
+	t.Run("allowlist honors allow-list, prompts on writes, never invokes reviewer even if asset is assisted/autopilot", func(t *testing.T) {
 		ctx, mockAsset, _ := setupPolicyTest(t)
 		mockAsset.EXPECT().Find(gomock.Any(), int64(1)).Return(linuxReadOnlySSHAsset(1, policyent.PermissionModeAutopilot, 0), nil).AnyTimes()
-		roCtx := aictx.WithSessionPermissionMode(ctx, policyent.SessionPermissionModeReadOnly)
+		roCtx := aictx.WithSessionPermissionMode(ctx, policyent.SessionPermissionModeAllowlist)
 		f := registerFakeReviewer(t, reviewPass)
 
 		allow := CheckPermission(roCtx, asset_entity.AssetTypeSSH, 1, "ls -la")
@@ -296,7 +296,7 @@ func TestSessionPermissionMode_ReadOnlyAssistedAutoAndCeilings(t *testing.T) {
 		assert.False(t, ReviewsCommands(roCtx, 1))
 	})
 
-	t.Run("assisted invokes reviewer when ceiling is unset, clamps to read_only on explicit default ceiling", func(t *testing.T) {
+	t.Run("assisted invokes reviewer when ceiling is unset, clamps to allowlist on explicit default ceiling", func(t *testing.T) {
 		ctx, mockAsset, groups := setupPolicyTest(t)
 		groups.groups[10] = &group_entity.Group{ID: 10, ParentID: 20}
 		groups.groups[20] = &group_entity.Group{ID: 20, PermissionMode: policyent.PermissionModeDefault}
@@ -305,6 +305,7 @@ func TestSessionPermissionMode_ReadOnlyAssistedAutoAndCeilings(t *testing.T) {
 		mockAsset.EXPECT().Find(gomock.Any(), int64(2)).Return(linuxReadOnlySSHAsset(2, policyent.PermissionModeDefault, 0), nil).AnyTimes()
 		mockAsset.EXPECT().Find(gomock.Any(), int64(3)).Return(linuxReadOnlySSHAsset(3, "", 10), nil).AnyTimes()
 		mockAsset.EXPECT().Find(gomock.Any(), int64(4)).Return(linuxReadOnlySSHAsset(4, policyent.PermissionModeAutopilot, 0), nil).AnyTimes()
+		mockAsset.EXPECT().Find(gomock.Any(), int64(999)).Return(nil, errors.New("asset lookup failed")).AnyTimes()
 
 		assistedCtx := aictx.WithSessionPermissionMode(ctx, policyent.SessionPermissionModeAssisted)
 
@@ -316,14 +317,14 @@ func TestSessionPermissionMode_ReadOnlyAssistedAutoAndCeilings(t *testing.T) {
 		assert.Equal(t, aictx.SourceAssistedAllow, r.DecisionSource)
 		assert.Len(t, f.calls, 1)
 
-		// Explicit asset default ceiling -> clamped to read_only (no review)
+		// Explicit asset default ceiling -> clamped to allowlist (no review)
 		f2 := registerFakeReviewer(t, reviewPass)
 		assert.False(t, ReviewsCommands(assistedCtx, 2))
 		r2 := CheckPermission(assistedCtx, asset_entity.AssetTypeSSH, 2, writeCmd)
 		assert.Equal(t, aictx.NeedConfirm, r2.Decision)
 		assert.Empty(t, f2.calls)
 
-		// Explicit ancestor group default ceiling -> clamped to read_only (no review)
+		// Explicit ancestor group default ceiling -> clamped to allowlist (no review)
 		assert.False(t, ReviewsCommands(assistedCtx, 3))
 		r3 := CheckPermission(assistedCtx, asset_entity.AssetTypeSSH, 3, writeCmd)
 		assert.Equal(t, aictx.NeedConfirm, r3.Decision)
@@ -335,122 +336,13 @@ func TestSessionPermissionMode_ReadOnlyAssistedAutoAndCeilings(t *testing.T) {
 		r4 := CheckPermission(assistedCtx, asset_entity.AssetTypeSSH, 4, writeCmd)
 		assert.Equal(t, aictx.Deny, r4.Decision)
 		assert.Equal(t, aictx.SourceAutopilotDeny, r4.DecisionSource)
+
+		// Asset lookup error fails closed to allowlist: no review, asks the user
+		assert.False(t, ReviewsCommands(assistedCtx, 999))
+		assert.Equal(t, aictx.NeedConfirm, CheckPermission(assistedCtx, asset_entity.AssetTypeSSH, 999, writeCmd).Decision)
 	})
 
-	t.Run("auto sends writes to the reviewer (reject → Deny), keeps Deny/unparseable/piped/secret/delete/ceilings safe", func(t *testing.T) {
-		ctx, mockAsset, groups := setupPolicyTest(t)
-		groups.groups[10] = &group_entity.Group{ID: 10, ParentID: 20}
-		groups.groups[20] = &group_entity.Group{ID: 20, PermissionMode: policyent.PermissionModeDefault}
-
-		mockAsset.EXPECT().Find(gomock.Any(), int64(1)).Return(linuxReadOnlySSHAsset(1, "", 0), nil).AnyTimes()
-		mockAsset.EXPECT().Find(gomock.Any(), int64(2)).Return(linuxReadOnlySSHAsset(2, policyent.PermissionModeDefault, 0), nil).AnyTimes()
-		mockAsset.EXPECT().Find(gomock.Any(), int64(3)).Return(linuxReadOnlySSHAsset(3, "", 10), nil).AnyTimes()
-		mockAsset.EXPECT().Find(gomock.Any(), int64(4)).Return(linuxReadOnlySSHAsset(4, policyent.PermissionModeAssisted, 0), nil).AnyTimes()
-		mockAsset.EXPECT().Find(gomock.Any(), int64(5)).Return(linuxReadOnlySSHAsset(5, policyent.PermissionModeAutopilot, 0), nil).AnyTimes()
-		mockAsset.EXPECT().Find(gomock.Any(), int64(999)).Return(nil, errors.New("asset lookup failed")).AnyTimes()
-
-		autoCtx := aictx.WithSessionPermissionMode(ctx, policyent.SessionPermissionModeAuto)
-		f := registerFakeReviewer(t, reviewReject)
-
-		// Unset ceiling: allow-listed stays SourcePolicyAllow; writes go to the reviewer, a rejection blocks without asking
-		readRes := CheckPermission(autoCtx, asset_entity.AssetTypeSSH, 1, "ls -la")
-		assert.Equal(t, aictx.Allow, readRes.Decision)
-		assert.Equal(t, aictx.SourcePolicyAllow, readRes.DecisionSource)
-
-		writeRes := CheckPermission(autoCtx, asset_entity.AssetTypeSSH, 1, writeCmd)
-		assert.Equal(t, aictx.Deny, writeRes.Decision)
-		assert.Equal(t, aictx.SourceSessionAutoDeny, writeRes.DecisionSource)
-		require.NotNil(t, writeRes.Review)
-		assert.Equal(t, policyent.SessionPermissionModeAuto, writeRes.Review.Mode)
-		assert.Len(t, f.calls, 1)
-		assert.True(t, ReviewsCommands(autoCtx, 1))
-
-		// DenyList still hard-denies in auto mode
-		denyRes := CheckPermission(autoCtx, asset_entity.AssetTypeSSH, 1, "rm -rf /")
-		assert.Equal(t, aictx.Deny, denyRes.Decision)
-		assert.Equal(t, aictx.SourcePolicyDeny, denyRes.DecisionSource)
-
-		// Unparseable shell, no-command shell, piped stdin, and delete approval type still require human confirmation
-		unparseable := CheckPermission(autoCtx, asset_entity.AssetTypeSSH, 1, `echo "unterminated`)
-		assert.Equal(t, aictx.NeedConfirm, unparseable.Decision)
-		assert.Equal(t, aictx.ReviewReasonPolicyUnparseable, unparseable.UnreviewableReason)
-
-		noCmd := CheckPermission(autoCtx, asset_entity.AssetTypeSSH, 1, "FOO=bar")
-		assert.Equal(t, aictx.NeedConfirm, noCmd.Decision)
-		assert.Equal(t, aictx.ReviewReasonNoCommand, noCmd.UnreviewableReason)
-
-		piped := CheckPermissions(autoCtx, []PermissionRequest{{
-			AssetType: asset_entity.AssetTypeSSH, AssetID: 1, Command: writeCmd, PipedInput: true,
-		}})[0]
-		assert.Equal(t, aictx.NeedConfirm, piped.Decision)
-
-		delRes := CheckPermissions(autoCtx, []PermissionRequest{{
-			AssetType: ApprovalTypeDelete, AssetID: 1, Command: "delete asset web-01",
-		}})[0]
-		assert.Equal(t, aictx.NeedConfirm, delRes.Decision)
-
-		// Explicit asset default ceiling blocks auto
-		assert.Equal(t, aictx.NeedConfirm, CheckPermission(autoCtx, asset_entity.AssetTypeSSH, 2, writeCmd).Decision)
-
-		// Explicit group default ceiling blocks auto
-		assert.Equal(t, aictx.NeedConfirm, CheckPermission(autoCtx, asset_entity.AssetTypeSSH, 3, writeCmd).Decision)
-
-		// Explicit assisted ceiling clamps auto to assisted (must go through reviewer!)
-		assert.True(t, ReviewsCommands(autoCtx, 4))
-		assistedClamped := CheckPermission(autoCtx, asset_entity.AssetTypeSSH, 4, writeCmd)
-		assert.Equal(t, aictx.NeedConfirm, assistedClamped.Decision)
-		require.NotNil(t, assistedClamped.Review)
-		assert.Equal(t, aictx.ReviewReject, assistedClamped.Review.Outcome)
-		assert.Equal(t, policyent.PermissionModeAssisted, assistedClamped.Review.Mode)
-
-		// Explicit autopilot ceiling clamps auto to autopilot (reject -> Deny)
-		assert.True(t, ReviewsCommands(autoCtx, 5))
-		autopilotClamped := CheckPermission(autoCtx, asset_entity.AssetTypeSSH, 5, writeCmd)
-		assert.Equal(t, aictx.Deny, autopilotClamped.Decision)
-		assert.Equal(t, aictx.SourceAutopilotDeny, autopilotClamped.DecisionSource)
-
-		// Asset lookup error fails closed to read_only (does NOT auto-allow)
-		assert.Equal(t, aictx.NeedConfirm, CheckPermission(autoCtx, asset_entity.AssetTypeSSH, 999, writeCmd).Decision)
-	})
-
-	t.Run("auto runs a write only when the reviewer passes it; no reviewer or a failed review asks the user", func(t *testing.T) {
-		ctx, mockAsset, _ := setupPolicyTest(t)
-		mockAsset.EXPECT().Find(gomock.Any(), int64(1)).Return(linuxReadOnlySSHAsset(1, "", 0), nil).AnyTimes()
-		autoCtx := aictx.WithSessionPermissionMode(ctx, policyent.SessionPermissionModeAuto)
-
-		f := registerFakeReviewer(t, reviewPass)
-		pass := CheckPermission(autoCtx, asset_entity.AssetTypeSSH, 1, writeCmd)
-		assert.Equal(t, aictx.Allow, pass.Decision)
-		assert.Equal(t, aictx.SourceSessionAutoAllow, pass.DecisionSource)
-		assert.Len(t, f.calls, 1)
-
-		registerFakeReviewer(t, reviewFail)
-		failed := CheckPermission(autoCtx, asset_entity.AssetTypeSSH, 1, writeCmd)
-		assert.Equal(t, aictx.NeedConfirm, failed.Decision)
-		require.NotNil(t, failed.Review)
-		assert.Equal(t, aictx.ReviewFail, failed.Review.Outcome)
-
-		orig := reviewer
-		SetReviewer(nil)
-		t.Cleanup(func() { SetReviewer(orig) })
-		noReviewer := CheckPermission(autoCtx, asset_entity.AssetTypeSSH, 1, writeCmd)
-		assert.Equal(t, aictx.NeedConfirm, noReviewer.Decision)
-		require.NotNil(t, noReviewer.Review)
-		assert.Equal(t, aictx.ReviewReasonNoReviewer, noReviewer.Review.Reason)
-	})
-
-	t.Run("auto mode never auto-allows reading generic secret_value", func(t *testing.T) {
-		genCtx := reviewedGenericAsset(t, policyent.PermissionModeInherit)
-		autoGenCtx := aictx.WithSessionPermissionMode(genCtx, policyent.SessionPermissionModeAuto)
-		f := registerFakeReviewer(t, reviewPass)
-
-		res := CheckPermission(autoGenCtx, asset_entity.AssetTypeGeneric, 1, "secret:token")
-		assert.Equal(t, aictx.NeedConfirm, res.Decision)
-		assert.Equal(t, aictx.ReviewReasonSecretValue, res.UnreviewableReason)
-		assert.Empty(t, f.calls)
-	})
-
-	t.Run("invalid session permission mode fails closed to read_only", func(t *testing.T) {
+	t.Run("invalid session permission mode fails closed to allowlist", func(t *testing.T) {
 		ctx, mockAsset, _ := setupPolicyTest(t)
 		mockAsset.EXPECT().Find(gomock.Any(), int64(1)).Return(linuxReadOnlySSHAsset(1, "", 0), nil).AnyTimes()
 		badCtx := aictx.WithSessionPermissionMode(ctx, "yolo")

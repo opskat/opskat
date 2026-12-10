@@ -70,7 +70,7 @@ type AppConfig struct {
 	CommandReviewTimeoutMs int `json:"command_review_timeout_ms,omitempty"`
 	// CommandReviewExtension 是选用的审核扩展名。空表示启用中的审核扩展只有一个时用它。
 	CommandReviewExtension string `json:"command_review_extension,omitempty"`
-	// DefaultAIPermissionMode 是新建 AI 会话的默认权限模式（ask / read_only / assisted / auto）。
+	// DefaultAIPermissionMode 是新建 AI 会话的默认权限模式（ask / allowlist / assisted）。
 	DefaultAIPermissionMode string `json:"default_ai_permission_mode,omitempty"`
 }
 

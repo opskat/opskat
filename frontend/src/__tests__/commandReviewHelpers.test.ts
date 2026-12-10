@@ -11,7 +11,7 @@ import {
 
 describe("commandReview session permission mode helpers", () => {
   describe("normalizeSessionPermissionMode & isValidSessionPermissionMode", () => {
-    it.each<SessionPermissionMode>(["ask", "read_only", "assisted", "auto"])(
+    it.each<SessionPermissionMode>(["ask", "allowlist", "assisted"])(
       "accepts valid session mode %s unchanged",
       (mode) => {
         expect(isValidSessionPermissionMode(mode)).toBe(true);
@@ -19,11 +19,11 @@ describe("commandReview session permission mode helpers", () => {
       }
     );
 
-    it.each([undefined, null, "", "default", "autopilot", "READ_ONLY", "unknown"])(
-      "normalizes invalid or missing value %j to read_only",
+    it.each([undefined, null, "", "default", "autopilot", "auto", "read_only", "unknown"])(
+      "normalizes invalid or missing value %j to allowlist",
       (value) => {
         expect(isValidSessionPermissionMode(value)).toBe(false);
-        expect(normalizeSessionPermissionMode(value)).toBe("read_only");
+        expect(normalizeSessionPermissionMode(value)).toBe("allowlist");
       }
     );
   });
@@ -68,52 +68,44 @@ describe("commandReview session permission mode helpers", () => {
     it.each<[SessionPermissionMode, EffectivePermissionMode | null, SessionPermissionMode | "autopilot"]>([
       // No asset ceiling: session mode takes effect directly
       ["ask", null, "ask"],
-      ["read_only", null, "read_only"],
+      ["allowlist", null, "allowlist"],
       ["assisted", null, "assisted"],
-      ["auto", null, "auto"],
-      // Asset ceiling = default: ask stays ask, anything looser caps at read_only
+      // Asset ceiling = default: ask stays ask, anything looser caps at allowlist
       ["ask", "default", "ask"],
-      ["read_only", "default", "read_only"],
-      ["assisted", "default", "read_only"],
-      ["auto", "default", "read_only"],
-      // Asset ceiling = assisted: auto caps at assisted, stricter modes stay as-is
+      ["allowlist", "default", "allowlist"],
+      ["assisted", "default", "allowlist"],
+      // Asset ceiling = assisted: session modes stay as-is
       ["ask", "assisted", "ask"],
-      ["read_only", "assisted", "read_only"],
+      ["allowlist", "assisted", "allowlist"],
       ["assisted", "assisted", "assisted"],
-      ["auto", "assisted", "assisted"],
-      // Asset ceiling = autopilot: assisted and auto map to autopilot; ask/read_only stay stricter
+      // Asset ceiling = autopilot: assisted maps to autopilot; ask/allowlist stay stricter
       ["ask", "autopilot", "ask"],
-      ["read_only", "autopilot", "read_only"],
+      ["allowlist", "autopilot", "allowlist"],
       ["assisted", "autopilot", "autopilot"],
-      ["auto", "autopilot", "autopilot"],
     ])("effectiveSessionPermissionMode(%s, %s) === %s", (sessionMode, ceiling, expected) => {
       expect(effectiveSessionPermissionMode(sessionMode, ceiling)).toBe(expected);
     });
 
     it("normalizes invalid session mode before applying ceiling", () => {
-      expect(effectiveSessionPermissionMode("invalid" as SessionPermissionMode, null)).toBe("read_only");
-      expect(effectiveSessionPermissionMode("invalid" as SessionPermissionMode, "default")).toBe("read_only");
+      expect(effectiveSessionPermissionMode("invalid" as SessionPermissionMode, null)).toBe("allowlist");
+      expect(effectiveSessionPermissionMode("invalid" as SessionPermissionMode, "default")).toBe("allowlist");
     });
   });
 
   describe("isSessionModeCapped", () => {
     it.each<[SessionPermissionMode, EffectivePermissionMode | null, boolean]>([
       ["ask", null, false],
-      ["read_only", null, false],
+      ["allowlist", null, false],
       ["assisted", null, false],
-      ["auto", null, false],
       ["ask", "default", false],
-      ["read_only", "default", false],
+      ["allowlist", "default", false],
       ["assisted", "default", true],
-      ["auto", "default", true],
       ["ask", "assisted", false],
-      ["read_only", "assisted", false],
+      ["allowlist", "assisted", false],
       ["assisted", "assisted", false],
-      ["auto", "assisted", true],
       ["ask", "autopilot", false],
-      ["read_only", "autopilot", false],
+      ["allowlist", "autopilot", false],
       ["assisted", "autopilot", true],
-      ["auto", "autopilot", true],
     ])("isSessionModeCapped(%s, %s) === %s", (sessionMode, ceiling, expected) => {
       expect(isSessionModeCapped(sessionMode, ceiling)).toBe(expected);
     });

@@ -225,10 +225,10 @@ func TestConversationSvc_UpdatePermissionMode(t *testing.T) {
 		})
 
 		convey.Convey("会话不存在时透传 repo 错误", func() {
-			mockRepo.EXPECT().UpdatePermissionMode(gomock.Any(), int64(999), "auto", gomock.Any()).
+			mockRepo.EXPECT().UpdatePermissionMode(gomock.Any(), int64(999), "assisted", gomock.Any()).
 				Return(errors.New("record not found"))
 
-			err := Conversation().UpdatePermissionMode(ctx, 999, "auto")
+			err := Conversation().UpdatePermissionMode(ctx, 999, "assisted")
 			assert.Error(t, err)
 		})
 	})

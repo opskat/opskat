@@ -491,7 +491,7 @@ func (a *AI) SetConversationReasoningEffort(convID int64, effort string) error {
 	return nil
 }
 
-// SetConversationPermissionMode 为指定会话设置权限模式（ask / read_only / assisted / auto）。
+// SetConversationPermissionMode 为指定会话设置权限模式（ask / allowlist / assisted）。
 func (a *AI) SetConversationPermissionMode(convID int64, mode string) error {
 	ctx := i18n.Ctx(a.ctx, a.lang.Lang())
 	logger.Ctx(ctx).Info("set conversation permission mode start",

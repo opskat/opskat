@@ -15,14 +15,14 @@ func TestValidatePermissionMode(t *testing.T) {
 }
 
 func TestValidateAndNormalizeSessionPermissionMode(t *testing.T) {
-	for _, m := range []string{SessionPermissionModeAsk, SessionPermissionModeReadOnly, SessionPermissionModeAssisted, SessionPermissionModeAuto} {
+	for _, m := range []string{SessionPermissionModeAsk, SessionPermissionModeAllowlist, SessionPermissionModeAssisted} {
 		assert.NoError(t, ValidateSessionPermissionMode(m), m)
 		assert.Equal(t, m, NormalizeSessionPermissionMode(m))
 	}
 	assert.Error(t, ValidateSessionPermissionMode(""))
 	assert.Error(t, ValidateSessionPermissionMode("allow_all"))
-	assert.Equal(t, SessionPermissionModeReadOnly, NormalizeSessionPermissionMode(""))
-	assert.Equal(t, SessionPermissionModeReadOnly, NormalizeSessionPermissionMode("bogus"))
+	assert.Equal(t, SessionPermissionModeAllowlist, NormalizeSessionPermissionMode(""))
+	assert.Equal(t, SessionPermissionModeAllowlist, NormalizeSessionPermissionMode("bogus"))
 }
 
 func TestEffectiveSessionPermissionMode(t *testing.T) {
@@ -34,21 +34,17 @@ func TestEffectiveSessionPermissionMode(t *testing.T) {
 	}{
 		{"empty session defers to asset mode", "", PermissionModeDefault, ""},
 		{"unset ceiling preserves ask", SessionPermissionModeAsk, PermissionModeInherit, SessionPermissionModeAsk},
-		{"unset ceiling preserves read_only", SessionPermissionModeReadOnly, PermissionModeInherit, SessionPermissionModeReadOnly},
+		{"unset ceiling preserves allowlist", SessionPermissionModeAllowlist, PermissionModeInherit, SessionPermissionModeAllowlist},
 		{"unset ceiling preserves assisted", SessionPermissionModeAssisted, PermissionModeInherit, SessionPermissionModeAssisted},
-		{"unset ceiling preserves auto", SessionPermissionModeAuto, PermissionModeInherit, SessionPermissionModeAuto},
 		{"default ceiling allows ask", SessionPermissionModeAsk, PermissionModeDefault, SessionPermissionModeAsk},
-		{"default ceiling keeps read_only", SessionPermissionModeReadOnly, PermissionModeDefault, SessionPermissionModeReadOnly},
-		{"default ceiling caps assisted to read_only", SessionPermissionModeAssisted, PermissionModeDefault, SessionPermissionModeReadOnly},
-		{"default ceiling caps auto to read_only", SessionPermissionModeAuto, PermissionModeDefault, SessionPermissionModeReadOnly},
+		{"default ceiling keeps allowlist", SessionPermissionModeAllowlist, PermissionModeDefault, SessionPermissionModeAllowlist},
+		{"default ceiling caps assisted to allowlist", SessionPermissionModeAssisted, PermissionModeDefault, SessionPermissionModeAllowlist},
 		{"assisted ceiling allows ask", SessionPermissionModeAsk, PermissionModeAssisted, SessionPermissionModeAsk},
-		{"assisted ceiling allows read_only", SessionPermissionModeReadOnly, PermissionModeAssisted, SessionPermissionModeReadOnly},
+		{"assisted ceiling allows allowlist", SessionPermissionModeAllowlist, PermissionModeAssisted, SessionPermissionModeAllowlist},
 		{"assisted ceiling allows assisted", SessionPermissionModeAssisted, PermissionModeAssisted, SessionPermissionModeAssisted},
-		{"assisted ceiling caps auto to assisted", SessionPermissionModeAuto, PermissionModeAssisted, SessionPermissionModeAssisted},
 		{"autopilot ceiling keeps ask", SessionPermissionModeAsk, PermissionModeAutopilot, SessionPermissionModeAsk},
-		{"autopilot ceiling keeps read_only", SessionPermissionModeReadOnly, PermissionModeAutopilot, SessionPermissionModeReadOnly},
+		{"autopilot ceiling keeps allowlist", SessionPermissionModeAllowlist, PermissionModeAutopilot, SessionPermissionModeAllowlist},
 		{"autopilot ceiling keeps autopilot review on assisted", SessionPermissionModeAssisted, PermissionModeAutopilot, PermissionModeAutopilot},
-		{"autopilot ceiling keeps autopilot review on auto", SessionPermissionModeAuto, PermissionModeAutopilot, PermissionModeAutopilot},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

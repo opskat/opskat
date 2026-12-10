@@ -49,7 +49,7 @@ func TestGetCommandReviewSettings_DefaultsAndRoundTrip(t *testing.T) {
 	got, err := s.GetCommandReviewSettings()
 	require.NoError(t, err)
 	assert.Equal(t, int(command_review_svc.DefaultTimeout.Milliseconds()), got.TimeoutMs)
-	assert.Equal(t, policy.SessionPermissionModeReadOnly, got.DefaultPermissionMode)
+	assert.Equal(t, policy.SessionPermissionModeAllowlist, got.DefaultPermissionMode)
 }
 
 func TestSaveDefaultAIPermissionMode(t *testing.T) {
@@ -59,9 +59,8 @@ func TestSaveDefaultAIPermissionMode(t *testing.T) {
 
 	for _, mode := range []string{
 		policy.SessionPermissionModeAsk,
-		policy.SessionPermissionModeReadOnly,
+		policy.SessionPermissionModeAllowlist,
 		policy.SessionPermissionModeAssisted,
-		policy.SessionPermissionModeAuto,
 	} {
 		require.NoError(t, s.SaveDefaultAIPermissionMode(mode))
 		got, err := s.GetCommandReviewSettings()
@@ -72,5 +71,5 @@ func TestSaveDefaultAIPermissionMode(t *testing.T) {
 	// 非法值被拒绝且保留原配置
 	assert.Error(t, s.SaveDefaultAIPermissionMode("autopilot"))
 	assert.Error(t, s.SaveDefaultAIPermissionMode(""))
-	assert.Equal(t, policy.SessionPermissionModeAuto, bootstrap.DefaultAIPermissionMode())
+	assert.Equal(t, policy.SessionPermissionModeAssisted, bootstrap.DefaultAIPermissionMode())
 }

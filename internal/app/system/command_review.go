@@ -87,7 +87,7 @@ func (s *System) SaveCommandReviewTimeout(timeoutMs int) error {
 	return nil
 }
 
-// SaveDefaultAIPermissionMode 保存新建 AI 会话的默认权限模式（ask / read_only / assisted / auto）。
+// SaveDefaultAIPermissionMode 保存新建 AI 会话的默认权限模式（ask / allowlist / assisted）。
 func (s *System) SaveDefaultAIPermissionMode(mode string) error {
 	ctx := s.desktopCtx()
 	logger.Ctx(ctx).Info("save default AI permission mode start", zap.String("mode", mode))

@@ -323,9 +323,8 @@ func TestAI_SetConversationPermissionMode(t *testing.T) {
 	t.Run("合法会话权限模式均能落盘", func(t *testing.T) {
 		for _, mode := range []string{
 			policy.SessionPermissionModeAsk,
-			policy.SessionPermissionModeReadOnly,
+			policy.SessionPermissionModeAllowlist,
 			policy.SessionPermissionModeAssisted,
-			policy.SessionPermissionModeAuto,
 		} {
 			ctrl := gomock.NewController(t)
 			convRepo := mock_conversation_repo.NewMockConversationRepo(ctrl)
@@ -342,7 +341,7 @@ func TestAI_SetConversationPermissionMode(t *testing.T) {
 		// 不设置 EXPECT：任何写库调用都会触发失败。
 		conversation_repo.RegisterConversation(mock_conversation_repo.NewMockConversationRepo(ctrl))
 
-		for _, bad := range []string{"", "default", "autopilot", "yolo"} {
+		for _, bad := range []string{"", "default", "autopilot", "auto", "read_only", "yolo"} {
 			assert.Error(t, newAI().SetConversationPermissionMode(10, bad), "bad=%q", bad)
 		}
 		ctrl.Finish()
@@ -364,15 +363,15 @@ func TestAI_SetConversationPermissionMode(t *testing.T) {
 
 func TestResolveSessionPermissionMode(t *testing.T) {
 	// 会话已有权限模式优先
-	assert.Equal(t, policy.SessionPermissionModeAuto, resolveSessionPermissionMode(
-		&conversation_entity.Conversation{PermissionMode: policy.SessionPermissionModeAuto},
+	assert.Equal(t, policy.SessionPermissionModeAssisted, resolveSessionPermissionMode(
+		&conversation_entity.Conversation{PermissionMode: policy.SessionPermissionModeAssisted},
 		runner.AIContext{PermissionMode: policy.SessionPermissionModeAsk},
 	))
 
-	// 会话落盘了非法旧值时 fail-closed 归一为 read_only
-	assert.Equal(t, policy.SessionPermissionModeReadOnly, resolveSessionPermissionMode(
+	// 会话落盘了非法旧值时 fail-closed 归一为 allowlist
+	assert.Equal(t, policy.SessionPermissionModeAllowlist, resolveSessionPermissionMode(
 		&conversation_entity.Conversation{PermissionMode: "bogus"},
-		runner.AIContext{PermissionMode: policy.SessionPermissionModeAuto},
+		runner.AIContext{PermissionMode: policy.SessionPermissionModeAssisted},
 	))
 
 	// 老会话 PermissionMode 为空时采用前端传入的合法模式

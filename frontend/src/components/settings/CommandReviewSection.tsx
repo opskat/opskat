@@ -33,9 +33,8 @@ const TIMEOUT_MAX = 60000;
 
 const SESSION_PERMISSION_MODE_LABEL_KEY: Record<SessionPermissionMode, string> = {
   ask: "ai.permissionModeAsk",
-  read_only: "ai.permissionModeReadOnly",
+  allowlist: "ai.permissionModeAllowlist",
   assisted: "ai.permissionModeAssisted",
-  auto: "ai.permissionModeAuto",
 };
 
 /**

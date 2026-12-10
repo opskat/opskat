@@ -80,7 +80,7 @@ func GetPolicyLang(ctx context.Context) string {
 	return ""
 }
 
-// WithSessionPermissionMode 注入 AI 会话级权限模式（ask / read_only / assisted / auto）。
+// WithSessionPermissionMode 注入 AI 会话级权限模式（ask / allowlist / assisted）。
 func WithSessionPermissionMode(ctx context.Context, mode string) context.Context {
 	return context.WithValue(ctx, sessionPermissionModeKey{}, mode)
 }

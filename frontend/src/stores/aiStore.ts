@@ -2233,7 +2233,7 @@ interface AIState {
   pendingPermissionModeByTab: Record<string, SessionPermissionMode>;
   // 用户上次在对话中选择的默认思考深度偏好（localStorage 记忆，默认 "none"）。
   defaultReasoningEffort: ReasoningEffort;
-  // 全局默认会话权限模式（由后端 command review settings 加载，默认 "read_only"）。
+  // 全局默认会话权限模式（由后端 command review settings 加载，默认 "allowlist"）。
   defaultPermissionMode: SessionPermissionMode;
   // 用户上次在 AI 助手中选择的供应商与模型（localStorage 记忆，新建会话默认使用）。
   lastSelectedModel: LastSelectedModel | null;
@@ -2360,7 +2360,7 @@ export const useAIStore = create<AIState>((set, get) => {
     pendingReasoningByTab: {},
     pendingPermissionModeByTab: {},
     defaultReasoningEffort: loadDefaultReasoningEffort(),
-    defaultPermissionMode: "read_only",
+    defaultPermissionMode: "allowlist",
     lastSelectedModel: loadLastSelectedModel(),
 
     sidebarTabs: initialSidebarState.tabs,
@@ -2379,7 +2379,7 @@ export const useAIStore = create<AIState>((set, get) => {
       }
       // 刷新可切换的模型列表（与 configured 同源刷新：启动 + 增删改激活 Provider 后都会走到）。
       await get().loadProviders();
-      // 启动时同步加载全局默认会话权限模式（静默失败回退 read_only）。
+      // 启动时同步加载全局默认会话权限模式（静默失败回退 allowlist）。
       void get().loadDefaultPermissionMode();
     },
 

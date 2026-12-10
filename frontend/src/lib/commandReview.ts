@@ -9,9 +9,9 @@ export type PermissionMode = "" | "default" | "assisted" | "autopilot";
 export type EffectivePermissionMode = Exclude<PermissionMode, "">;
 
 /** AI 助手会话级权限模式，与后端 policy.SessionPermissionMode* 一致。 */
-export type SessionPermissionMode = "ask" | "read_only" | "assisted" | "auto";
+export type SessionPermissionMode = "ask" | "allowlist" | "assisted";
 
-export const SESSION_PERMISSION_MODES: readonly SessionPermissionMode[] = ["ask", "read_only", "assisted", "auto"];
+export const SESSION_PERMISSION_MODES: readonly SessionPermissionMode[] = ["ask", "allowlist", "assisted"];
 
 const VALID_SESSION_PERMISSION_MODES = new Set<string>(SESSION_PERMISSION_MODES);
 
@@ -20,7 +20,7 @@ export function isValidSessionPermissionMode(mode?: string | null): mode is Sess
 }
 
 export function normalizeSessionPermissionMode(mode?: string | null): SessionPermissionMode {
-  return isValidSessionPermissionMode(mode) ? mode : "read_only";
+  return isValidSessionPermissionMode(mode) ? mode : "allowlist";
 }
 
 /** 一次模型审核的结果，对应后端 aictx.ReviewInfo 的 JSON。 */
@@ -197,17 +197,11 @@ export function effectiveSessionPermissionMode(
   assetCeiling: EffectivePermissionMode | null
 ): SessionPermissionMode | "autopilot" {
   const mode = normalizeSessionPermissionMode(sessionMode);
-  if (assetCeiling == null) return mode;
-  if (assetCeiling === "default") {
-    return mode === "ask" ? "ask" : "read_only";
-  }
-  if (assetCeiling === "assisted") {
-    return mode === "auto" ? "assisted" : mode;
-  }
+  if (assetCeiling == null || assetCeiling === "assisted") return mode;
   if (assetCeiling === "autopilot") {
-    return mode === "assisted" || mode === "auto" ? "autopilot" : mode;
+    return mode === "assisted" ? "autopilot" : mode;
   }
-  return mode === "ask" ? "ask" : "read_only";
+  return mode === "ask" ? "ask" : "allowlist";
 }
 
 /** 当前会话权限模式是否被资产/分组显式权限上限收紧。 */

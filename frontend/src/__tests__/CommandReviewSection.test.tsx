@@ -190,13 +190,13 @@ describe("CommandReviewSection", () => {
       timeoutMs: 5000,
       lastFailReason: "",
       lastFailAt: 0,
-      defaultPermissionMode: "read_only",
+      defaultPermissionMode: "allowlist",
     } as never);
-    useAIStore.setState({ defaultPermissionMode: "read_only" });
+    useAIStore.setState({ defaultPermissionMode: "allowlist" });
 
     await renderSection();
     expect(screen.getByTestId("default-permission-mode-section")).toBeInTheDocument();
-    expect(screen.getByTestId("default-permission-mode-read_only")).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByTestId("default-permission-mode-allowlist")).toHaveAttribute("aria-checked", "true");
 
     await act(async () => {
       fireEvent.click(screen.getByTestId("default-permission-mode-assisted"));

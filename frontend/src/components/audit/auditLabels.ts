@@ -11,8 +11,6 @@ const DECISION_SOURCES: Record<string, { id: string; className: string }> = {
   assisted_allow: { id: "assisted", className: "bg-success/15 text-success" },
   autopilot_allow: { id: "autopilot", className: "bg-success/15 text-success" },
   autopilot_deny: { id: "autopilot", className: "bg-destructive/15 text-destructive" },
-  session_auto_allow: { id: "sessionAuto", className: "bg-success/15 text-success" },
-  session_auto_deny: { id: "sessionAuto", className: "bg-destructive/15 text-destructive" },
   exec_unsupported_type: { id: "execUnsupportedType", className: "bg-destructive/15 text-destructive" },
   exec_gate_blocked: { id: "execGateBlocked", className: "bg-destructive/15 text-destructive" },
   exec_precheck_failed: { id: "execPrecheckFailed", className: "bg-destructive/15 text-destructive" },
