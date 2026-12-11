@@ -19,6 +19,7 @@ import { FieldLabel } from "@/components/asset/fields";
 import { getModelDisplayName, resolveProviderModels } from "@/components/ai/protocols";
 import {
   modelRef,
+  parseModelRef,
   visibleFields,
   type ModelProvider,
   type ExtensionConfigProperty,
@@ -88,7 +89,10 @@ function ModelField({
   }
 
   const groups = providers.map((p) => ({ provider: p, models: resolveProviderModels(p) }));
-  const deleted = value !== "" && !groups.some((g) => g.models.some((m) => modelRef(g.provider.id, m.id) === value));
+  const selected = groups
+    .flatMap(({ provider, models }) => models.map((m) => ({ provider, model: m })))
+    .find(({ provider, model }) => modelRef(provider.id, model.id) === value);
+  const deleted = value !== "" && !selected;
   return (
     <>
       <Select value={value} onValueChange={onChange}>
@@ -96,7 +100,13 @@ function ModelField({
           <SelectValue placeholder={placeholder || t("extension.settings.modelPlaceholder")}>
             {deleted ? (
               <span className="truncate text-destructive">
-                {value} {t("extension.settings.modelDeleted")}
+                {t("extension.settings.modelDeleted", { model: parseModelRef(value)?.model ?? value })}
+              </span>
+            ) : selected ? (
+              // 不同供应商可以有同名模型：收起时连同供应商一起显示。
+              <span className="truncate">
+                {getModelDisplayName(selected.model)}
+                <span className="ml-1.5 text-muted-foreground">· {selected.provider.name}</span>
               </span>
             ) : undefined}
           </SelectValue>
@@ -120,7 +130,8 @@ function ModelField({
           ))}
         </SelectContent>
       </Select>
-      {deleted && <p className="text-xs text-destructive">{t("extension.settings.modelReselect")}</p>}
+      {/* 保存被宿主拒绝时由字段错误说明，这里不再重复。 */}
+      {deleted && !invalid && <p className="text-xs text-destructive">{t("extension.settings.modelReselect")}</p>}
     </>
   );
 }

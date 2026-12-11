@@ -214,8 +214,8 @@ describe('ExtensionConfigForm format="model"', () => {
       />
     );
     const trigger = screen.getByRole("combobox");
-    expect(trigger).toHaveTextContent("3:gone");
     expect(trigger).toHaveTextContent("extension.settings.modelDeleted");
+    expect(trigger).not.toHaveTextContent("3:"); // the provider ID is internal, never shown
     expect(trigger.querySelector(".text-destructive")).not.toBeNull();
     expect(screen.getByText("extension.settings.modelReselect")).toBeInTheDocument();
   });
@@ -243,6 +243,8 @@ describe('ExtensionConfigForm format="model"', () => {
     );
     const trigger = screen.getByRole("combobox");
     expect(trigger).toHaveTextContent("gpt-b");
+    // Two providers can offer the same model ID: the closed field names the provider too.
+    expect(trigger).toHaveTextContent("OpenAI");
     expect(trigger).not.toHaveTextContent("extension.settings.modelDeleted");
     expect(screen.queryByText("extension.settings.modelReselect")).toBeNull();
   });

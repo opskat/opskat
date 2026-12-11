@@ -4205,7 +4205,7 @@
       "modelPlaceholder": "选择模型",
       "noProvider": "还没有配置 AI 供应商",
       "addProvider": "添加供应商",
-      "modelDeleted": "（已删除）",
+      "modelDeleted": "{{model}}（已删除）",
       "modelReselect": "该模型或其供应商已被删除，请重新选择。"
     },
     "assetRouteWarning": "此扩展可以沿资产的连接路径连到你没有填写的地址，例如数据库重定向的目标、集群节点、隧道后面的主机。请确认你信任它的作者后再使用。",

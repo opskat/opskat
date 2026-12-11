@@ -4205,7 +4205,7 @@
       "modelPlaceholder": "Select a model",
       "noProvider": "No AI provider is configured yet",
       "addProvider": "Add a provider",
-      "modelDeleted": "(deleted)",
+      "modelDeleted": "{{model}} (deleted)",
       "modelReselect": "This model or its provider was deleted. Select another."
     },
     "assetRouteWarning": "This extension can dial any address along an asset's connection path — database redirects, cluster nodes, hosts behind its tunnel — not just the address you typed. Keep it only if you trust its author.",

@@ -111,6 +111,8 @@ describe("ExtensionSettingsForm", () => {
       fireEvent.click(screen.getByTestId("extension-settings-save"));
     });
     expect(screen.getByText("extension.settings.error.model_not_found")).toBeInTheDocument();
+    // The host's rejection replaces the deleted hint instead of repeating it.
+    expect(screen.queryByText("extension.settings.modelReselect")).toBeNull();
     expect(notifySuccess).not.toHaveBeenCalled();
   });
 
