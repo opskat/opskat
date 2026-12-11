@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/opskat/opskat/internal/ai/permission"
+	"github.com/opskat/opskat/internal/model/entity/policy"
 	"github.com/opskat/opskat/internal/repository/command_review_repo"
 	"github.com/opskat/opskat/internal/service/command_review_svc"
 	"github.com/opskat/opskat/internal/service/command_review_svc/reviewerreg"
@@ -24,6 +25,12 @@ func registerCommandReview() {
 	)
 	command_review_svc.Register(svc)
 	permission.SetReviewer(svc)
+}
+
+// DefaultAIPermissionMode 返回新建 AI 会话的默认权限模式（ask / allowlist / assisted），
+// 没设置或取值非法时为 allowlist。
+func DefaultAIPermissionMode() string {
+	return policy.NormalizeSessionPermissionMode(GetConfig().DefaultAIPermissionMode)
 }
 
 // CommandReviewTimeout 是每次调用审核器的超时，没设置时用默认值。

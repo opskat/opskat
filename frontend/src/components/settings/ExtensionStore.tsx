@@ -18,6 +18,7 @@ import {
   Router,
   Search,
   SearchX,
+  Sparkles,
   ShieldAlert,
   ShieldCheck,
   ShieldX,
@@ -47,8 +48,8 @@ interface PermissionTag {
 
 /**
  * One tag per kind of permission the version asks for (the kinds the install confirm
- * lists); the ones the confirm marks high risk — credentials "read", assetRoute and
- * kerberos (extension_svc.CapabilityGrants) — are warnings.
+ * lists); the ones the confirm marks high risk — credentials "read", assetRoute,
+ * kerberos and ai (extension_svc.CapabilityGrants) — are warnings.
  */
 function permissionTags(p: extmanifest.Permissions): PermissionTag[] {
   const tags: PermissionTag[] = [];
@@ -66,6 +67,9 @@ function permissionTags(p: extmanifest.Permissions): PermissionTag[] {
   }
   if (p.kerberos) {
     tags.push({ key: "kerberos", label: "extension.capability.kerberos", icon: KeyRound, warning: true });
+  }
+  if (p.ai) {
+    tags.push({ key: "ai", label: "extension.capability.ai", icon: Sparkles, warning: true });
   }
   if (p.fs.read?.length) {
     tags.push({ key: "fsRead", label: "extension.capability.fsRead", icon: FileText, detail: p.fs.read.join("\n") });

@@ -165,6 +165,17 @@ func TestAssetTypeRules(t *testing.T) {
 			}
 		})
 
+		// A format:"model" field is an extension setting: the asset form neither
+		// offers the configured models nor checks the saved value against them, so
+		// on an asset type it would load as a field that cannot be filled.
+		Convey("a format:\"model\" field in an asset type's configSchema is refused", func() {
+			err := check(t, describeJSON(`"assetTypes":[{"type":"x","i18n":{"name":"n"},`+
+				`"configSchema":{"type":"object","properties":{"judge":{"type":"string","format":"model"}}}}],"policy":{"type":"x"}`))
+			So(err, ShouldNotBeNil)
+			So(err.Error(), ShouldStartWith, "ext: assetTypes[x]: ")
+			So(err.Error(), ShouldContainSubstring, `format:"model"`)
+		})
+
 		// A connection item the type opts into stores the host's own field in the
 		// asset config; a configSchema property of that name would collide with it.
 		// The check refuses it, so a cached read concludes what a load does.

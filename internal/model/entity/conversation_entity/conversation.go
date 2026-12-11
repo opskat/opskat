@@ -21,6 +21,7 @@ type Conversation struct {
 	Model           string `gorm:"column:model;type:varchar(100)"`
 	ProviderID      int64  `gorm:"column:provider_id"`
 	ReasoningEffort string `gorm:"column:reasoning_effort;type:varchar(20);default:''"`
+	PermissionMode  string `gorm:"column:permission_mode;type:varchar(20);default:''"`
 	SessionData     string `gorm:"column:session_data;type:text"`
 	// ExternalSessionID 供第三方网关做会话路由的不透明标识（见 OpenCode 的 x-opencode-session）。
 	// 随机生成而非从 ID 派生，对端无从反推用户有多少会话。

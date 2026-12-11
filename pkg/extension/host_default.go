@@ -56,6 +56,9 @@ type DefaultHostConfig struct {
 	// it needs it; nil gives such a call an empty scope: the allowlist, and no
 	// config.
 	NoAssetScopes NoAssetScopeResolver
+	// Models makes the model calls of an extension declaring permissions.ai;
+	// nil refuses them.
+	Models ModelCaller
 	// ExtensionName scopes this provider's cached HTTP clients (httpClientCache)
 	// in the process-wide registry (registerHTTPClientCache / DiscardHostHTTPCache)
 	// so the extension lifecycle (internal/service/extension_svc) can release them

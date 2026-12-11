@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+
+	"github.com/opskat/opskat/pkg/extwire"
 )
 
 // ConfigFieldValues reads the named fields of an asset config as strings — the
@@ -45,6 +47,12 @@ func PasswordFieldsFromSchema(schema map[string]any) []string {
 // extension declaring network.assetEndpoint may connect to.
 func EndpointFieldsFromSchema(schema map[string]any) []string {
 	return fieldsWithFormat(schema, "endpoint")
+}
+
+// ModelFieldsFromSchema extracts property names that have "format": "model": the
+// fields holding one of the AI models the user configured, as an extwire.ModelRef.
+func ModelFieldsFromSchema(schema map[string]any) []string {
+	return fieldsWithFormat(schema, extwire.FormatModel)
 }
 
 // fieldsWithFormat returns the sorted names of the properties declaring format.

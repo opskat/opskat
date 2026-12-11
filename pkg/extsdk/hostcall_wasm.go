@@ -211,6 +211,18 @@ func (w *wasmHostCaller) KerberosTicket(spn string) ([]byte, error) {
 	return call("auth.kerberos_ticket", map[string]string{"spn": spn})
 }
 
+func (w *wasmHostCaller) CallModel(req ModelRequest) (ModelAnswer, error) {
+	payload, err := call("ai.complete", req)
+	if err != nil {
+		return ModelAnswer{}, err
+	}
+	var answer ModelAnswer
+	if err := json.Unmarshal(payload, &answer); err != nil {
+		return ModelAnswer{}, fmt.Errorf("decode ai.complete answer: %w", err)
+	}
+	return answer, nil
+}
+
 func (w *wasmHostCaller) ToolShouldStop() bool {
 	payload, err := call("tool.should_stop", nil)
 	if err != nil {

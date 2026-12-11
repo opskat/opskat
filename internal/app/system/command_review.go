@@ -9,6 +9,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/opskat/opskat/internal/bootstrap"
+	"github.com/opskat/opskat/internal/model/entity/policy"
 	"github.com/opskat/opskat/internal/service/command_review_svc"
 	"github.com/opskat/opskat/pkg/extwire"
 )
@@ -41,21 +42,24 @@ func newCommandReviewStatus(st command_review_svc.Status) CommandReviewStatus {
 	return CommandReviewStatus{LastFailReason: st.LastFailReason, LastFailAt: st.LastFailAt.UnixMilli()}
 }
 
-// CommandReviewSettings 是设置页读到的、宿主侧的审核设置。具体审核服务的设置（API key、模型等）
-// 属于审核扩展，在扩展设置里。LastFailReason / LastFailAt 是本次启动以来最近一次还没恢复的审核失败。
+// CommandReviewSettings 是设置页读到的、宿主侧的审核设置与新建 AI 会话的默认权限模式。具体审核服务的
+// 设置（API key、模型等）属于审核扩展，在扩展设置里。LastFailReason / LastFailAt 是本次启动以来最近一次
+// 还没恢复的审核失败。
 type CommandReviewSettings struct {
-	TimeoutMs      int    `json:"timeoutMs"`
-	LastFailReason string `json:"lastFailReason"`
-	LastFailAt     int64  `json:"lastFailAt"` // Unix 毫秒，没有失败时为 0
+	TimeoutMs             int    `json:"timeoutMs"`
+	LastFailReason        string `json:"lastFailReason"`
+	LastFailAt            int64  `json:"lastFailAt"` // Unix 毫秒，没有失败时为 0
+	DefaultPermissionMode string `json:"defaultPermissionMode"`
 }
 
 // GetCommandReviewSettings 读取宿主侧的审核设置。
 func (s *System) GetCommandReviewSettings() (*CommandReviewSettings, error) {
 	st := newCommandReviewStatus(command_review_svc.Default().Status())
 	return &CommandReviewSettings{
-		TimeoutMs:      int(bootstrap.CommandReviewTimeout().Milliseconds()),
-		LastFailReason: st.LastFailReason,
-		LastFailAt:     st.LastFailAt,
+		TimeoutMs:             int(bootstrap.CommandReviewTimeout().Milliseconds()),
+		LastFailReason:        st.LastFailReason,
+		LastFailAt:            st.LastFailAt,
+		DefaultPermissionMode: bootstrap.DefaultAIPermissionMode(),
 	}, nil
 }
 
@@ -80,6 +84,30 @@ func (s *System) SaveCommandReviewTimeout(timeoutMs int) error {
 		return err
 	}
 	logger.Ctx(ctx).Info("command review timeout saved", zap.Int("timeoutMs", timeoutMs))
+	return nil
+}
+
+// SaveDefaultAIPermissionMode 保存新建 AI 会话的默认权限模式（ask / allowlist / assisted）。
+func (s *System) SaveDefaultAIPermissionMode(mode string) error {
+	ctx := s.desktopCtx()
+	logger.Ctx(ctx).Info("save default AI permission mode start", zap.String("mode", mode))
+	if err := policy.ValidateSessionPermissionMode(mode); err != nil {
+		logger.Ctx(ctx).Error("save default AI permission mode failed",
+			zap.String("mode", mode),
+			zap.Error(err),
+		)
+		return err
+	}
+	if err := bootstrap.UpdateConfig(func(cfg *bootstrap.AppConfig) {
+		cfg.DefaultAIPermissionMode = mode
+	}); err != nil {
+		logger.Ctx(ctx).Error("save default AI permission mode failed",
+			zap.String("mode", mode),
+			zap.Error(err),
+		)
+		return err
+	}
+	logger.Ctx(ctx).Info("save default AI permission mode end", zap.String("mode", mode))
 	return nil
 }
 

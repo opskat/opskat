@@ -1,6 +1,10 @@
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect, vi, beforeEach } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { ExtensionConfigForm } from "@/components/asset/ExtensionConfigForm";
+import { useSettingsUiStore } from "@/stores/settingsUiStore";
+import { useTabStore } from "@/stores/tabStore";
+import { ai } from "../../wailsjs/go/models";
 
 describe("ExtensionConfigForm", () => {
   it('renders format="textarea" as multi-line textarea', () => {
@@ -150,5 +154,108 @@ describe("ExtensionConfigForm", () => {
       render(<ExtensionConfigForm configSchema={schema} value={{ authType: "none" }} onChange={() => {}} />);
       expect(shown()).toEqual(["Endpoint", "Username", "Password", "API key"]);
     });
+  });
+});
+
+describe('ExtensionConfigForm format="model"', () => {
+  const schema = {
+    type: "object",
+    properties: {
+      judge: { type: "string", format: "model", title: "Review model", description: "Used to review commands" },
+    },
+    required: ["judge"],
+  };
+  const provider = (id: number, name: string, models: { id: string; displayName?: string }[]) =>
+    ai.AIProviderInfo.createFrom({ id, name, type: "openai", model: "", models, extraHeaders: [] });
+
+  beforeEach(() => {
+    useTabStore.setState({ tabs: [], activeTabId: null });
+    useSettingsUiStore.setState({ activeTab: "appearance", focusSection: null });
+  });
+  const providers = [
+    provider(3, "OpenAI", [{ id: "gpt-a", displayName: "GPT A" }, { id: "gpt-b" }]),
+    provider(5, "Local", [{ id: "qwen2.5:7b" }]),
+  ];
+
+  it("is one dropdown grouped by provider, with a placeholder and no follow-default item", async () => {
+    render(<ExtensionConfigForm configSchema={schema} modelProviders={providers} value={{}} onChange={() => {}} />);
+    const trigger = screen.getByRole("combobox");
+    expect(trigger).toHaveTextContent("extension.settings.modelPlaceholder");
+    expect(screen.getAllByRole("combobox")).toHaveLength(1);
+    expect(screen.getByText("Used to review commands")).toBeInTheDocument();
+
+    await userEvent.setup().click(trigger);
+    const groups = await screen.findAllByRole("group");
+    expect(groups.map((g) => g.textContent)).toEqual([
+      expect.stringContaining("OpenAI"),
+      expect.stringContaining("Local"),
+    ]);
+    expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual(["GPT Agpt-a", "gpt-b", "qwen2.5:7b"]);
+  });
+
+  it("stores the choice as provider ID and model ID", async () => {
+    const onChange = vi.fn();
+    render(
+      <ExtensionConfigForm configSchema={schema} modelProviders={providers} value={{ other: 1 }} onChange={onChange} />
+    );
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("combobox"));
+    await user.click(await screen.findByRole("option", { name: "qwen2.5:7b" }));
+    expect(onChange).toHaveBeenCalledWith({ other: 1, judge: "5:qwen2.5:7b" });
+  });
+
+  it("shows a saved value whose model was deleted in red with the deleted mark and a re-select prompt", () => {
+    render(
+      <ExtensionConfigForm
+        configSchema={schema}
+        modelProviders={providers}
+        value={{ judge: "3:gone" }}
+        onChange={() => {}}
+      />
+    );
+    const trigger = screen.getByRole("combobox");
+    expect(trigger).toHaveTextContent("extension.settings.modelDeleted");
+    expect(trigger).not.toHaveTextContent("3:"); // the provider ID is internal, never shown
+    expect(trigger.querySelector(".text-destructive")).not.toBeNull();
+    expect(screen.getByText("extension.settings.modelReselect")).toBeInTheDocument();
+  });
+
+  it("shows a value of a deleted provider as deleted too", () => {
+    render(
+      <ExtensionConfigForm
+        configSchema={schema}
+        modelProviders={providers}
+        value={{ judge: "9:gpt-a" }}
+        onChange={() => {}}
+      />
+    );
+    expect(screen.getByRole("combobox")).toHaveTextContent("extension.settings.modelDeleted");
+  });
+
+  it("does not flag an existing model as deleted", () => {
+    render(
+      <ExtensionConfigForm
+        configSchema={schema}
+        modelProviders={providers}
+        value={{ judge: "3:gpt-b" }}
+        onChange={() => {}}
+      />
+    );
+    const trigger = screen.getByRole("combobox");
+    expect(trigger).toHaveTextContent("gpt-b");
+    // Two providers can offer the same model ID: the closed field names the provider too.
+    expect(trigger).toHaveTextContent("OpenAI");
+    expect(trigger).not.toHaveTextContent("extension.settings.modelDeleted");
+    expect(screen.queryByText("extension.settings.modelReselect")).toBeNull();
+  });
+
+  it("without any provider offers adding one, which opens Settings > AI providers", async () => {
+    render(<ExtensionConfigForm configSchema={schema} value={{}} onChange={() => {}} />);
+    expect(screen.queryByRole("combobox")).toBeNull();
+    expect(screen.getByText("extension.settings.noProvider")).toBeInTheDocument();
+    await userEvent.setup().click(screen.getByRole("button", { name: "extension.settings.addProvider" }));
+    expect(useTabStore.getState().activeTabId).toBe("settings");
+    expect(useSettingsUiStore.getState().activeTab).toBe("ai");
+    expect(useSettingsUiStore.getState().focusSection).toBe("ai-providers");
   });
 });

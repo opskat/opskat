@@ -47,9 +47,11 @@ policies, snippets, pages, display strings — is answered by `describe()`.
 }
 ```
 
-`hostABI` is `1.0`, and only `1.0` (`extmanifest.SupportedHostABIs`): an extension
-declaring any other value is refused at load, with the version it declared and the
-ones this app supports. The manifest is parsed strictly — an unknown field, a
+`hostABI` is `1.0`, `1.1` or `1.2` (`extmanifest.SupportedHostABIs`): `1.1` adds the
+database driver hooks for running and dumping SQL files, `1.2` the `ai` permission;
+each keeps everything an extension built for an earlier one relies on. Declare the
+oldest one that has what you use. An extension declaring any other value is refused at
+load, with the version it declared and the ones this app supports. The manifest is parsed strictly — an unknown field, a
 `contributes` key other than `databaseDrivers` and `commandReviewer`, or a value of the
 wrong type, is a parse error naming the extension and the field. An extension built for the earlier manifest shape (capabilities, tools
 and asset types written into the manifest) therefore shows up in Settings as failed to
@@ -63,6 +65,7 @@ asset config and logging are available without a grant. Declare only what you us
   "fs":          { "read": ["${EXT_DIR}/**"], "write": ["/var/tmp/myext/**"] },
   "credentials": "read",
   "kerberos":    true,
+  "ai":          true,
   "network": {
     "http":          ["https://api.example.com/"],
     "allowPrivate":  false,
@@ -115,6 +118,9 @@ Each one is enforced at the host call it guards:
 - `kerberos` lets a call whose scope carries a ticket source ask the host for a
   Kerberos ticket (`opskat.KerberosTicket`); today only a database asset that logs in
   with Kerberos has one.
+- `ai` lets the extension call a model the user configured under Settings › AI
+  (`opskat.CallModel`, see [Calling a model](#calling-a-model)). It needs `hostABI`
+  `1.2`: a manifest on an earlier one declaring it fails to parse, saying so.
 
 `contributes.commandReviewer: true` says the extension provides the command reviewer
 (see [Command reviewer](#command-reviewer)); `describe()` must provide one exactly
@@ -149,7 +155,8 @@ addresses (HTTP only; TCP needs an asset), its credential injection the settings
 `auth`, and without settings it is empty, so only `network.http` applies. Without
 `network.assetEndpoint` an asset's endpoint is not reachable at all, TCP included.
 `auth.kerberos_ticket` answers only when the scope has a ticket source **and** the
-manifest declares `kerberos`.
+manifest declares `kerberos`; `ai.complete` (a model call) only when the manifest
+declares `ai`, whatever the scope.
 
 **Everything else is answered by the module itself**, through `describe()`. You never
 write that answer: the SDK derives it from the registration calls, so the host's view
@@ -647,6 +654,14 @@ ever shows whether it is set. The extension never receives a secret's plaintext:
   redirect off them fails before it is followed; any other address gets nothing
   injected and follows `network.http`).
 
+A settings field tagged `format:"model"` holds one of the models the user configured
+under Settings › AI, as `"<provider ID>:<model ID>"` — the value to pass on to
+[`opskat.CallModel`](#calling-a-model). The form renders it as one dropdown grouped by
+provider, with no default entry; a save naming a provider or model that does not exist
+is refused on that field, and a model deleted later shows as deleted until the user
+picks another. Only settings may declare one: an asset type's configSchema with a
+`format:"model"` field fails the load.
+
 The load fails, naming the rule, when the schema breaks an asset-config rule, when an
 endpoint field or `auth` is declared without `network.settingsEndpoint`, or when the
 permission is declared with no endpoint field. In tests, `opskat.NewTestHost(opskat.WithSettings(values, secrets))`
@@ -705,6 +720,39 @@ parameters the host knows and the tool declares, so a field added to `ReviewItem
 later is optional and reaches only reviewers built with an SDK that has it. Enabled reviewers are the candidates; with several, the user
 picks one under Settings › AI › Command review, and the extension's settings form
 gains "Save and test", which reviews a harmless command with the saved settings.
+
+## Calling a model
+
+With `permissions.ai` (`hostABI` `1.2`), an extension may ask the host for one model
+call — a single non-streaming completion without tools — on a model the user
+configured under Settings › AI:
+
+```go
+answer, err := opskat.CallModel(opskat.ModelRequest{
+    Model:           cfg.Model, // "<provider ID>:<model ID>", as a format:"model" settings field holds it
+    System:          systemPrompt,
+    User:            item.Command,
+    ReasoningEffort: opskat.ReasoningLow, // ReasoningOff (default), Low, Medium, High
+    MaxTokens:       512,                 // 0, or more than the host allows, leaves the host's limit
+})
+if err != nil {
+    return err // refused: no permissions.ai, or a malformed request (empty User, unknown effort)
+}
+if answer.Reason != "" {
+    // not_configured, invalid_api_key, timeout or unavailable
+}
+use(answer.Text)
+```
+
+The host calls the provider with its saved configuration — key, headers, the app's
+network proxy — and hands back the model's text only: never the key, the address or
+the headers. The call counts towards that provider's usage. A model the user has not
+configured (an empty value included) answers `not_configured`, a refused key
+`invalid_api_key`, a model that does not answer in time `timeout`, anything else
+`unavailable` — the names a command reviewer's `ReviewError` takes, so a reviewer can
+report them as they are. The model request runs under the extension call: canceling
+the call or its timeout cancels it. In tests, `opskat.WithModel(func(opskat.ModelRequest)
+(opskat.ModelAnswer, error))` stands in for the model.
 
 ## Providing a database driver
 
@@ -968,8 +1016,8 @@ defer host.Close()
 result, err := host.CallTool(asset, "note_put", putArgs{Key: "k", Content: "v"})
 ```
 
-`WithMockHTTP`, `WithMockTCP`, `WithToolCancel` and `WithKerberosTickets` stand in for the
-other host capabilities; `CallTool` also records the events the tool sends through
+`WithMockHTTP`, `WithMockTCP`, `WithToolCancel`, `WithKerberosTickets` and `WithModel` stand
+in for the other host capabilities; `CallTool` also records the events the tool sends through
 `ctx.Events`, which `Events` returns afterwards, and `CheckPolicy` returns the action
 and the resources a call requests (a single-resource tool's as a one-element list).
 A registration error fails every `CallTool` and `CheckPolicy` with the same message
@@ -1028,6 +1076,6 @@ h(hostUI.DataTable, { columns: ["key", "size"], rows: notes });
 h(hostUI.JsonTreeView, { data: someNote });
 ```
 
-`hostUI.version` is `"1.0"`, bound to `hostABI`. The exported props types are in
+`hostUI.version` is `"1.2"`, bound to the newest `hostABI` the app speaks. The exported props types are in
 `frontend/src/extension/hostui/` (`HostCodeEditorProps`, `HostDataTableProps`,
 `HostJsonTreeViewProps`).

@@ -546,3 +546,73 @@ describe("ApprovalBlock 可读性（规格 04）", () => {
     expect(screen.getByTestId("ai-approval-allow")).toHaveTextContent("ai.approvalAllowOnce");
   });
 });
+
+describe("ApprovalBlock 未命中放行规则的子命令诊断", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("单条审批携带 unmatched_sub_cmds 时展示标题与可选中的等宽子命令标签", () => {
+    renderApproval({
+      approvalKind: "single",
+      approvalItems: [
+        {
+          type: "exec",
+          asset_id: 1,
+          asset_name: "web-1",
+          command: "ls -la && rm -rf /tmp/cache && chmod 777 /app",
+          unmatched_sub_cmds: ["rm -rf /tmp/cache", "chmod 777 /app"],
+        },
+      ],
+    });
+
+    const diag = screen.getByTestId("ai-approval-unmatched-subcmds");
+    expect(diag).toHaveTextContent("ai.approvalUnmatchedSubCmds");
+    const firstPill = screen.getByText("rm -rf /tmp/cache");
+    const secondPill = screen.getByText("chmod 777 /app");
+    expect(firstPill).toHaveClass("select-text", "font-mono");
+    expect(secondPill).toHaveClass("select-text", "font-mono");
+  });
+
+  it("批量审批只对携带 unmatched_sub_cmds 的条目展示诊断块", () => {
+    renderApproval({
+      approvalKind: "batch",
+      approvalItems: [
+        {
+          type: "exec",
+          asset_id: 1,
+          asset_name: "web-1",
+          command: "uptime && systemctl restart nginx",
+          unmatched_sub_cmds: ["systemctl restart nginx"],
+        },
+        {
+          type: "exec",
+          asset_id: 2,
+          asset_name: "web-2",
+          command: "cat /etc/hosts",
+        },
+      ],
+    });
+
+    const blocks = screen.getAllByTestId("ai-approval-unmatched-subcmds");
+    expect(blocks).toHaveLength(1);
+    expect(blocks[0]).toHaveTextContent("systemctl restart nginx");
+  });
+
+  it("无 unmatched_sub_cmds 或为空数组时不渲染诊断块", () => {
+    renderApproval({
+      approvalKind: "single",
+      approvalItems: [
+        {
+          type: "exec",
+          asset_id: 1,
+          asset_name: "web-1",
+          command: "ls -la",
+          unmatched_sub_cmds: [],
+        },
+      ],
+    });
+
+    expect(screen.queryByTestId("ai-approval-unmatched-subcmds")).not.toBeInTheDocument();
+  });
+});

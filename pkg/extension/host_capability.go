@@ -22,7 +22,8 @@ import (
 // capHost decorates a HostProvider with per-call permission enforcement: every
 // stream and every Kerberos ticket is admitted against the manifest's
 // permissions and the call's Scope, which the subsystem owning the call's asset
-// resolved (see Scope). It never reads an asset type's declaration itself.
+// resolved (see Scope), and every model call against permissions.ai
+// (model_call.go). It never reads an asset type's declaration itself.
 //
 // Everything else is already scoped to the extension by construction: KV is
 // namespaced per extension, and asset config is only ever the invocation's own

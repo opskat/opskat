@@ -182,6 +182,21 @@ describe("ExtensionInstallConfirmDialog", () => {
     expect(within(kerberos).getByText("extension.installConfirm.added")).toBeInTheDocument();
   });
 
+  it("warns at the top of the dialog that an ai grant spends the user's AI providers", () => {
+    const handlers = captureHandlers();
+    render(<ExtensionInstallConfirmDialog />);
+    fire(handlers, "ext:install-confirm", {
+      ...upgrade,
+      capabilities: [{ kind: "ai", value: "", highRisk: true }],
+      added: [],
+    });
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByRole("alert")).toHaveTextContent("extension.aiWarning");
+    expect(
+      within(within(dialog).getByTestId("ext-install-cap-ai")).getByText("extension.installConfirm.highRisk")
+    ).toBeInTheDocument();
+  });
+
   it("warns that commandReviewer can let commands run without a human confirmation", () => {
     const handlers = captureHandlers();
     render(<ExtensionInstallConfirmDialog />);
@@ -240,6 +255,7 @@ describe("ExtensionInstallConfirmDialog", () => {
     ["databaseDriver", "databaseDrivers", "oracle", "extension.installConfirm.databaseDriver"],
     ["network.settingsEndpoint", "network.settingsEndpoint", "", "extension.installConfirm.settingsEndpoint"],
     ["commandReviewer", "commandReviewer", "", "extension.installConfirm.commandReviewer"],
+    ["ai", "ai", "", "extension.installConfirm.ai"],
   ])(
     "labels %s by its manifest name, explains it on its own line and marks it new on upgrade",
     (kind, label, value, note) => {

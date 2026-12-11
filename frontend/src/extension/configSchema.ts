@@ -71,3 +71,26 @@ export function defaultValues(schema?: ExtensionConfigSchema): Record<string, un
   }
   return out;
 }
+
+/** format:"model" 字段的值：供应商 ID 与模型 ID，与后端 extwire.ModelRef 的写法一致。 */
+export function modelRef(providerId: number, model: string): string {
+  return `${providerId}:${model}`;
+}
+
+/** modelRef 的反解：模型 ID 自身可以含冒号（如 qwen2.5:7b），只在第一个冒号处切开。 */
+export function parseModelRef(ref: string): { providerId: number; model: string } | null {
+  const i = ref.indexOf(":");
+  if (i <= 0) return null;
+  const providerId = Number(ref.slice(0, i));
+  const model = ref.slice(i + 1);
+  if (!Number.isInteger(providerId) || model === "") return null;
+  return { providerId, model };
+}
+
+/** format:"model" 字段可选的一个 AI 供应商（AI store 里的供应商信息的子集）。 */
+export interface ModelProvider {
+  id: number;
+  name: string;
+  model?: string;
+  models?: Array<{ id: string; displayName?: string }>;
+}

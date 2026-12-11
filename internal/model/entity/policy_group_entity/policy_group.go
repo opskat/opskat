@@ -121,16 +121,37 @@ func init() {
 			PolicyType:  PolicyTypeCommand,
 			Policy: mustMarshal(&policy.CommandPolicy{
 				AllowList: []string{
+					// 文件与目录只读查看
 					"ls *", "cat *", "head *", "tail *",
-					"grep *", "find *", "pwd", "wc *",
-					"whoami", "hostname", "uname *", "id", "date",
-					"env", "printenv *", "which *", "file *", "stat *",
-					"df *", "du *", "free *", "uptime",
+					"grep *", "egrep *", "fgrep *",
+					"zcat *", "zgrep *", "bzcat *", "xzcat *",
+					"find *", "pwd *", "wc *",
+					"which *", "file *", "stat *",
+					"dirname *", "basename *", "realpath *", "readlink *",
+					// 管道文本处理与只读输出（不包含 awk / sed；输出重定向到真实文件由 shell AST 拦截）。
+					// 能靠参数写文件或执行程序的不给通配：sort -o、uniq IN OUT、tree -o、xxd -r IN OUT、
+					// rg --pre、dmesg -C、docker compose config -o、sysctl -n k=v；sort / uniq / dmesg 只放行不带文件参数的写法。
+					"sort", "uniq", "uniq -c", "cut *", "tr *", "column *", "numfmt *",
+					"nl *", "rev *", "paste *", "comm *", "diff *", "cmp *",
+					"strings *", "hexdump *", "od *",
+					"echo *", "printf *", "seq *",
+					// 身份与基础系统信息（hostname/date/env/mount 保留无 * 形式，防止写入或执行任意命令）
+					"whoami", "hostname", "hostname -f", "hostname -I", "hostname -i", "hostname -s",
+					"uname *", "id *", "date", "env", "printenv *",
+					"uptime *", "nproc", "getconf *",
+					// 磁盘、硬件、内核与系统资源
+					"df *", "du *", "free *",
+					"mount", "mount -l", "findmnt *", "lsblk *", "blkid *",
+					"lvs *", "vgs *", "pvs *",
+					"dmesg", "dmesg -T", "lscpu *", "lsmem *", "lspci *", "lsusb *",
+					"sysctl -a",
+					// 进程、网络与服务状态
 					"ps *", "top -b -n 1 *",
 					"netstat *", "ss *", "ip *", "ifconfig *",
-					"mount", "lsblk *", "blkid *",
 					"lsof *", "vmstat *", "iostat *",
-					"systemctl status *", "journalctl *",
+					"systemctl status *", "systemctl list-units *", "systemctl list-unit-files *",
+					"systemctl is-active *", "systemctl is-enabled *", "systemctl show *",
+					"journalctl *",
 				},
 			}),
 		},
@@ -221,7 +242,7 @@ func init() {
 					"docker ps *", "docker images *", "docker logs *",
 					"docker inspect *", "docker stats *", "docker top *",
 					"docker port *", "docker diff *", "docker history *",
-					"docker info", "docker version",
+					"docker info *", "docker version *", "docker system df *",
 					"docker network ls *", "docker network inspect *",
 					"docker volume ls *", "docker volume inspect *",
 					"docker compose ps *", "docker compose logs *",

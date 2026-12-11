@@ -1,15 +1,26 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { AsyncState } from "@/components/common/AsyncState";
-import { Button, Card, CardContent, CardDescription, CardHeader, CardTitle, Input, Label } from "@opskat/ui";
+import { Button, Card, CardContent, CardDescription, CardHeader, CardTitle, Input, Label, Separator } from "@opskat/ui";
 import { AlertTriangle, Loader2, Save, Settings2 } from "lucide-react";
 import { toast } from "sonner";
 import { notifySuccess } from "@/lib/notify";
 import { useWailsEvent } from "@/hooks/useWailsEvent";
-import { failReasonLabel, unusableReasonLabel } from "@/lib/commandReview";
+import {
+  SESSION_PERMISSION_MODES,
+  failReasonLabel,
+  normalizeSessionPermissionMode,
+  unusableReasonLabel,
+  type SessionPermissionMode,
+} from "@/lib/commandReview";
 import { Segmented } from "@/components/asset/fields";
+import { useAIStore } from "@/stores/aiStore";
 import { useSettingsUiStore } from "@/stores/settingsUiStore";
-import { GetCommandReviewSettings, SaveCommandReviewTimeout } from "../../../wailsjs/go/system/System";
+import {
+  GetCommandReviewSettings,
+  SaveCommandReviewTimeout,
+  SaveDefaultAIPermissionMode,
+} from "../../../wailsjs/go/system/System";
 import { GetCommandReviewState, SetCommandReviewer } from "../../../wailsjs/go/extension/Extension";
 import type { command_review_svc, system } from "../../../wailsjs/go/models";
 import { errorMessage } from "@/lib/errorMessage";
@@ -20,18 +31,38 @@ type FailStatus = Pick<system.CommandReviewSettings, "lastFailReason" | "lastFai
 const TIMEOUT_MIN = 1000;
 const TIMEOUT_MAX = 60000;
 
+const SESSION_PERMISSION_MODE_LABEL_KEY: Record<SessionPermissionMode, string> = {
+  ask: "ai.permissionModeAsk",
+  allowlist: "ai.permissionModeAllowlist",
+  assisted: "ai.permissionModeAssisted",
+};
+
 /**
- * 命令审核的设置（设置 › AI）。审核由审核器来做：这里显示实际在用的审核器，有多个时选用
- * 哪个，没有可用的时说明原因；审核器自己的设置（API key、模型等）与"保存并测试"在扩展详情里，
- * 这里给个入口。宿主侧只有调用超时，另有本次启动以来最近一次还没恢复的审核失败
- * （之后审核成功就不再显示）。
+ * 命令审核的设置（设置 › AI）。新建会话的默认权限模式在最上面；审核由审核器来做：这里显示
+ * 实际在用的审核器，有多个时选用哪个，没有可用的时说明原因；审核器自己的设置（API key、模型等）
+ * 与"保存并测试"在扩展详情里，这里给个入口。宿主侧只有调用超时，另有本次启动以来最近一次
+ * 还没恢复的审核失败（之后审核成功就不再显示）。
  */
 export function CommandReviewSection() {
   const { t } = useTranslation();
+  const cardRef = useRef<HTMLDivElement>(null);
   const [state, setState] = useState<command_review_svc.State | null>(null);
   const [settings, setSettings] = useState<system.CommandReviewSettings | null>(null);
   const [timeoutMs, setTimeoutMs] = useState("");
   const [saving, setSaving] = useState(false);
+  const [savingDefaultMode, setSavingDefaultMode] = useState(false);
+
+  const focusSection = useSettingsUiStore((s) => s.focusSection);
+  const clearFocusSection = useSettingsUiStore((s) => s.clearFocusSection);
+
+  useEffect(() => {
+    if (focusSection !== "command-review") return;
+    const el = cardRef.current;
+    if (el && typeof el.scrollIntoView === "function") {
+      el.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+    clearFocusSection();
+  }, [focusSection, clearFocusSection]);
 
   const applySettings = useCallback((s: system.CommandReviewSettings) => {
     setSettings(s);
@@ -81,6 +112,24 @@ export function CommandReviewSection() {
     }
   };
 
+  const saveDefaultPermissionMode = async (nextMode: SessionPermissionMode) => {
+    const current = normalizeSessionPermissionMode(settings?.defaultPermissionMode);
+    if (nextMode === current) return;
+    setSavingDefaultMode(true);
+    try {
+      await SaveDefaultAIPermissionMode(nextMode);
+      setSettings((prev) =>
+        prev ? ({ ...prev, defaultPermissionMode: nextMode } as system.CommandReviewSettings) : prev
+      );
+      useAIStore.getState().setDefaultPermissionMode(nextMode);
+      notifySuccess(t("commandReview.settings.defaultPermissionModeSaved"));
+    } catch (e: unknown) {
+      toast.error(errorMessage(e));
+    } finally {
+      setSavingDefaultMode(false);
+    }
+  };
+
   const saveTimeout = async () => {
     const ms = Number(timeoutMs);
     if (!Number.isInteger(ms) || ms < TIMEOUT_MIN || ms > TIMEOUT_MAX) {
@@ -101,7 +150,7 @@ export function CommandReviewSection() {
 
   if (!state || !settings) {
     return (
-      <Card>
+      <Card ref={cardRef} id="command-review">
         <CardContent>
           <AsyncState status={loadStatus} error={loadError} onRetry={retry} />
         </CardContent>
@@ -117,13 +166,33 @@ export function CommandReviewSection() {
   const label = (r: command_review_svc.ReviewerInfo) =>
     r.usable && !r.signed ? `${r.displayName} · ${t("commandReview.settings.unsigned")}` : r.displayName;
 
+  const defaultPermissionMode = normalizeSessionPermissionMode(settings.defaultPermissionMode);
+
   return (
-    <Card>
+    <Card ref={cardRef} id="command-review">
       <CardHeader>
         <CardTitle className="text-base">{t("commandReview.settings.title")}</CardTitle>
         <CardDescription>{t("commandReview.settings.desc")}</CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
+        <div data-testid="default-permission-mode-section" className="grid gap-1.5">
+          <Label>{t("commandReview.settings.defaultPermissionMode")}</Label>
+          <Segmented
+            value={defaultPermissionMode}
+            onChange={saveDefaultPermissionMode}
+            aria-label={t("commandReview.settings.defaultPermissionMode")}
+            options={SESSION_PERMISSION_MODES.map((mode) => ({
+              value: mode,
+              label: t(SESSION_PERMISSION_MODE_LABEL_KEY[mode]),
+              testid: `default-permission-mode-${mode}`,
+              disabled: savingDefaultMode,
+            }))}
+          />
+          <p className="text-xs text-muted-foreground">{t("commandReview.settings.defaultPermissionModeHint")}</p>
+        </div>
+
+        <Separator />
+
         <p data-testid="command-review-disclosure" className="text-sm text-warning">
           {t("commandReview.settings.disclosure")}
         </p>

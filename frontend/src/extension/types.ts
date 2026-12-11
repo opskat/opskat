@@ -25,6 +25,8 @@ export interface ExtManifest {
 export interface ExtPermissions {
   /** "read" hands the extension the plaintext of its assets' password fields. */
   credentials: string;
+  /** true lets the extension call the AI models the user configured (never their keys). */
+  ai?: boolean;
 }
 
 export interface ExtAssetType {

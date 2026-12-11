@@ -8,6 +8,21 @@ export type PermissionMode = "" | "default" | "assisted" | "autopilot";
 /** 生效的权限模式（沿用已经解析过）。 */
 export type EffectivePermissionMode = Exclude<PermissionMode, "">;
 
+/** AI 助手会话级权限模式，与后端 policy.SessionPermissionMode* 一致。 */
+export type SessionPermissionMode = "ask" | "allowlist" | "assisted";
+
+export const SESSION_PERMISSION_MODES: readonly SessionPermissionMode[] = ["ask", "allowlist", "assisted"];
+
+const VALID_SESSION_PERMISSION_MODES = new Set<string>(SESSION_PERMISSION_MODES);
+
+export function isValidSessionPermissionMode(mode?: string | null): mode is SessionPermissionMode {
+  return typeof mode === "string" && VALID_SESSION_PERMISSION_MODES.has(mode);
+}
+
+export function normalizeSessionPermissionMode(mode?: string | null): SessionPermissionMode {
+  return isValidSessionPermissionMode(mode) ? mode : "allowlist";
+}
+
 /** 一次模型审核的结果，对应后端 aictx.ReviewInfo 的 JSON。 */
 export interface ReviewInfo {
   mode: "assisted" | "autopilot"; // 触发审核的权限模式
@@ -159,4 +174,41 @@ export function resolveEffectivePermissionMode<G extends GroupLike>(
 /** 判断迁移后的权限模式是否比之前更宽松（default < assisted < autopilot）。 */
 export function isMorePermissiveMode(before: EffectivePermissionMode, after: EffectivePermissionMode): boolean {
   return PERMISSION_MODE_PERMISSIVENESS[after] > PERMISSION_MODE_PERMISSIVENESS[before];
+}
+
+/**
+ * 解析资产或上级分组链上是否显式设置了权限上限；均未设置时返回 null（跟随会话权限模式）。
+ */
+export function resolveAssetExplicitPermissionMode<G extends GroupLike>(
+  asset: { GroupID?: number; permissionMode?: string } | undefined | null,
+  groups: readonly G[]
+): EffectivePermissionMode | null {
+  if (!asset) return null;
+  if (asset.permissionMode) return asset.permissionMode as EffectivePermissionMode;
+  const inherited = resolveInheritedPermissionMode(asset.GroupID || 0, groups);
+  return inherited.from ? inherited.mode : null;
+}
+
+/**
+ * 结合会话模式与资产/分组显式权限上限，计算实际生效模式（与后端 EffectiveSessionPermissionMode 保持一致）。
+ */
+export function effectiveSessionPermissionMode(
+  sessionMode: SessionPermissionMode,
+  assetCeiling: EffectivePermissionMode | null
+): SessionPermissionMode | "autopilot" {
+  const mode = normalizeSessionPermissionMode(sessionMode);
+  if (assetCeiling == null || assetCeiling === "assisted") return mode;
+  if (assetCeiling === "autopilot") {
+    return mode === "assisted" ? "autopilot" : mode;
+  }
+  return mode === "ask" ? "ask" : "allowlist";
+}
+
+/** 当前会话权限模式是否被资产/分组显式权限上限收紧。 */
+export function isSessionModeCapped(
+  sessionMode: SessionPermissionMode,
+  assetCeiling: EffectivePermissionMode | null
+): boolean {
+  if (assetCeiling == null) return false;
+  return effectiveSessionPermissionMode(sessionMode, assetCeiling) !== normalizeSessionPermissionMode(sessionMode);
 }

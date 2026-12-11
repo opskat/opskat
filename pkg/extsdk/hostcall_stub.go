@@ -42,5 +42,8 @@ func (n *nopHost) KVSet(key string, value []byte) error     { return errNotConfi
 func (n *nopHost) ToolEvent(eventType string, data []byte)  {}
 func (n *nopHost) ToolShouldStop() bool                     { return false }
 func (n *nopHost) KerberosTicket(string) ([]byte, error)    { return nil, errNotConfigured }
+func (n *nopHost) CallModel(ModelRequest) (ModelAnswer, error) {
+	return ModelAnswer{}, errNotConfigured
+}
 
 var errNotConfigured = fmt.Errorf("host not configured: use TestHost or run inside WASM")

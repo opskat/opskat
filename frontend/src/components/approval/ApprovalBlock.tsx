@@ -78,6 +78,7 @@ export const ApprovalBlock = memo(function ApprovalBlock({ block }: ApprovalBloc
           {item.command}
         </code>
       </div>
+      <UnmatchedSubCommands commands={item.unmatched_sub_cmds} />
       {hasPinnedDetail(item) && (
         // 这一条自己的说明（通用资产的目标地址 / 程序名）批准时必须看到，与单条审批一样常驻。
         <div className="text-xs text-muted-foreground/80">
@@ -202,6 +203,7 @@ export const ApprovalBlock = memo(function ApprovalBlock({ block }: ApprovalBloc
                     </code>
                   </div>
                 )}
+                <UnmatchedSubCommands commands={item.unmatched_sub_cmds} />
                 {item.detail &&
                   (kind === "delete" || hasPinnedDetail(item) ? (
                     // 删除不可逆：警告不能藏在一次点击之后，常驻展示而不是 <details> 折叠。
@@ -345,6 +347,26 @@ export const ApprovalBlock = memo(function ApprovalBlock({ block }: ApprovalBloc
     </div>
   );
 });
+
+function UnmatchedSubCommands({ commands }: { commands?: string[] }) {
+  const { t } = useTranslation();
+  if (!commands || commands.length === 0) return null;
+  return (
+    <div data-testid="ai-approval-unmatched-subcmds" className="space-y-1 text-xs">
+      <div className="select-none text-[11px] font-medium text-warning">{t("ai.approvalUnmatchedSubCmds")}</div>
+      <div className="flex flex-wrap gap-1">
+        {commands.map((cmd, idx) => (
+          <code
+            key={`${idx}-${cmd}`}
+            className="select-text rounded border border-warning/30 bg-background px-1.5 py-0.5 font-mono text-[11px] text-foreground break-all"
+          >
+            {cmd}
+          </code>
+        ))}
+      </div>
+    </div>
+  );
+}
 
 // detail 的展开标题按审批项取：扩展类型（有 action）看请求详情、本地写入看内容、
 // 本地编辑看改动、删除看不可撤销影响，其余（cp）看传输方向。action 判据放在最前面——
