@@ -20,6 +20,7 @@ import (
 	"github.com/opskat/opskat/internal/model/entity/ai_provider_entity"
 	"github.com/opskat/opskat/internal/model/entity/conversation_entity"
 	"github.com/opskat/opskat/internal/model/entity/policy"
+	"github.com/opskat/opskat/internal/service/ai_attachment_svc"
 	"github.com/opskat/opskat/internal/service/ai_provider_svc"
 	"github.com/opskat/opskat/internal/service/conversation_svc"
 
@@ -352,11 +353,10 @@ func (a *AI) CreateConversation() (*conversation_entity.Conversation, error) {
 	}
 
 	conv := &conversation_entity.Conversation{
-		Title:          "新对话",
-		ProviderID:     activeProvider.ID,
-		Model:          activeProvider.Model,
-		ProviderType:   activeProvider.Type,
-		PermissionMode: bootstrap.DefaultAIPermissionMode(),
+		Title:        "新对话",
+		ProviderID:   activeProvider.ID,
+		Model:        activeProvider.Model,
+		ProviderType: activeProvider.Type,
 	}
 	if err := conversation_svc.Conversation().Create(ctx, conv); err != nil {
 		return nil, err
@@ -491,20 +491,22 @@ func (a *AI) SetConversationReasoningEffort(convID int64, effort string) error {
 	return nil
 }
 
-// SetConversationPermissionMode 为指定会话设置权限模式（ask / allowlist / assisted）。
+// SetConversationPermissionMode 为指定会话设置权限模式（ask / allowlist / assisted）；空串为改回跟随资产。
 func (a *AI) SetConversationPermissionMode(convID int64, mode string) error {
 	ctx := i18n.Ctx(a.ctx, a.lang.Lang())
 	logger.Ctx(ctx).Info("set conversation permission mode start",
 		zap.Int64("conv_id", convID),
 		zap.String("mode", mode),
 	)
-	if err := policy.ValidateSessionPermissionMode(mode); err != nil {
-		logger.Ctx(ctx).Error("set conversation permission mode failed",
-			zap.Int64("conv_id", convID),
-			zap.String("mode", mode),
-			zap.Error(err),
-		)
-		return err
+	if mode != "" {
+		if err := policy.ValidateSessionPermissionMode(mode); err != nil {
+			logger.Ctx(ctx).Error("set conversation permission mode failed",
+				zap.Int64("conv_id", convID),
+				zap.String("mode", mode),
+				zap.Error(err),
+			)
+			return err
+		}
 	}
 	if err := conversation_svc.Conversation().UpdatePermissionMode(ctx, convID, mode); err != nil {
 		logger.Ctx(ctx).Error("set conversation permission mode failed",
@@ -524,16 +526,17 @@ func (a *AI) SetConversationPermissionMode(convID int64, mode string) error {
 	return nil
 }
 
-// resolveSessionPermissionMode 解析本次 SendAIMessage 生效的会话级权限模式：
-// 优先已落盘的 conv.PermissionMode，其次前端传入的合法 aiCtx.PermissionMode，最后回退全局默认模式。
-func resolveSessionPermissionMode(conv *conversation_entity.Conversation, aiCtx runner.AIContext) string {
-	if conv != nil && conv.PermissionMode != "" {
-		return policy.NormalizeSessionPermissionMode(conv.PermissionMode)
+// withConversationPermissionMode 把会话的权限模式放进 ctx：用户选过的用选的，没选过的用设置里的默认。
+// 会话读不出来就不知道用户选了什么，按最严的每次询问处理。
+func withConversationPermissionMode(ctx context.Context, conv *conversation_entity.Conversation) context.Context {
+	switch {
+	case conv == nil:
+		return aictx.WithSessionPermissionMode(ctx, policy.SessionPermissionModeAsk)
+	case conv.PermissionMode == "":
+		return aictx.WithDefaultSessionPermissionMode(ctx, bootstrap.DefaultAIPermissionMode())
+	default:
+		return aictx.WithSessionPermissionMode(ctx, policy.NormalizeSessionPermissionMode(conv.PermissionMode))
 	}
-	if policy.ValidateSessionPermissionMode(aiCtx.PermissionMode) == nil {
-		return aiCtx.PermissionMode
-	}
-	return bootstrap.DefaultAIPermissionMode()
 }
 
 func (a *AI) resolveConversationProtocolType(ctx context.Context, conv *conversation_entity.Conversation) string {
@@ -620,6 +623,8 @@ func (a *AI) DeleteConversation(id int64) error {
 	if err != nil {
 		return err
 	}
+	// 会话已删掉，附件目录删不掉只留下孤儿文件，不算删除失败；服务里已记录日志。
+	_ = ai_attachment_svc.Attachment().DeleteConversationDir(i18n.Ctx(a.ctx, a.lang.Lang()), id)
 	a.docGate.Reset(id)
 	if a.currentConversationID == id {
 		a.currentConversationID = 0
@@ -650,11 +655,15 @@ func (a *AI) SendAIMessage(convID int64, messages []runner.Message, aiCtx runner
 		logger.Default().Warn("加载会话失败，将回退全局激活 Provider", zap.Int64("conv_id", convID), zap.Error(convErr))
 	}
 
-	// 更新会话标题（如果仍是默认标题"新对话"）
+	// 更新会话标题（如果仍是默认标题"新对话"；纯附件消息回退首个附件文件名）
 	if conv != nil && conv.Title == "新对话" {
 		for _, msg := range messages {
 			if msg.Role == runner.RoleUser {
-				title := normalizeConversationTitle(string(msg.Content))
+				rawTitle := strings.TrimSpace(msg.Content)
+				if rawTitle == "" && len(msg.Attachments) > 0 {
+					rawTitle = msg.Attachments[0].Name
+				}
+				title := normalizeConversationTitle(rawTitle)
 				if err := conversation_svc.Conversation().UpdateTitle(ctx, convID, title); err != nil {
 					logger.Default().Error("update conversation title", zap.Error(err))
 				}
@@ -686,8 +695,7 @@ func (a *AI) SendAIMessage(convID int64, messages []runner.Message, aiCtx runner
 	chatCtx := aictx.WithAuditSource(a.ctx, "ai")
 	chatCtx = aictx.WithConversationID(chatCtx, convID)
 	chatCtx = aictx.WithSessionID(chatCtx, fmt.Sprintf("conv_%d", convID))
-	sessionMode := resolveSessionPermissionMode(conv, aiCtx)
-	chatCtx = aictx.WithSessionPermissionMode(chatCtx, sessionMode)
+	chatCtx = withConversationPermissionMode(chatCtx, conv)
 	chatCtx = logger.WithContextField(chatCtx, zap.Int64("conv_id", convID))
 	if a.pool != nil {
 		chatCtx = helper.WithSSHPool(chatCtx, a.pool)
@@ -759,7 +767,15 @@ func (a *AI) SendAIMessage(convID int64, messages []runner.Message, aiCtx runner
 		return outwardErr
 	}
 
-	history, lastUserText := runner.SplitForReplay(messages)
+	hydratedMessages, err := hydrateMessageAttachments(chatCtx, convID, messages)
+	if err != nil {
+		message, outwardErr := outwardFailure("prepare attachments", err)
+		onEvent(runner.StreamEvent{Type: "error", Error: message})
+		_ = sys.Close(context.Background())
+		return outwardErr
+	}
+
+	history, lastUserText, lastUserImages := runner.SplitForReplay(hydratedMessages)
 	agentConv := agent.LoadConversation(fmt.Sprintf("opskat-conv-%d", convID), runner.ToAgentMessages(history))
 	aiRunner := sys.Agent().Runner(agentConv)
 
@@ -776,7 +792,11 @@ func (a *AI) SendAIMessage(convID int64, messages []runner.Message, aiCtx runner
 	}
 	a.runners.Store(convID, entry)
 
-	events, err := aiRunner.Send(chatCtx, lastUserText)
+	sendOpts := make([]agent.SendOption, 0, len(lastUserImages))
+	for _, img := range lastUserImages {
+		sendOpts = append(sendOpts, agent.WithImage(img))
+	}
+	events, err := aiRunner.Send(chatCtx, lastUserText, sendOpts...)
 	if err != nil {
 		close(entry.done)
 		a.runners.Delete(convID)

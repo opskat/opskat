@@ -244,7 +244,7 @@ describe("AIChatContent", () => {
 
     await user.click(screen.getByRole("button", { name: "mock-submit" }));
 
-    await waitFor(() => expect(editAndResendConversation).toHaveBeenCalledWith(5, 0, content));
+    await waitFor(() => expect(editAndResendConversation).toHaveBeenCalledWith(5, 0, content, []));
     expect(sendToTab).not.toHaveBeenCalled();
     await waitFor(() => expect(screen.queryByText(editingBannerName)).not.toBeInTheDocument());
   });
@@ -313,7 +313,7 @@ describe("AIChatContent", () => {
     await user.type(screen.getByRole("textbox", { name: "mock-ai-input" }), "sidebar send");
     await user.click(screen.getByRole("button", { name: "mock-submit" }));
 
-    await waitFor(() => expect(onSendOverride).toHaveBeenCalledWith("sidebar send"));
+    await waitFor(() => expect(onSendOverride).toHaveBeenCalledWith("sidebar send", []));
     expect(editAndResendConversation).not.toHaveBeenCalled();
   });
 
@@ -666,7 +666,7 @@ describe("AIChatContent", () => {
     await user.type(screen.getByRole("textbox", { name: "mock-ai-input" }), "new question");
     await user.click(screen.getByRole("button", { name: "mock-submit" }));
 
-    await waitFor(() => expect(onSendOverride).toHaveBeenCalledWith("new question"));
+    await waitFor(() => expect(onSendOverride).toHaveBeenCalledWith("new question", []));
     expect(viewport!.scrollTop).toBe(500);
   });
 
@@ -706,7 +706,7 @@ describe("AIChatContent", () => {
     await user.type(screen.getByRole("textbox", { name: "mock-ai-input" }), "queued question");
     await user.click(screen.getByRole("button", { name: "mock-submit" }));
 
-    await waitFor(() => expect(onSendOverride).toHaveBeenCalledWith("queued question"));
+    await waitFor(() => expect(onSendOverride).toHaveBeenCalledWith("queued question", []));
     expect(viewport!.scrollTop).toBe(120);
   });
 

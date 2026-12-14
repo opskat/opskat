@@ -1,5 +1,14 @@
 import { useCallback, useEffect, useImperativeHandle, useMemo, useState, type ComponentType, type Ref } from "react";
-import { AlertTriangle, Check, ChevronDown, Settings2, Shield, ShieldCheck, Sparkles } from "lucide-react";
+import {
+  AlertTriangle,
+  Check,
+  ChevronDown,
+  Settings2,
+  Shield,
+  ShieldCheck,
+  ShieldEllipsis,
+  Sparkles,
+} from "lucide-react";
 import { useTranslation } from "react-i18next";
 import {
   Button,
@@ -16,10 +25,12 @@ import { useAssetStore } from "@/stores/assetStore";
 import { openSettingsTab } from "@/stores/tabStore";
 import { useSettingsUiStore } from "@/stores/settingsUiStore";
 import {
-  SESSION_PERMISSION_MODES,
+  SESSION_PERMISSION_CHOICES,
   effectiveSessionPermissionMode,
+  followedPermissionMode,
   isSessionModeCapped,
   resolveAssetExplicitPermissionMode,
+  type SessionPermissionChoice,
   type SessionPermissionMode,
 } from "@/lib/commandReview";
 import { GetCommandReviewState } from "../../../wailsjs/go/extension/Extension";
@@ -48,7 +59,15 @@ interface PermissionModeMeta {
   highlightLabel: boolean;
 }
 
-const MODE_META: Record<SessionPermissionMode, PermissionModeMeta> = {
+const MODE_META: Record<SessionPermissionChoice, PermissionModeMeta> = {
+  "": {
+    labelKey: "ai.permissionModeFollow",
+    descKey: "ai.permissionModeFollowDesc",
+    icon: ShieldEllipsis,
+    triggerClassName: "text-muted-foreground hover:text-foreground",
+    iconClassName: "text-muted-foreground/70",
+    highlightLabel: false,
+  },
   ask: {
     labelKey: "ai.permissionModeAsk",
     descKey: "ai.permissionModeAskDesc",
@@ -84,7 +103,7 @@ const EFFECTIVE_MODE_LABEL_KEY: Record<SessionPermissionMode | "autopilot", stri
 
 /**
  * PermissionModePicker —— composer 底栏的「当前会话权限模式」选择器。
- * 支持三种会话权限模式切换、Shift+Tab 快捷循环、关联资产/分组权限上限收紧提示，
+ * 没选过时跟随资产；支持三种会话权限模式切换、Shift+Tab 快捷循环、关联资产/分组权限上限收紧提示，
  * 以及命令审核器未配置引导。
  */
 export function PermissionModePicker({ conversationId, hostTabId, linkedAssetId, ref }: PermissionModePickerProps) {
@@ -121,7 +140,6 @@ export function PermissionModePicker({ conversationId, hostTabId, linkedAssetId,
           pendingReasoningByTab,
           pendingPermissionModeByTab,
           defaultReasoningEffort,
-          defaultPermissionMode,
           lastSelectedModel,
         },
         conversationId,
@@ -136,7 +154,6 @@ export function PermissionModePicker({ conversationId, hostTabId, linkedAssetId,
       pendingReasoningByTab,
       pendingPermissionModeByTab,
       defaultReasoningEffort,
-      defaultPermissionMode,
       lastSelectedModel,
       conversationId,
       hostTabId,
@@ -148,8 +165,10 @@ export function PermissionModePicker({ conversationId, hostTabId, linkedAssetId,
   const CurrentIcon = currentMeta.icon;
 
   const ceiling = useMemo(() => resolveAssetExplicitPermissionMode(linkedAsset, groups), [linkedAsset, groups]);
-  const effectiveMode = useMemo(() => effectiveSessionPermissionMode(currentMode, ceiling), [currentMode, ceiling]);
-  const capped = useMemo(() => isSessionModeCapped(currentMode, ceiling), [currentMode, ceiling]);
+  const effectiveMode = currentMode
+    ? effectiveSessionPermissionMode(currentMode, ceiling)
+    : followedPermissionMode(defaultPermissionMode, ceiling);
+  const capped = currentMode !== "" && isSessionModeCapped(currentMode, ceiling);
 
   useEffect(() => {
     if (!menuOpen && currentMode !== "assisted") return;
@@ -167,7 +186,7 @@ export function PermissionModePicker({ conversationId, hostTabId, linkedAssetId,
   }, [menuOpen, currentMode]);
 
   const requestSelectMode = useCallback(
-    (targetMode: SessionPermissionMode) => {
+    (targetMode: SessionPermissionChoice) => {
       if (targetMode === currentMode) return;
       void selectConversationPermissionMode({ conversationId, hostTabId, mode: targetMode });
     },
@@ -175,8 +194,8 @@ export function PermissionModePicker({ conversationId, hostTabId, linkedAssetId,
   );
 
   const cycleMode = useCallback(() => {
-    const idx = SESSION_PERMISSION_MODES.indexOf(currentMode);
-    const nextMode = SESSION_PERMISSION_MODES[(idx + 1) % SESSION_PERMISSION_MODES.length];
+    const idx = SESSION_PERMISSION_CHOICES.indexOf(currentMode);
+    const nextMode = SESSION_PERMISSION_CHOICES[(idx + 1) % SESSION_PERMISSION_CHOICES.length];
     requestSelectMode(nextMode);
   }, [currentMode, requestSelectMode]);
 
@@ -196,8 +215,16 @@ export function PermissionModePicker({ conversationId, hostTabId, linkedAssetId,
           effective: t(EFFECTIVE_MODE_LABEL_KEY[effectiveMode]),
         })
       : "";
-  const triggerTitle = cappedHint
-    ? `${t("ai.permissionModeTitle")}: ${t(currentMeta.labelKey)} · ${cappedHint}`
+  const followHint =
+    !currentMode && linkedAsset
+      ? t("ai.permissionModeFollowHint", {
+          asset: linkedAsset.Name,
+          effective: t(EFFECTIVE_MODE_LABEL_KEY[effectiveMode]),
+        })
+      : "";
+  const hint = cappedHint || followHint;
+  const triggerTitle = hint
+    ? `${t("ai.permissionModeTitle")}: ${t(currentMeta.labelKey)} · ${hint}`
     : `${t("ai.permissionModeTitle")}: ${t(currentMeta.labelKey)}`;
 
   return (
@@ -212,7 +239,7 @@ export function PermissionModePicker({ conversationId, hostTabId, linkedAssetId,
             currentMeta.triggerClassName
           )}
           data-testid="ai-permission-mode-picker"
-          data-mode={currentMode}
+          data-mode={currentMode || "follow"}
           title={triggerTitle}
           aria-label={t("ai.permissionModeTitle")}
         >
@@ -236,7 +263,7 @@ export function PermissionModePicker({ conversationId, hostTabId, linkedAssetId,
           <span className="text-[11px] text-muted-foreground/70">{t("ai.permissionModeShortcutHint")}</span>
         </DropdownMenuLabel>
         <DropdownMenuSeparator />
-        {SESSION_PERMISSION_MODES.map((mode) => {
+        {SESSION_PERMISSION_CHOICES.map((mode) => {
           const meta = MODE_META[mode];
           const Icon = meta.icon;
           const isSelected = mode === currentMode;
@@ -245,20 +272,23 @@ export function PermissionModePicker({ conversationId, hostTabId, linkedAssetId,
               key={mode}
               className={cn("items-start gap-2 px-2 py-1.5", isSelected && "bg-primary/8")}
               data-testid="ai-permission-mode-option"
-              data-mode={mode}
+              data-mode={mode || "follow"}
               onSelect={() => requestSelectMode(mode)}
             >
               <Icon className={cn("mt-0.5 h-3.5 w-3.5 shrink-0", meta.iconClassName)} aria-hidden />
               <div className="flex min-w-0 flex-1 flex-col gap-0.5">
                 <div className="flex items-center gap-1.5">
                   <span className="text-xs font-medium text-foreground">{t(meta.labelKey)}</span>
-                  {mode === "allowlist" && (
+                  {!mode && (
                     <span className="rounded bg-primary/10 px-1.5 py-0.5 text-[11px] font-medium leading-none text-primary">
                       {t("ai.permissionModeRecommended")}
                     </span>
                   )}
                 </div>
-                <span className="text-[11px] leading-snug text-muted-foreground">{t(meta.descKey)}</span>
+                <span className="text-[11px] leading-snug text-muted-foreground">
+                  {t(meta.descKey, { mode: t(MODE_META[defaultPermissionMode].labelKey) })}
+                </span>
+                {!mode && followHint && <span className="text-[11px] leading-snug text-foreground">{followHint}</span>}
               </div>
               <Check className={cn("mt-0.5 h-3.5 w-3.5 shrink-0 text-primary", !isSelected && "invisible")} />
             </DropdownMenuItem>

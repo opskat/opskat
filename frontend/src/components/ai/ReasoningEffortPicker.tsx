@@ -102,7 +102,9 @@ export function ReasoningEffortPicker({ conversationId, hostTabId }: ReasoningEf
           aria-label={t("ai.reasoningEffortTitle")}
         >
           <Brain className={cn("h-3.5 w-3.5 shrink-0", isEnabled ? "text-primary" : "text-muted-foreground/70")} />
-          <span className={cn(isEnabled && "font-medium")}>{t(EFFORT_LABEL_KEY[currentEffort])}</span>
+          <span className={cn(isEnabled ? "font-medium" : "hidden @md:inline")}>
+            {t(EFFORT_LABEL_KEY[currentEffort])}
+          </span>
           <ChevronDown className="hidden h-3 w-3 shrink-0 opacity-60 @md:block" />
         </Button>
       </DropdownMenuTrigger>

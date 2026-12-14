@@ -3015,7 +3015,7 @@ describe("session permission mode", () => {
     expect(useAIStore.getState().defaultPermissionMode).toBe("ask");
   });
 
-  it("resolves conversation and blank-tab permission mode with fallback to defaultPermissionMode", () => {
+  it("resolves the permission mode picked for a conversation or blank tab, empty when none was picked", () => {
     const baseState = {
       providers: [],
       activeProviderId: 0,
@@ -3032,12 +3032,12 @@ describe("session permission mode", () => {
     };
 
     expect(resolveConversationSelection(baseState, 1, "ai-1").permissionMode).toBe("assisted");
-    expect(resolveConversationSelection(baseState, 2, "ai-2").permissionMode).toBe("ask");
+    expect(resolveConversationSelection(baseState, 2, "ai-2").permissionMode).toBe("");
     expect(resolveConversationSelection(baseState, null, "tab-a").permissionMode).toBe("assisted");
-    expect(resolveConversationSelection(baseState, null, "tab-b").permissionMode).toBe("ask");
+    expect(resolveConversationSelection(baseState, null, "tab-b").permissionMode).toBe("");
   });
 
-  it("persists pending permission mode on first send, clears pending entry, and passes permissionMode in AIContext", async () => {
+  it("persists pending permission mode on first send, and clears the pending entry", async () => {
     const tabId = "ai-new-700";
     vi.mocked(CreateConversation).mockResolvedValue(
       conversation_entity.Conversation.createFrom({
@@ -3067,11 +3067,9 @@ describe("session permission mode", () => {
     expect(SetConversationPermissionMode).toHaveBeenCalledWith(700, "assisted");
     expect(useAIStore.getState().pendingPermissionModeByTab[tabId]).toBeUndefined();
     expect(useAIStore.getState().conversations.find((c) => c.ID === 700)?.PermissionMode).toBe("assisted");
-    const sentContext = vi.mocked(SendAIMessage).mock.calls[0]?.[2] as { permissionMode?: string };
-    expect(sentContext?.permissionMode).toBe("assisted");
   });
 
-  it("applies pending permission mode for sidebar blank tab and forwards permissionMode in AIContext", async () => {
+  it("applies pending permission mode for sidebar blank tab", async () => {
     const sideTabId = "sidebar-701";
     vi.mocked(CreateConversation).mockResolvedValue(
       conversation_entity.Conversation.createFrom({
@@ -3105,7 +3103,5 @@ describe("session permission mode", () => {
 
     expect(SetConversationPermissionMode).toHaveBeenCalledWith(701, "ask");
     expect(useAIStore.getState().pendingPermissionModeByTab[sideTabId]).toBeUndefined();
-    const sentContext = vi.mocked(SendAIMessage).mock.calls[0]?.[2] as { permissionMode?: string };
-    expect(sentContext?.permissionMode).toBe("ask");
   });
 });

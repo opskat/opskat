@@ -80,15 +80,24 @@ func GetPolicyLang(ctx context.Context) string {
 	return ""
 }
 
-// WithSessionPermissionMode 注入 AI 会话级权限模式（ask / allowlist / assisted）。
-func WithSessionPermissionMode(ctx context.Context, mode string) context.Context {
-	return context.WithValue(ctx, sessionPermissionModeKey{}, mode)
+type sessionPermissionMode struct {
+	mode   string
+	picked bool
 }
 
-// GetSessionPermissionMode 获取 AI 会话级权限模式；未注入时返回空串。
-func GetSessionPermissionMode(ctx context.Context) string {
-	if v, ok := ctx.Value(sessionPermissionModeKey{}).(string); ok {
-		return v
-	}
-	return ""
+// WithSessionPermissionMode 注入用户为这个 AI 会话选定的权限模式（ask / allowlist / assisted）。
+func WithSessionPermissionMode(ctx context.Context, mode string) context.Context {
+	return context.WithValue(ctx, sessionPermissionModeKey{}, sessionPermissionMode{mode: mode, picked: true})
+}
+
+// WithDefaultSessionPermissionMode 注入用户没给这个 AI 会话选权限模式时采用的默认模式。
+// 它不盖过资产或分组自己设置的审核模式。
+func WithDefaultSessionPermissionMode(ctx context.Context, mode string) context.Context {
+	return context.WithValue(ctx, sessionPermissionModeKey{}, sessionPermissionMode{mode: mode})
+}
+
+// GetSessionPermissionMode 获取 AI 会话级权限模式，以及它是不是用户为会话选定的；未注入时返回空串。
+func GetSessionPermissionMode(ctx context.Context) (mode string, picked bool) {
+	v, _ := ctx.Value(sessionPermissionModeKey{}).(sessionPermissionMode)
+	return v.mode, v.picked
 }

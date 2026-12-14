@@ -24,10 +24,11 @@ func ValidatePermissionMode(mode string) error {
 }
 
 // AI 助手会话级权限模式：控制当前会话如何处理命令放行与审批，受资产/分组显式权限上限约束。
+// 会话上存空串表示用户没选过：资产/分组设置了审核模式的按其设置，其余用设置里的默认会话模式。
 const (
 	// SessionPermissionModeAsk 每次询问：跳过策略白名单自动放行，仅显式会话授权可免确认；拒绝规则仍生效。
 	SessionPermissionModeAsk = "ask"
-	// SessionPermissionModeAllowlist 规则放行（默认）：命中命令白名单/会话授权自动放行，其余人工确认。
+	// SessionPermissionModeAllowlist 规则放行：命中命令白名单/会话授权自动放行，其余人工确认。
 	SessionPermissionModeAllowlist = "allowlist"
 	// SessionPermissionModeAssisted 辅助审批：未命中白名单/授权时交给审核模型判定，不通过或失败时转人工确认。
 	SessionPermissionModeAssisted = "assisted"
@@ -50,7 +51,7 @@ func NormalizeSessionPermissionMode(mode string) string {
 	return SessionPermissionModeAllowlist
 }
 
-// EffectiveSessionPermissionMode 结合会话模式与资产/分组显式上限，计算实际生效的执行模式。
+// EffectiveSessionPermissionMode 结合用户选定的会话模式与资产/分组显式上限，计算实际生效的执行模式。
 //   - sessionMode 为空表示非会话调用（如 opsctl / MCP），返回空串交由既有资产模式逻辑处理。
 //   - assetCeiling 为空（资产及所有上级分组均未显式设置权限模式）时，不额外收紧，直接使用归一化后的 sessionMode。
 //   - 资产/分组显式设置了权限模式时作为安全上限：

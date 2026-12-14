@@ -1861,6 +1861,14 @@
     "placeholder": "输入消息...",
     "sendPlaceholder": "输入消息...",
     "sendShortcutHint": "发送",
+    "attachments": {
+      "add": "添加附件（图片、日志或配置文件）",
+      "remove": "移除附件",
+      "previewImage": "预览图片",
+      "dropHint": "松开以添加附件",
+      "tooMany": "单条消息最多添加 {{max}} 个附件",
+      "tooLarge": "附件「{{name}}」超出 {{maxMB}} MB 大小限制"
+    },
     "send": "发送",
     "switchModel": "切换模型",
     "selectModel": "选择模型",
@@ -1871,6 +1879,9 @@
     "switchReasoningFailed": "切换思考深度失败",
     "permissionModeTitle": "会话权限模式",
     "permissionModeShortcutHint": "Shift+Tab 切换",
+    "permissionModeFollow": "跟随资产",
+    "permissionModeFollowDesc": "按资产或分组设置的权限模式执行，没设置的按「{{mode}}」",
+    "permissionModeFollowHint": "「{{asset}}」按「{{effective}}」执行",
     "permissionModeAsk": "每次询问",
     "permissionModeAskDesc": "每次命令执行均需人工确认，仅本会话显式授权可免确认",
     "permissionModeAllowlist": "规则放行",
@@ -4665,7 +4676,7 @@
       "notConfigured": "{{name}} 还没设置完：有必填项（比如 API key）没填。填好之前审核都会失败，辅助审批会把这些命令转人工，Autopilot 会直接拒绝。",
       "openReviewerSettings": "去填写设置",
       "defaultPermissionMode": "默认会话权限模式",
-      "defaultPermissionModeHint": "新建 AI 对话时默认采用的权限模式，仍受各资产与分组显式权限上限约束",
+      "defaultPermissionModeHint": "没有单独选过权限模式的 AI 对话按它执行；资产或分组自己设置了权限模式的，以其设置为准",
       "defaultPermissionModeSaved": "默认权限模式已保存"
     },
     "mode": {

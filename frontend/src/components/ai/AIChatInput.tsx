@@ -7,6 +7,7 @@ import Placeholder from "@tiptap/extension-placeholder";
 import Text from "@tiptap/extension-text";
 import { buildPastedOpsctlContent, extractContentXml } from "./input/content";
 import { createMentionExtension, createSnippetSuggestionExtension } from "./input/extensions";
+import type { OpenSuggestionRef } from "./input/suggestionPopup";
 import {
   applyInputHistoryMessage,
   getInputHistoryNavigationState,
@@ -24,6 +25,9 @@ export interface AIChatInputProps {
   onEmptyChange?: (empty: boolean) => void;
   onDraftChange?: (draft: AIChatInputDraft) => void;
   onCyclePermissionMode?: () => void;
+  onPasteFiles?: (files: File[]) => void;
+  /** 允许在文本为空时也能触发提交（例如仅粘贴了图片/文件附件）。 */
+  canSubmitWhenEmpty?: boolean;
   sendOnEnter: boolean;
   userMessageHistory?: string[];
   placeholder?: string;
@@ -38,6 +42,8 @@ function AIChatInputComponent({
   onEmptyChange,
   onDraftChange,
   onCyclePermissionMode,
+  onPasteFiles,
+  canSubmitWhenEmpty = false,
   sendOnEnter,
   userMessageHistory = [],
   placeholder,
@@ -50,19 +56,21 @@ function AIChatInputComponent({
   const onEmptyChangeRef = useRef(onEmptyChange);
   const onDraftChangeRef = useRef(onDraftChange);
   const onCyclePermissionModeRef = useRef(onCyclePermissionMode);
+  const onPasteFilesRef = useRef(onPasteFiles);
+  const canSubmitWhenEmptyRef = useRef(canSubmitWhenEmpty);
   const historyRef = useRef(userMessageHistory);
   const historyIndexRef = useRef(-1);
   const applyingHistoryRef = useRef(false); // 由 onUpdate 消费：只清历史游标，不在别处复位
   const lastIsEmptyRef = useRef<boolean | null>(null);
   const triggerSubmitRef = useRef<() => void>(() => {});
-  const mentionActiveRef = useRef(false);
-  const snippetSuggestionActiveRef = useRef(false);
+  const openMentionRef: OpenSuggestionRef = useRef(null);
+  const openSnippetSuggestionRef: OpenSuggestionRef = useRef(null);
   // The extension factory stores the ref for later suggestion callbacks; it does not read current during render.
   // eslint-disable-next-line react-hooks/refs
-  const mentionExtension = useMemo(() => createMentionExtension(mentionActiveRef), []);
+  const mentionExtension = useMemo(() => createMentionExtension(openMentionRef), []);
   // The extension factory stores the ref for later suggestion callbacks; it does not read current during render.
   // eslint-disable-next-line react-hooks/refs
-  const snippetSuggestionExtension = useMemo(() => createSnippetSuggestionExtension(snippetSuggestionActiveRef), []);
+  const snippetSuggestionExtension = useMemo(() => createSnippetSuggestionExtension(openSnippetSuggestionRef), []);
   const { scheduleDraftFlush, clearDraftImmediately } = useInputDraftSync(onDraftChangeRef);
 
   useEffect(() => {
@@ -84,6 +92,14 @@ function AIChatInputComponent({
   useEffect(() => {
     onCyclePermissionModeRef.current = onCyclePermissionMode;
   }, [onCyclePermissionMode]);
+
+  useEffect(() => {
+    onPasteFilesRef.current = onPasteFiles;
+  }, [onPasteFiles]);
+
+  useEffect(() => {
+    canSubmitWhenEmptyRef.current = canSubmitWhenEmpty;
+  }, [canSubmitWhenEmpty]);
 
   useEffect(() => {
     historyRef.current = userMessageHistory;
@@ -140,21 +156,21 @@ function AIChatInputComponent({
           }
         }
 
-        const suggestionActive = mentionActiveRef.current || snippetSuggestionActiveRef.current;
+        const openSuggestion = openMentionRef.current ?? openSnippetSuggestionRef.current;
         if (
           event.key === "Tab" &&
           event.shiftKey &&
           !event.ctrlKey &&
           !event.metaKey &&
           !event.altKey &&
-          !suggestionActive &&
+          !openSuggestion &&
           onCyclePermissionModeRef.current
         ) {
           event.preventDefault();
           onCyclePermissionModeRef.current();
           return true;
         }
-        if (isEnter && suggestionActive) {
+        if (isEnter && openSuggestion?.ref?.hasItems) {
           return false;
         }
         if (isEnter && shouldSendOnEnter && !event.shiftKey && !mod) {
@@ -171,7 +187,30 @@ function AIChatInputComponent({
       },
       handlePaste: (_view, event) => {
         if (!editor) return false;
-        const text = event.clipboardData?.getData("text/plain") ?? "";
+        const clipboard = event.clipboardData;
+        // Office 复制单元格或段落时，会在文本旁边附一张渲染图：同时有纯文本和 HTML 就当文本粘贴。
+        // 网页上复制图片没有纯文本，文件管理器里复制文件没有 HTML，这两种仍按文件处理。
+        const isRichText = !!clipboard?.getData("text/plain") && !!clipboard.getData("text/html");
+        if (clipboard && !isRichText && onPasteFilesRef.current) {
+          const pastedFiles: File[] = [];
+          if (clipboard.items && clipboard.items.length > 0) {
+            for (const item of Array.from(clipboard.items)) {
+              if (item.kind === "file") {
+                const file = item.getAsFile();
+                if (file) pastedFiles.push(file);
+              }
+            }
+          }
+          if (pastedFiles.length === 0 && clipboard.files && clipboard.files.length > 0) {
+            pastedFiles.push(...Array.from(clipboard.files));
+          }
+          if (pastedFiles.length > 0) {
+            event.preventDefault();
+            onPasteFilesRef.current(pastedFiles);
+            return true;
+          }
+        }
+        const text = clipboard?.getData("text/plain") ?? "";
         const content = buildPastedOpsctlContent(text);
         if (!content) return false;
         event.preventDefault();
@@ -206,9 +245,11 @@ function AIChatInputComponent({
 
   useEffect(() => {
     triggerSubmitRef.current = () => {
-      if (!editor || disabled || editor.view.composing || editor.isEmpty) return;
-      const content = extractContentXml(editor.state.doc as unknown as ProseMirrorLikeNode);
-      if (!content.trim()) return;
+      if (!editor || disabled || editor.view.composing) return;
+      const allowEmpty = canSubmitWhenEmptyRef.current;
+      if (editor.isEmpty && !allowEmpty) return;
+      const content = editor.isEmpty ? "" : extractContentXml(editor.state.doc as unknown as ProseMirrorLikeNode);
+      if (!content.trim() && !allowEmpty) return;
 
       historyIndexRef.current = -1;
       clearDraftImmediately();

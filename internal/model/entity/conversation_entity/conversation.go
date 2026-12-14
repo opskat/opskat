@@ -98,7 +98,7 @@ func (Message) TableName() string {
 // 历史回放（internal/ai/message_convert.go ToAgentMessages）必须跳过 type="error"，
 // 否则错误正文会作为 assistant 历史发回给 LLM。
 type ContentBlock struct {
-	Type       string `json:"type"` // "text" | "tool" | "agent" | "approval" | "thinking" | "error" | "interjected"
+	Type       string `json:"type"` // "text" | "tool" | "agent" | "approval" | "thinking" | "error" | "interjected" | "attachment"
 	Content    string `json:"content"`
 	ToolName   string `json:"toolName,omitempty"`
 	ToolInput  string `json:"toolInput,omitempty"`
@@ -112,6 +112,12 @@ type ContentBlock struct {
 	//   ErrorDetail — 原始错误正文，UI 直接展示
 	ErrorKind   string `json:"errorKind,omitempty"`
 	ErrorDetail string `json:"errorDetail,omitempty"`
+	// attachment 块字段（仅存元信息与磁盘 ID，不把图片 base64 写进 SQLite）：
+	AttachmentID   string `json:"attachmentId,omitempty"`
+	AttachmentName string `json:"attachmentName,omitempty"`
+	AttachmentMime string `json:"attachmentMime,omitempty"`
+	AttachmentKind string `json:"attachmentKind,omitempty"` // "image" | "text" | "file"
+	AttachmentSize int64  `json:"attachmentSize,omitempty"`
 }
 
 // GetBlocks 获取前端显示块。原值语义：加载时原样返回存储的 blocks，不做脱敏；

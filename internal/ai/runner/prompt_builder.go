@@ -22,8 +22,7 @@ type TabInfo struct {
 
 // AIContext 前端传入的上下文信息
 type AIContext struct {
-	OpenTabs       []TabInfo `json:"openTabs"`
-	PermissionMode string    `json:"permissionMode,omitempty"`
+	OpenTabs []TabInfo `json:"openTabs"`
 }
 
 // CustomTypeSummary is a discovery-only slug + display-name pair for a user-defined
