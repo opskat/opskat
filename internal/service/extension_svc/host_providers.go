@@ -34,6 +34,7 @@ func (s *Service) HostConfig(extName string) extension.DefaultHostConfig {
 		Scopes:        s.ResolveScope,
 		NoAssetScopes: s.ResolveNoAssetScope,
 		ExtensionName: extName,
+		Models:        modelCaller{},
 	}
 }
 

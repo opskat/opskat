@@ -37,6 +37,8 @@ type ApprovalItem struct {
 	RememberPattern string `json:"remember_pattern,omitempty"`
 	// Review 是模型审核结果：辅助审批下审核未通过或审核失败时带上，给人看为什么要确认。
 	Review *aictx.ReviewInfo `json:"review,omitempty"`
+	// UnmatchedSubCmds 记录 shell 复合命令中未命中放行规则的子命令，供审批界面精准提示原因。
+	UnmatchedSubCmds []string `json:"unmatched_sub_cmds,omitempty"`
 }
 
 // ApprovalItemOfRequest is the approval item an opsctl single-approval request
@@ -49,7 +51,7 @@ func ApprovalItemOfRequest(req approval.ApprovalRequest) ApprovalItem {
 		GroupID: req.GroupID, GroupName: req.GroupName,
 		Command: req.Command, Detail: req.Detail,
 		Action: req.Action, Resource: req.Resource, Resources: req.Resources, RememberPattern: req.RememberPattern,
-		Review: req.Review,
+		Review: req.Review, UnmatchedSubCmds: req.UnmatchedSubCmds,
 	}
 }
 
@@ -59,7 +61,7 @@ func ApprovalItemOfBatchItem(item approval.BatchItem) ApprovalItem {
 	return ApprovalItem{
 		Type: item.Type, AssetID: item.AssetID, AssetName: item.AssetName, Command: item.Command, Detail: item.Detail,
 		Action: item.Action, Resource: item.Resource, Resources: item.Resources, RememberPattern: item.RememberPattern,
-		Review: item.Review,
+		Review: item.Review, UnmatchedSubCmds: item.UnmatchedSubCmds,
 	}
 }
 
@@ -72,7 +74,7 @@ func RequestOfApprovalItem(item ApprovalItem) approval.ApprovalRequest {
 		GroupID: item.GroupID, GroupName: item.GroupName,
 		Command: item.Command, Detail: item.Detail,
 		Action: item.Action, Resource: item.Resource, Resources: item.Resources, RememberPattern: item.RememberPattern,
-		Review: item.Review,
+		Review: item.Review, UnmatchedSubCmds: item.UnmatchedSubCmds,
 	}
 }
 
@@ -81,7 +83,7 @@ func BatchItemOfApprovalItem(item ApprovalItem) approval.BatchItem {
 	return approval.BatchItem{
 		Type: item.Type, AssetID: item.AssetID, AssetName: item.AssetName, Command: item.Command, Detail: item.Detail,
 		Action: item.Action, Resource: item.Resource, Resources: item.Resources, RememberPattern: item.RememberPattern,
-		Review: item.Review,
+		Review: item.Review, UnmatchedSubCmds: item.UnmatchedSubCmds,
 	}
 }
 

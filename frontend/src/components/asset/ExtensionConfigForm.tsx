@@ -1,10 +1,33 @@
-import { useCallback, useMemo } from "react";
+import { Fragment, useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
-import { Input, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Switch, Textarea } from "@opskat/ui";
+import {
+  Button,
+  Input,
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectLabel,
+  SelectSeparator,
+  SelectTrigger,
+  SelectValue,
+  Switch,
+  Textarea,
+} from "@opskat/ui";
 import { SecretInput } from "@/components/SecretInput";
 import { FieldLabel } from "@/components/asset/fields";
-import { visibleFields, type ExtensionConfigProperty, type ExtensionConfigSchema } from "@/extension/configSchema";
+import { getModelDisplayName, resolveProviderModels } from "@/components/ai/protocols";
+import {
+  modelRef,
+  parseModelRef,
+  visibleFields,
+  type ModelProvider,
+  type ExtensionConfigProperty,
+  type ExtensionConfigSchema,
+} from "@/extension/configSchema";
 import type { ExtAuth } from "@/extension/types";
+import { useSettingsUiStore } from "@/stores/settingsUiStore";
+import { openSettingsTab } from "@/stores/tabStore";
 
 interface ExtensionConfigFormProps {
   configSchema: ExtensionConfigSchema;
@@ -19,6 +42,98 @@ interface ExtensionConfigFormProps {
   withheldSecrets?: Record<string, unknown>;
   /** 保存校验返回的逐字段错误（按字段名）：显示在对应字段下方。 */
   fieldErrors?: Record<string, string>;
+  /**
+   * format:"model" 字段可选的 AI 供应商（来自 AI store）。由调用方传入而不在这里读 store：
+   * 只有声明了模型字段的设置表单需要它，资产配置表单不该因此依赖 AI store。
+   */
+  modelProviders?: ModelProvider[];
+}
+
+/**
+ * format:"model" 字段：单个按供应商分组的下拉，列出已配置的全部模型（无"跟随默认"项）。
+ * 已存值指向的供应商/模型被删除后，原值标红加"（已删除）"并提示重新选择；
+ * 一个供应商都没配置时改为引导去 设置 › AI 添加。
+ */
+function ModelField({
+  providers,
+  value,
+  onChange,
+  placeholder,
+  invalid,
+}: {
+  providers: ModelProvider[];
+  value: string;
+  onChange: (ref: string) => void;
+  placeholder: string;
+  invalid: boolean;
+}) {
+  const { t } = useTranslation();
+
+  if (providers.length === 0) {
+    return (
+      <div className="flex items-center justify-between gap-3 rounded-md border border-dashed px-3 py-2">
+        <span className="text-xs text-muted-foreground">{t("extension.settings.noProvider")}</span>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          onClick={() => {
+            openSettingsTab(t("nav.settings"), "ai");
+            useSettingsUiStore.getState().openSettingsSection("ai", "ai-providers");
+          }}
+        >
+          {t("extension.settings.addProvider")}
+        </Button>
+      </div>
+    );
+  }
+
+  const groups = providers.map((p) => ({ provider: p, models: resolveProviderModels(p) }));
+  const selected = groups
+    .flatMap(({ provider, models }) => models.map((m) => ({ provider, model: m })))
+    .find(({ provider, model }) => modelRef(provider.id, model.id) === value);
+  const deleted = value !== "" && !selected;
+  return (
+    <>
+      <Select value={value} onValueChange={onChange}>
+        <SelectTrigger className="w-full" aria-invalid={invalid || deleted ? true : undefined}>
+          <SelectValue placeholder={placeholder || t("extension.settings.modelPlaceholder")}>
+            {deleted ? (
+              <span className="truncate text-destructive">
+                {t("extension.settings.modelDeleted", { model: parseModelRef(value)?.model ?? value })}
+              </span>
+            ) : selected ? (
+              // 不同供应商可以有同名模型：收起时连同供应商一起显示。
+              <span className="truncate">
+                {getModelDisplayName(selected.model)}
+                <span className="ml-1.5 text-muted-foreground">· {selected.provider.name}</span>
+              </span>
+            ) : undefined}
+          </SelectValue>
+        </SelectTrigger>
+        <SelectContent>
+          {groups.map(({ provider, models }, i) => (
+            <Fragment key={provider.id}>
+              {i > 0 && <SelectSeparator />}
+              <SelectGroup>
+                <SelectLabel>{provider.name}</SelectLabel>
+                {models.map((m) => (
+                  <SelectItem key={m.id} value={modelRef(provider.id, m.id)}>
+                    {getModelDisplayName(m)}
+                    {getModelDisplayName(m) !== m.id && (
+                      <span className="ml-2 font-mono text-[11px] text-muted-foreground">{m.id}</span>
+                    )}
+                  </SelectItem>
+                ))}
+              </SelectGroup>
+            </Fragment>
+          ))}
+        </SelectContent>
+      </Select>
+      {/* 保存被宿主拒绝时由字段错误说明，这里不再重复。 */}
+      {deleted && !invalid && <p className="text-xs text-destructive">{t("extension.settings.modelReselect")}</p>}
+    </>
+  );
 }
 
 export function ExtensionConfigForm({
@@ -28,6 +143,7 @@ export function ExtensionConfigForm({
   onChange,
   withheldSecrets,
   fieldErrors,
+  modelProviders = [],
 }: ExtensionConfigFormProps) {
   const { t } = useTranslation();
   const required = useMemo(() => new Set(configSchema.required ?? []), [configSchema.required]);
@@ -77,6 +193,24 @@ export function ExtensionConfigForm({
                 ))}
               </SelectContent>
             </Select>
+            {errorText(key)}
+            {description && <p className="text-[11px] leading-snug text-muted-foreground/70">{description}</p>}
+          </div>
+        );
+      }
+
+      // Model → grouped dropdown of the configured AI models
+      if (prop.format === "model") {
+        return (
+          <div key={key} className="flex flex-col gap-[7px]">
+            <FieldLabel required={isRequired}>{label}</FieldLabel>
+            <ModelField
+              providers={modelProviders}
+              value={String(value[key] ?? "")}
+              onChange={(ref) => updateField(key, ref)}
+              placeholder={placeholder}
+              invalid={!!fieldErrors?.[key]}
+            />
             {errorText(key)}
             {description && <p className="text-[11px] leading-snug text-muted-foreground/70">{description}</p>}
           </div>
@@ -172,7 +306,7 @@ export function ExtensionConfigForm({
         </div>
       );
     },
-    [value, required, updateField, withheldSecrets, t, errorProps, errorText]
+    [value, required, updateField, withheldSecrets, t, errorProps, errorText, fieldErrors, modelProviders]
   );
 
   return <>{fields.map(([key, prop]) => renderField(key, prop))}</>;

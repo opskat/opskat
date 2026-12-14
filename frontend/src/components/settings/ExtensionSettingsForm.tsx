@@ -5,6 +5,7 @@ import { Loader2 } from "lucide-react";
 import { Button } from "@opskat/ui";
 import i18n from "@/i18n";
 import { notifySuccess } from "@/lib/notify";
+import { useAIStore } from "@/stores/aiStore";
 import type { ReviewInfo } from "@/lib/commandReview";
 import { ReviewNotice } from "@/components/approval/ReviewNotice";
 import { ExtensionConfigForm } from "@/components/asset/ExtensionConfigForm";
@@ -43,6 +44,7 @@ export function ExtensionSettingsForm({ extName, reviewer = false }: { extName: 
   const [hiddenErrors, setHiddenErrors] = useState<{ field: string; title: string; message: string }[]>([]);
   const [saving, setSaving] = useState(false);
   const [testResult, setTestResult] = useState<ReviewInfo | null>(null);
+  const providers = useAIStore((s) => s.providers);
 
   const load = useCallback(async () => {
     try {
@@ -136,6 +138,7 @@ export function ExtensionSettingsForm({ extName, reviewer = false }: { extName: 
           }}
           withheldSecrets={form.secrets}
           fieldErrors={fieldErrors}
+          modelProviders={providers}
         />
       </div>
       {testResult && (

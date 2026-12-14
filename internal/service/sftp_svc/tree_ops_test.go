@@ -186,7 +186,8 @@ func TestPasteDirectoryReturnsFileError(t *testing.T) {
 
 	err := pasteDir(svc, context.Background(), root)
 	require.ErrorIs(t, err, fs.ErrPermission, "失败文件的错误必须原样返回，而不是其余文件被取消的 context.Canceled")
-	assert.Less(t, countFiles(t, filepath.Join(root, "dst")), dirTreeFiles-1, "一个文件失败后其余文件应停止")
+	// 失败后其余文件停止由 TestRunTreeTasksStopsDispatchingAfterFirstError 覆盖：这里文件的处理顺序取决于
+	// 远端 ReadDir 的返回顺序（随文件系统而变），失败的文件可能排在最后，复制了多少个说明不了什么。
 	_, err = os.Stat(filepath.Join(root, "dst", "d0", "sub", "f04.txt"))
 	assert.ErrorIs(t, err, fs.ErrNotExist, "失败的文件不得留下半成品")
 }

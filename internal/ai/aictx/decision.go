@@ -57,6 +57,8 @@ type CheckResult struct {
 	// （ReviewReasonPolicyUnparseable 等）：规则没法逐条检查它（如拆不出执行单元的 shell 命令），
 	// 模型放行它就等于绕过了禁止规则。审核时按这个原因记为没有送审（ReviewSkipped）。
 	UnreviewableReason string
+	// UnmatchedSubCmds 记录 shell 复合命令中未命中放行规则的具体子命令，供审批界面精准提示原因。
+	UnmatchedSubCmds []string
 }
 
 // DecisionString 返回决策的字符串表示（用于审计日志存储）

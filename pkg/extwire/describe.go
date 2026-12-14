@@ -1,6 +1,7 @@
 // Package extwire is the JSON an extension and its host exchange: the describe()
 // answer (this file and contributes.go), the database driver calls (driver.go)
-// and the command reviewer's declaration and calls (review.go). The guest SDK
+// the command reviewer's declaration and calls (review.go), and the model a
+// format:"model" settings field names (model.go). The guest SDK
 // (pkg/extsdk) encodes it, and the host's contribution points (internal/extreg,
 // and the subsystems owning a point) and driver sessions
 // (internal/extreg/extdriver) decode it with these same types. The one other

@@ -61,6 +61,12 @@ describe("ExtensionSection detail", () => {
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
+  it("warns that an extension with the ai permission calls the user's models", async () => {
+    const ext = installed("ai-ext", "");
+    await openDetail({ ...ext, manifest: { ...ext.manifest, permissions: { credentials: "", ai: true } } });
+    expect(screen.getByRole("alert")).toHaveTextContent("extension.aiWarning");
+  });
+
   it("warns that a command reviewer can let commands run", async () => {
     vi.mocked(GetCommandReviewState).mockResolvedValue({ reviewers: [], selected: "", active: "" } as never);
     await openDetail(reviewer("jev-command-review"));

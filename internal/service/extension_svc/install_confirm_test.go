@@ -426,6 +426,21 @@ func TestNewInstallConfirm_KerberosIsGrantAndUpgradeMarksIt(t *testing.T) {
 	assert.Contains(t, c.Added, CapabilityGrant{Kind: CapKerberos, HighRisk: true})
 }
 
+func TestNewInstallConfirm_AIIsGrantAndUpgradeMarksIt(t *testing.T) {
+	stub := installDescribeStub(t)
+	svc := newConfirmTestService(t, t.TempDir())
+	dir := writeVersionedExtension(t, stub, t.TempDir(), "ext-ai", "1.0.0", map[string]any{})
+	_, err := svc.Install(langCtx, dir, approveInstall)
+	require.NoError(t, err)
+
+	c := svc.NewInstallConfirm(InstallCandidate{
+		Name: "ext-ai", Version: "1.1.0", Source: InstallSourceStore,
+		Permissions: extmanifest.Permissions{AI: true},
+	})
+	assert.Contains(t, c.Capabilities, CapabilityGrant{Kind: CapAI, HighRisk: true})
+	assert.Contains(t, c.Added, CapabilityGrant{Kind: CapAI, HighRisk: true})
+}
+
 // Every permission the manifest can declare is listed, and exactly the ones that
 // hand over secrets or widen the network path beyond what the user typed are high
 // risk — the desktop dialog and the opsctl approval both read this one list.
@@ -434,6 +449,7 @@ func TestCapabilityGrants_ListsEveryPermissionAndFlagsHighRisk(t *testing.T) {
 		FS:          extmanifest.FSPermission{Read: []string{"/r"}, Write: []string{"/w"}},
 		Credentials: extmanifest.CredentialAccessRead,
 		Kerberos:    true,
+		AI:          true,
 		Network: extmanifest.NetworkPermission{
 			HTTP: []string{"https://a/"}, AllowPrivate: true, AssetEndpoint: true, AssetRoute: true,
 		},
@@ -450,6 +466,7 @@ func TestCapabilityGrants_ListsEveryPermissionAndFlagsHighRisk(t *testing.T) {
 		{Kind: "network.assetEndpoint"},
 		{Kind: "network.assetRoute", HighRisk: true},
 		{Kind: "kerberos", HighRisk: true},
+		{Kind: "ai", HighRisk: true},
 		{Kind: "databaseDriver", Value: "d1"},
 	}, got)
 }

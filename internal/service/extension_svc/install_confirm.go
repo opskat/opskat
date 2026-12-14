@@ -45,6 +45,8 @@ const (
 	// CapCommandReviewer: the extension provides the command reviewer, whose verdict
 	// lets commands run without a human confirmation under assisted approval and Autopilot.
 	CapCommandReviewer = "commandReviewer"
+	// CapAI: the extension may call models of any AI provider the user configured.
+	CapAI = "ai"
 )
 
 // CapabilityGrant is one grant an extension asks for. Value is the path / URL
@@ -158,7 +160,7 @@ func (s *Service) installedVersion(name string) string {
 }
 
 // CapabilityGrants flattens p and c into one entry per independently granted
-// thing. credentials "read", assetRoute, kerberos and commandReviewer are high risk.
+// thing. credentials "read", assetRoute, kerberos, ai and commandReviewer are high risk.
 func CapabilityGrants(p extmanifest.Permissions, c extmanifest.Contributes) []CapabilityGrant {
 	out := []CapabilityGrant{}
 	for _, path := range p.FS.Read {
@@ -187,6 +189,9 @@ func CapabilityGrants(p extmanifest.Permissions, c extmanifest.Contributes) []Ca
 	}
 	if p.Kerberos {
 		out = append(out, CapabilityGrant{Kind: CapKerberos, HighRisk: true})
+	}
+	if p.AI {
+		out = append(out, CapabilityGrant{Kind: CapAI, HighRisk: true})
 	}
 	if c.CommandReviewer {
 		out = append(out, CapabilityGrant{Kind: CapCommandReviewer, HighRisk: true})

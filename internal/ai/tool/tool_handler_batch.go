@@ -267,12 +267,13 @@ func handleBatchCommand(ctx context.Context, args map[string]any) (string, error
 		for i, r := range resolved {
 			if r.decision == "needConfirm" {
 				needConfirmItems = append(needConfirmItems, permission.ApprovalItem{
-					Type:      permission.ApprovalTypeFor(r.asset.Type),
-					AssetID:   r.assetID,
-					AssetName: r.assetName,
-					Command:   r.checkCommand,
-					Detail:    r.detail,
-					Review:    r.checkResult.Review,
+					Type:             permission.ApprovalTypeFor(r.asset.Type),
+					AssetID:          r.assetID,
+					AssetName:        r.assetName,
+					Command:          r.checkCommand,
+					Detail:           r.detail,
+					Review:           r.checkResult.Review,
+					UnmatchedSubCmds: r.checkResult.UnmatchedSubCmds,
 				})
 				needConfirmIndices = append(needConfirmIndices, i)
 			}

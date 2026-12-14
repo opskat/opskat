@@ -101,3 +101,7 @@ func (m *mockHostCaller) ToolShouldStop() bool {
 func (m *mockHostCaller) KerberosTicket(string) ([]byte, error) {
 	return nil, fmt.Errorf("not implemented")
 }
+
+func (m *mockHostCaller) CallModel(ModelRequest) (ModelAnswer, error) {
+	return ModelAnswer{}, fmt.Errorf("not implemented")
+}

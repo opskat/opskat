@@ -81,6 +81,14 @@ type addrArgs struct {
 	Addr string `json:"addr" desc:"host:port to dial"`
 }
 
+type modelArgs struct {
+	Model           string `json:"model" desc:"Model to call, provider ID:model ID"`
+	System          string `json:"system,omitempty" desc:"System prompt"`
+	User            string `json:"user" desc:"User message"`
+	ReasoningEffort string `json:"reasoningEffort,omitempty" desc:"Reasoning effort"`
+	MaxTokens       int    `json:"maxTokens,omitempty" desc:"Output token cap"`
+}
+
 type streamArgs struct {
 	Count int `json:"count" desc:"How many progress events to emit"`
 	Delay int `json:"delay_ms" desc:"Pause between events, in milliseconds"`
@@ -287,6 +295,16 @@ func init() {
 
 	opskat.Tool("tcp_echo", func(_ *opskat.ToolContext, args addrArgs) (any, error) {
 		return tcpEcho(args.Addr)
+	}).Policy("read")
+
+	// ask_model asks the host for one model call (host call ai.complete), so a
+	// test sees what the host's ai permission lets a guest get back.
+	opskat.Tool("ask_model", func(_ *opskat.ToolContext, args modelArgs) (any, error) {
+		answer, err := opskat.CallModel(opskat.ModelRequest(args))
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"text": answer.Text, "reason": answer.Reason}, nil
 	}).Policy("read")
 
 	opskat.Tool("log", func(_ *opskat.ToolContext, args logArgs) (any, error) {

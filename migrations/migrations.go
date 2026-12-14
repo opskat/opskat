@@ -42,6 +42,7 @@ func RunMigrations(db *gorm.DB, dataDir string) error {
 		migration202611050001(),
 		migration202611060001(),
 		migration202612030001(),
+		migration202612030002(),
 		migration202612080001(),
 	})
 	return m.Migrate()

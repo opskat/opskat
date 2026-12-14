@@ -228,6 +228,10 @@ func extDevGrantExplanation(kind, lang string) string {
 		return i18n.Pick(lang,
 			" —— 可以用资产里保存的 Kerberos 凭据申请票据",
 			" — may fetch Kerberos tickets with the Kerberos credentials stored in the asset")
+	case extension_svc.CapAI:
+		return i18n.Pick(lang,
+			" —— 可调用你配置的任一 AI 供应商的模型：只拿得到模型的回答，拿不到 API key 和服务地址；每次调用都计入所用供应商的用量",
+			" — may call models of any AI provider you configured: it only gets the model's answer, never the API key or service address; every call counts toward that provider's usage")
 	case extension_svc.CapSettingsEndpoint:
 		return i18n.Pick(lang,
 			" —— 可以访问本扩展设置里填写的地址",

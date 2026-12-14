@@ -1,9 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { CommandReviewSection } from "../components/settings/CommandReviewSection";
+import { useAIStore } from "@/stores/aiStore";
 import { useSettingsUiStore } from "@/stores/settingsUiStore";
 import { EventsOff, EventsOn } from "../../wailsjs/runtime/runtime";
-import { GetCommandReviewSettings, SaveCommandReviewTimeout } from "../../wailsjs/go/system/System";
+import {
+  GetCommandReviewSettings,
+  SaveCommandReviewTimeout,
+  SaveDefaultAIPermissionMode,
+} from "../../wailsjs/go/system/System";
 import { GetCommandReviewState, SetCommandReviewer } from "../../wailsjs/go/extension/Extension";
 
 const toastError = vi.hoisted(() => vi.fn());
@@ -33,11 +38,13 @@ describe("CommandReviewSection", () => {
   beforeEach(() => {
     toastError.mockClear();
     notifySuccess.mockClear();
+    useSettingsUiStore.setState({ activeTab: "ai", extensionDetail: null, focusSection: null });
     vi.mocked(GetCommandReviewState).mockReset().mockResolvedValue(state());
     vi.mocked(GetCommandReviewSettings)
       .mockReset()
       .mockResolvedValue({ timeoutMs: 5000, lastFailReason: "", lastFailAt: 0 } as never);
     vi.mocked(SaveCommandReviewTimeout).mockReset().mockResolvedValue(undefined);
+    vi.mocked(SaveDefaultAIPermissionMode).mockReset().mockResolvedValue(undefined);
     vi.mocked(SetCommandReviewer).mockReset().mockResolvedValue(undefined);
   });
 
@@ -176,5 +183,39 @@ describe("CommandReviewSection", () => {
       fireEvent.click(screen.getByRole("button", { name: "commandReview.settings.save" }));
     });
     expect(screen.getByTestId("command-review-last-fail")).toHaveTextContent("commandReview.settings.lastFail");
+  });
+
+  it("支持切换默认会话权限模式并同步到 aiStore", async () => {
+    vi.mocked(GetCommandReviewSettings).mockResolvedValue({
+      timeoutMs: 5000,
+      lastFailReason: "",
+      lastFailAt: 0,
+      defaultPermissionMode: "allowlist",
+    } as never);
+    useAIStore.setState({ defaultPermissionMode: "allowlist" });
+
+    await renderSection();
+    expect(screen.getByTestId("default-permission-mode-section")).toBeInTheDocument();
+    expect(screen.getByTestId("default-permission-mode-allowlist")).toHaveAttribute("aria-checked", "true");
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("default-permission-mode-assisted"));
+    });
+
+    expect(SaveDefaultAIPermissionMode).toHaveBeenCalledWith("assisted");
+    expect(useAIStore.getState().defaultPermissionMode).toBe("assisted");
+    expect(notifySuccess).toHaveBeenCalledWith("commandReview.settings.defaultPermissionModeSaved");
+    expect(screen.getByTestId("default-permission-mode-assisted")).toHaveAttribute("aria-checked", "true");
+  });
+
+  it("focusSection 为 command-review 时滚动定位并清除 focusSection", async () => {
+    const scrollIntoView = vi.fn();
+    Element.prototype.scrollIntoView = scrollIntoView;
+    useSettingsUiStore.setState({ activeTab: "ai", focusSection: "command-review" });
+
+    await renderSection();
+
+    expect(scrollIntoView).toHaveBeenCalled();
+    expect(useSettingsUiStore.getState().focusSection).toBeNull();
   });
 });

@@ -496,6 +496,33 @@ func TestHandleExtDevInstallKerberosNewMark(t *testing.T) {
 	}
 }
 
+func writeAIExtension(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "manifest.json"), []byte(`{"name":"vai","version":"1.1.0","hostABI":"1.2",
+  "backend": {"runtime": "wasm", "binary": "main.wasm"},
+  "permissions": {"ai": true}, "contributes": {"databaseDrivers": ["vai"]}}`), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "main.wasm"), []byte("wasm"), 0o600))
+	return dir
+}
+
+func TestHandleExtDevInstallAIListedHighRiskNewMark(t *testing.T) {
+	for _, marked := range []bool{true, false} {
+		added := map[string][]extension_svc.CapabilityGrant(nil)
+		if marked {
+			added = map[string][]extension_svc.CapabilityGrant{"vai": {{Kind: extension_svc.CapAI, HighRisk: true}}}
+		}
+		approver := &recordingApprover{approve: true}
+		o := newDevOpsctl(&recordingDevInstaller{installed: map[string]string{"vai": "1.0.0"}, added: added}, approver)
+		require.True(t, o.handleExtDevInstall(context.Background(), approval.ApprovalRequest{Path: writeAIExtension(t)}).Approved)
+		detail := approver.prompts[0].Detail
+		require.Contains(t, detail, "ai: true")
+		require.Contains(t, detail, "[HIGH RISK]")
+		require.Contains(t, detail, "may call models of any AI provider you configured")
+		require.Equal(t, marked, strings.Contains(detail, "ai: true (new)"))
+	}
+}
+
 func TestHandleExtDevInstallAssetRouteNewMark(t *testing.T) {
 	installed := map[string]string{"vredir": "1.0.0"}
 	cases := []struct {

@@ -18,6 +18,7 @@ type ConversationRepo interface {
 	UpdateTitle(ctx context.Context, id int64, title string, updatetime int64) error
 	UpdateProvider(ctx context.Context, id int64, providerID int64, model string, updatetime int64) error
 	UpdateReasoningEffort(ctx context.Context, id int64, reasoningEffort string, updatetime int64) error
+	UpdatePermissionMode(ctx context.Context, id int64, permissionMode string, updatetime int64) error
 	Delete(ctx context.Context, id int64) error
 
 	// 消息操作
@@ -119,6 +120,25 @@ func (r *conversationRepo) UpdateReasoningEffort(ctx context.Context, id int64, 
 		Updates(map[string]any{
 			"reasoning_effort": reasoningEffort,
 			"updatetime":       updatetime,
+		})
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		return gorm.ErrRecordNotFound
+	}
+	return nil
+}
+
+// UpdatePermissionMode 只更新会话选定的权限模式（不动其它字段）。
+// 语义与 UpdateTitle / UpdateProvider / UpdateReasoningEffort 一致：0 行命中即返回 ErrRecordNotFound。
+func (r *conversationRepo) UpdatePermissionMode(ctx context.Context, id int64, permissionMode string, updatetime int64) error {
+	result := db.Ctx(ctx).
+		Model(&conversation_entity.Conversation{}).
+		Where("id = ? AND status = ?", id, conversation_entity.StatusActive).
+		Updates(map[string]any{
+			"permission_mode": permissionMode,
+			"updatetime":      updatetime,
 		})
 	if result.Error != nil {
 		return result.Error

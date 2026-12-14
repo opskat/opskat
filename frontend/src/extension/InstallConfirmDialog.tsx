@@ -31,7 +31,7 @@ const INSTALL_MODE_KEYS = {
 interface CapabilityGrant {
   kind: string;
   value: string;
-  /** Hands over secrets or widens the network path: credentials read, assetRoute, kerberos, commandReviewer. */
+  /** Hands over secrets or widens the network path: credentials read, assetRoute, kerberos, ai, commandReviewer. */
   highRisk: boolean;
 }
 
@@ -70,6 +70,9 @@ const KERBEROS_KIND = "kerberos";
 /** extension_svc.CapSettingsEndpoint: the extension may reach the addresses typed into its own settings. */
 const SETTINGS_ENDPOINT_KIND = "network.settingsEndpoint";
 
+/** extension_svc.CapAI: the extension may call models of the user's AI providers. */
+const AI_KIND = "ai";
+
 /** extension_svc.CapCommandReviewer: the extension provides the command reviewer. */
 const COMMAND_REVIEWER_KIND = "commandReviewer";
 
@@ -78,6 +81,7 @@ const HIGH_RISK_WARNING_KEYS: Record<string, string> = {
   credentials: "extension.credentialsReadWarning",
   [ASSET_ROUTE_KIND]: "extension.assetRouteWarning",
   [KERBEROS_KIND]: "extension.kerberosWarning",
+  [AI_KIND]: "extension.aiWarning",
   [COMMAND_REVIEWER_KIND]: "extension.commandReviewerWarning",
 };
 
@@ -90,6 +94,7 @@ const GRANT_EXPLANATION_KEYS: Record<string, string> = {
   [ASSET_ROUTE_KIND]: "extension.installConfirm.assetRoute",
   [KERBEROS_KIND]: "extension.installConfirm.kerberos",
   [SETTINGS_ENDPOINT_KIND]: "extension.installConfirm.settingsEndpoint",
+  [AI_KIND]: "extension.installConfirm.ai",
   [COMMAND_REVIEWER_KIND]: "extension.installConfirm.commandReviewer",
 };
 

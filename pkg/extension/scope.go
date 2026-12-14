@@ -91,6 +91,9 @@ const (
 	OpToolShouldStop = "tool.should_stop"
 	// OpKerberosTicket answers the raw AP-REQ bytes of a Kerberos ticket.
 	OpKerberosTicket = "auth.kerberos_ticket"
+	// OpAIComplete makes one model call (ModelRequest → ModelAnswer); it needs
+	// permissions.ai.
+	OpAIComplete = "ai.complete"
 )
 
 // IOOpenOp is how Scope.Ops names io.open of one stream type ("file", "http",

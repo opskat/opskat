@@ -69,6 +69,7 @@ var hostOps = map[string]hostOpFunc{
 	OpIOSetDeadline:  opIOSetDeadline,
 	OpToolEvent:      opToolEvent,
 	OpKerberosTicket: opKerberosTicket,
+	OpAIComplete:     opAIComplete,
 	OpToolShouldStop: func(env hostCallEnv, _ json.RawMessage) ([]byte, error) {
 		if env.inv.shouldStop() || stopSignaled(env.ctx) {
 			return []byte{1}, nil
@@ -291,6 +292,34 @@ func opKerberosTicket(env hostCallEnv, params json.RawMessage) ([]byte, error) {
 		return nil, fmt.Errorf("kerberos ticket refused: this host enforces no permissions, so it issues no tickets")
 	}
 	return gate.kerberosTicket(env.ctx, env.inv, p.SPN)
+}
+
+// modelGate is the capability layer (capHost) as ai.complete reaches it: the
+// manifest's ai permission decides.
+type modelGate interface {
+	callModel(ctx context.Context, inv *invocation, req ModelRequest) (ModelAnswer, error)
+}
+
+// opAIComplete makes one model call for the guest and answers its ModelAnswer.
+// A failure of the call itself is the answer's reason; only a refused or
+// malformed request fails the host call.
+func opAIComplete(env hostCallEnv, params json.RawMessage) ([]byte, error) {
+	var req ModelRequest
+	if err := json.Unmarshal(params, &req); err != nil {
+		return nil, fmt.Errorf("model call: %w", err)
+	}
+	if err := req.validate(); err != nil {
+		return nil, err
+	}
+	gate, ok := env.host.(modelGate)
+	if !ok {
+		return nil, fmt.Errorf("model call refused: this host enforces no permissions, so it makes no model calls")
+	}
+	answer, err := gate.callModel(env.ctx, env.inv, req)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(answer)
 }
 
 // opToolEvent hands one event to the host stamped with the call's invocation id.

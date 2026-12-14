@@ -16,6 +16,7 @@ const perms = (over: Record<string, unknown> = {}) => ({
   fs: { read: [], write: [] },
   credentials: "",
   kerberos: false,
+  ai: false,
   network: { http: [], allowPrivate: false, assetEndpoint: false, assetRoute: false },
   ...over,
 });
@@ -161,6 +162,7 @@ describe("ExtensionStore", () => {
         card("oracle", {
           permissions: perms({
             kerberos: true,
+            ai: true,
             network: { http: [], allowPrivate: false, assetEndpoint: true, assetRoute: true },
           }),
         }),
@@ -172,6 +174,7 @@ describe("ExtensionStore", () => {
     const oracle = within(cardEl("oracle"));
     expect(oracle.getByText("extension.capability.assetRoute").closest("[data-warning]")).toHaveClass("text-warning");
     expect(oracle.getByText("extension.capability.kerberos").closest("[data-warning]")).toHaveClass("text-warning");
+    expect(oracle.getByText("extension.capability.ai").closest("[data-warning]")).toHaveClass("text-warning");
     expect(oracle.getByText("extension.capability.assetEndpoint").closest("[data-warning]")).toBeNull();
   });
 

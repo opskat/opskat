@@ -18,14 +18,19 @@ import (
 // HostABIVersion is the newest host ABI contract this app speaks. An extension
 // declares the hostABI it was built for in manifest.json. 1.0 is the version the
 // history restarts from; 1.1 adds the database driver hooks for running SQL files
-// and dumping them (dbdriver.CapRunSQLFile, dbdriver.CapDumpSQL) and changes
-// nothing a 1.0 extension relies on.
-const HostABIVersion = "1.1"
+// and dumping them (dbdriver.CapRunSQLFile, dbdriver.CapDumpSQL); 1.2 adds
+// permissions.ai and the model call it grants (AIHostABI). Each changes nothing an
+// extension built for an earlier one relies on.
+const HostABIVersion = "1.2"
+
+// AIHostABI is the hostABI that added permissions.ai: a manifest on an earlier
+// one declaring it is refused.
+const AIHostABI = "1.2"
 
 // SupportedHostABIs lists every hostABI this app loads, oldest first. The
 // nightly-era 2.x contracts are not among them: a 2.x extension is incompatible,
 // not upgraded.
-var SupportedHostABIs = []string{"1.0", HostABIVersion}
+var SupportedHostABIs = []string{"1.0", "1.1", HostABIVersion}
 
 // HostABIAtLeast reports whether an extension built for hostABI has what version
 // added: both are supported and hostABI is version or a later one.
@@ -91,6 +96,11 @@ type Permissions struct {
 	// a database asset that logs in with Kerberos carries one.
 	Kerberos bool              `json:"kerberos"`
 	Network  NetworkPermission `json:"network"`
+	// AI lets the extension call a model the user configured under Settings › AI
+	// through the host (host call ai.complete): one non-streaming completion
+	// without tools, answered with the model's text only — never the provider's
+	// key, address or headers. Needs hostABI AIHostABI or later.
+	AI bool `json:"ai"`
 }
 
 // FSPermission lists filesystem path patterns an extension may access. Patterns
@@ -190,6 +200,9 @@ func (m *Manifest) validate() error {
 	}
 	if m.Backend.Binary == "" {
 		return fmt.Errorf("backend.binary is required — it names the WASM module the host loads")
+	}
+	if m.Permissions.AI && !HostABIAtLeast(m.HostABI, AIHostABI) {
+		return fmt.Errorf("permissions.ai needs hostABI %s or later (the manifest declares hostABI %s)", AIHostABI, m.HostABI)
 	}
 	if c := m.Permissions.Credentials; c != CredentialAccessNone && c != CredentialAccessRead {
 		return fmt.Errorf("permissions.credentials must be \"\" or \"read\" (got %q)", c)

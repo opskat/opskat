@@ -170,6 +170,20 @@ func (mr *MockConversationRepoMockRecorder) Update(ctx, conv any) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Update", reflect.TypeOf((*MockConversationRepo)(nil).Update), ctx, conv)
 }
 
+// UpdatePermissionMode mocks base method.
+func (m *MockConversationRepo) UpdatePermissionMode(ctx context.Context, id int64, permissionMode string, updatetime int64) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "UpdatePermissionMode", ctx, id, permissionMode, updatetime)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// UpdatePermissionMode indicates an expected call of UpdatePermissionMode.
+func (mr *MockConversationRepoMockRecorder) UpdatePermissionMode(ctx, id, permissionMode, updatetime any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UpdatePermissionMode", reflect.TypeOf((*MockConversationRepo)(nil).UpdatePermissionMode), ctx, id, permissionMode, updatetime)
+}
+
 // UpdateProvider mocks base method.
 func (m *MockConversationRepo) UpdateProvider(ctx context.Context, id, providerID int64, model string, updatetime int64) error {
 	m.ctrl.T.Helper()

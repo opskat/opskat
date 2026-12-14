@@ -75,9 +75,9 @@ func TestParseRejectsOldHostABIsAsIncompatible(t *testing.T) {
 			require.True(t, errors.As(err, &inc), "want IncompatibleError, got %v", err)
 			assert.Equal(t, ReasonHostABI, inc.Reason)
 			assert.Equal(t, abi, inc.HostABI)
-			assert.Equal(t, []string{"1.0", "1.1"}, inc.SupportedHostABIs)
+			assert.Equal(t, []string{"1.0", "1.1", "1.2"}, inc.SupportedHostABIs)
 			assert.Contains(t, err.Error(), "hostABI "+abi)
-			assert.Contains(t, err.Error(), "1.0, 1.1")
+			assert.Contains(t, err.Error(), "1.0, 1.1, 1.2")
 			assert.Contains(t, err.Error(), `"oracle"`)
 		})
 	}
@@ -203,10 +203,11 @@ func TestParseAcceptsMinimalManifest(t *testing.T) {
 	assert.Empty(t, m.Contributes.DatabaseDrivers)
 }
 
-// The host loads extensions built for hostABI 1.0 and for 1.1 (which adds the
-// database driver hooks for running and dumping SQL files) alike.
+// The host loads extensions built for hostABI 1.0, for 1.1 (which adds the
+// database driver hooks for running and dumping SQL files) and for 1.2 (which
+// adds permissions.ai) alike.
 func TestParseAcceptsEverySupportedHostABI(t *testing.T) {
-	for _, abi := range []string{"1.0", "1.1"} {
+	for _, abi := range []string{"1.0", "1.1", "1.2"} {
 		m, err := Parse([]byte(`{"name":"x","version":"1.0.0","hostABI":"` + abi + `","backend":{"binary":"main.wasm"}}`))
 		require.NoError(t, err, abi)
 		assert.Equal(t, abi, m.HostABI)
@@ -218,16 +219,53 @@ func TestParseAcceptsEverySupportedHostABI(t *testing.T) {
 func TestHostABIAtLeast(t *testing.T) {
 	assert.True(t, HostABIAtLeast("1.1", "1.1"))
 	assert.True(t, HostABIAtLeast("1.1", "1.0"))
+	assert.True(t, HostABIAtLeast("1.2", "1.1"))
 	assert.False(t, HostABIAtLeast("1.0", "1.1"))
+	assert.False(t, HostABIAtLeast("1.1", "1.2"))
 	assert.False(t, HostABIAtLeast("", "1.0"), "a manifest without a hostABI has none of them")
 	assert.False(t, HostABIAtLeast("9.0", "1.0"), "a version this app does not speak has none of them")
 }
 
 func TestParseRejectsNewerHostABI(t *testing.T) {
-	for _, abi := range []string{"1.2", "3.0"} {
+	for _, abi := range []string{"1.3", "3.0"} {
 		_, err := Parse([]byte(`{"name":"x","version":"1.0.0","hostABI":"` + abi + `","backend":{"binary":"main.wasm"}}`))
 		var inc *IncompatibleError
 		require.True(t, errors.As(err, &inc), "%s: %v", abi, err)
 		assert.Equal(t, abi, inc.HostABI)
 	}
+}
+
+// permissions.ai lets an extension call the user's models through the host. It
+// arrived with hostABI 1.2: a manifest on an earlier hostABI declaring it is
+// refused saying which hostABI it needs, not loaded without it.
+func TestParsePermissionAI(t *testing.T) {
+	withABI := func(abi, permissions string) []byte {
+		return []byte(`{"name":"x","version":"1.0.0","hostABI":"` + abi + `","backend":{"binary":"main.wasm"},"permissions":` + permissions + `}`)
+	}
+
+	m, err := Parse(withABI("1.2", `{"ai":true}`))
+	require.NoError(t, err)
+	assert.True(t, m.Permissions.AI)
+
+	m, err = Parse(withABI("1.2", `{}`))
+	require.NoError(t, err)
+	assert.False(t, m.Permissions.AI)
+
+	for _, abi := range []string{"1.0", "1.1"} {
+		t.Run(abi, func(t *testing.T) {
+			_, err := Parse(withABI(abi, `{"ai":true}`))
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), `"x"`)
+			assert.Contains(t, err.Error(), "permissions.ai needs hostABI 1.2 or later")
+			assert.Contains(t, err.Error(), "hostABI "+abi)
+		})
+	}
+
+	// Not declaring it, or declaring it false, needs nothing.
+	_, err = Parse(withABI("1.1", `{"ai":false}`))
+	require.NoError(t, err)
+
+	_, err = Parse(withABI("1.2", `{"ai":"yes"}`))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "ai")
 }
