@@ -238,7 +238,7 @@ export const MessageAttachmentList = memo(function MessageAttachmentList({
 
   return (
     <>
-      <div data-testid="user-message-attachments" className="flex flex-wrap justify-end gap-1.5">
+      <div data-testid="user-message-attachments" className="flex flex-wrap items-end justify-end gap-1.5">
         {attachments.map((att) => (
           <MessageAttachmentItem key={att.id} convId={convId} att={att} onPreview={setPreview} />
         ))}

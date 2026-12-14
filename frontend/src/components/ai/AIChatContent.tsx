@@ -853,7 +853,7 @@ export function AIChatContent({
               {(nativeDragOver || domDragOver) && (
                 <div
                   data-testid="ai-composer-drop-overlay"
-                  className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-xl bg-primary/10 text-xs font-medium text-primary"
+                  className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-xl bg-background/90 text-xs font-medium text-primary"
                 >
                   {t("ai.attachments.dropHint")}
                 </div>
