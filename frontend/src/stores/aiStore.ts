@@ -1539,12 +1539,14 @@ async function sendInterjection(convId: number, queueId: string) {
   updateConversation(convId, { pendingQueue: rest });
 
   await _sendForConversation(convId, item.text, item.attachments);
+  let hold = false;
   for (const queued of rest) {
     // 新一轮若已结束，drainQueue 已把它们发出并清出队列——只重排仍留在队列里的条目，避免重复发送。
     const current = useAIStore.getState().conversationStreaming[convId];
     if (!current?.sending || !current.pendingQueue.some((q) => q.id === queued.id)) continue;
-    // 带附件的排队项无法走纯文本 Steer，保持在前端队列待本轮结束后 drainQueue 发出。
-    if (queued.attachments && queued.attachments.length > 0) {
+    // 带附件的排队项无法走纯文本 Steer，连同它后面的一起留在前端队列，待本轮结束后由 drainQueue 按序发出。
+    hold ||= !!queued.attachments;
+    if (hold) {
       setQueuedHeldLocally(convId, queued.id, true);
       continue;
     }
@@ -2184,12 +2186,13 @@ async function _sendForConversation(convId: number, content: string, attachments
     const text = content.trim();
     if (text || validAttachments) {
       const queueID = createPendingQueueId();
-      if (validAttachments) {
-        // 含附件的排队消息无法走纯文本 Steer，保留在前端队列，待当前轮次结束后由 drainQueue 完整发出。
+      // 含附件的排队消息无法走纯文本 Steer，保留在前端队列，待当前轮次结束后由 drainQueue 完整发出；
+      // 排在它后面的也一起留下，否则后发的文字会先送达。
+      if (validAttachments || streaming.pendingQueue.some((item) => item.attachments)) {
         updateConversation(convId, {
           pendingQueue: [
             ...streaming.pendingQueue,
-            { id: queueID, text: text || validAttachments[0].name, attachments: validAttachments, heldLocally: true },
+            { id: queueID, text, attachments: validAttachments, heldLocally: true },
           ],
         });
       } else {
@@ -2337,6 +2340,7 @@ interface AIState {
   pendingReasoningByTab: Record<string, ReasoningEffort>;
   pendingPermissionModeByTab: Record<string, SessionPermissionMode>;
   // 待发送附件按 hostTabId（侧栏 tabId 或主区 AI tabId）暂存，切 tab 不丢，发送/关闭时清空。
+  // 空数组与没有记录不同：编辑消息时，空数组表示用户把原消息的附件都移除了。
   pendingAttachmentsByTab: Record<string, ChatAttachment[]>;
   // 用户上次在对话中选择的默认思考深度偏好（localStorage 记忆，默认 "none"）。
   defaultReasoningEffort: ReasoningEffort;
@@ -2375,8 +2379,6 @@ interface AIState {
   }) => Promise<void>;
 
   // 附件暂存
-  addPendingAttachments: (hostTabId: string, attachments: ChatAttachment[]) => void;
-  removePendingAttachment: (hostTabId: string, attachmentId: string) => void;
   setPendingAttachments: (hostTabId: string, attachments: ChatAttachment[]) => void;
   clearPendingAttachments: (hostTabId: string) => void;
 
@@ -2836,6 +2838,8 @@ export const useAIStore = create<AIState>((set, get) => {
         ),
         activeSidebarTabId: resolveNextActiveId(state.activeSidebarTabId, tabId, options?.activate),
       }));
+      // 输入草稿随 uiState 一起清掉了，待发送的附件也一样。
+      get().clearPendingAttachments(tabId);
       conversationStopRequests.delete(conversationId);
       clearPendingTabSelection(set, tabId);
       void ensureConversationMessagesLoaded(conversationId);
@@ -3120,59 +3124,13 @@ export const useAIStore = create<AIState>((set, get) => {
 
     // === 附件暂存 ===
 
-    addPendingAttachments: (hostTabId: string, attachments: ChatAttachment[]) => {
-      if (!hostTabId || attachments.length === 0) return;
-      set((state) => {
-        const existing = state.pendingAttachmentsByTab[hostTabId] || [];
-        const seen = new Set(existing.map((item) => item.id));
-        const next = [...existing];
-        for (const att of attachments) {
-          if (!seen.has(att.id)) {
-            seen.add(att.id);
-            next.push(att);
-          }
-        }
-        return {
-          pendingAttachmentsByTab: {
-            ...state.pendingAttachmentsByTab,
-            [hostTabId]: next,
-          },
-        };
-      });
-    },
-
-    removePendingAttachment: (hostTabId: string, attachmentId: string) => {
-      if (!hostTabId || !attachmentId) return;
-      set((state) => {
-        const existing = state.pendingAttachmentsByTab[hostTabId];
-        if (!existing) return {};
-        const next = existing.filter((item) => item.id !== attachmentId);
-        if (next.length === existing.length) return {};
-        const updated = { ...state.pendingAttachmentsByTab };
-        if (next.length === 0) {
-          delete updated[hostTabId];
-        } else {
-          updated[hostTabId] = next;
-        }
-        return { pendingAttachmentsByTab: updated };
-      });
-    },
-
     setPendingAttachments: (hostTabId: string, attachments: ChatAttachment[]) => {
-      if (!hostTabId) return;
-      set((state) => {
-        const updated = { ...state.pendingAttachmentsByTab };
-        if (attachments.length === 0) {
-          delete updated[hostTabId];
-        } else {
-          updated[hostTabId] = attachments;
-        }
-        return { pendingAttachmentsByTab: updated };
-      });
+      set((state) => ({
+        pendingAttachmentsByTab: { ...state.pendingAttachmentsByTab, [hostTabId]: attachments },
+      }));
     },
 
     clearPendingAttachments: (hostTabId: string) => {
-      if (!hostTabId) return;
       set((state) => {
         if (!(hostTabId in state.pendingAttachmentsByTab)) return {};
         const updated = { ...state.pendingAttachmentsByTab };

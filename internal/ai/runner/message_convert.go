@@ -8,17 +8,12 @@ import (
 	"github.com/cago-frame/agents/agent"
 )
 
-// SplitForReplay 把 OpsKat 的消息列表切分为「需要灌进 cago Conversation 的历史」+「本轮要发给 LLM 的最后一条用户文本」。
+// SplitForReplay 把 OpsKat 的消息列表切分为「需要灌进 cago Conversation 的历史」+「本轮要发给 LLM 的
+// 最后一条用户消息」，后者展开附件后分成文本与图片块。
 //
 // 调用约定：messages 来自 SendAIMessage 入参，包含全部历史 + 末尾的新 user message。
 // 如果末尾不是 user message（边界场景，比如纯历史回放），则全部归入 history、lastUserText = ""。
-func SplitForReplay(messages []Message) (history []Message, lastUserText string) {
-	history, lastUserText, _ = SplitForReplayTurn(messages)
-	return history, lastUserText
-}
-
-// SplitForReplayTurn 把消息列表切分为历史消息 + 末尾用户消息展开后的文本与图片块列表。
-func SplitForReplayTurn(messages []Message) (history []Message, lastUserText string, lastUserImages []agent.ImageBlock) {
+func SplitForReplay(messages []Message) (history []Message, lastUserText string, lastUserImages []agent.ImageBlock) {
 	if len(messages) == 0 {
 		return nil, "", nil
 	}

@@ -38,7 +38,7 @@ func runOneTurn(t *testing.T, mock provider.Provider, systemPrompt string, messa
 	}
 	t.Cleanup(func() { _ = sys.Close(context.Background()) })
 
-	history, lastUserText := SplitForReplay(messages)
+	history, lastUserText, _ := SplitForReplay(messages)
 	conv := agent.LoadConversation(fmt.Sprintf("opskat-test-%d", time.Now().UnixNano()), ToAgentMessages(history))
 	runner := sys.Agent().Runner(conv)
 	t.Cleanup(func() { _ = runner.Close() })

@@ -61,7 +61,7 @@ func TestBuildUserTurnAndReplay_MultimodalAndTextAttachments(t *testing.T) {
 		},
 	}
 
-	history, lastText, lastImages := SplitForReplayTurn(msgs)
+	history, lastText, lastImages := SplitForReplay(msgs)
 	if len(history) != 2 {
 		t.Fatalf("history len = %d, want 2", len(history))
 	}

@@ -10,7 +10,7 @@ import (
 func TestSplitForReplay(t *testing.T) {
 	Convey("SplitForReplay", t, func() {
 		Convey("空列表 → 全空", func() {
-			h, last := SplitForReplay(nil)
+			h, last, _ := SplitForReplay(nil)
 			So(h, ShouldBeNil)
 			So(last, ShouldEqual, "")
 		})
@@ -20,7 +20,7 @@ func TestSplitForReplay(t *testing.T) {
 				{Role: RoleAssistant, Content: "hi"},
 				{Role: RoleUser, Content: "now what"},
 			}
-			h, last := SplitForReplay(msgs)
+			h, last, _ := SplitForReplay(msgs)
 			So(h, ShouldHaveLength, 2)
 			So(last, ShouldEqual, "now what")
 		})
@@ -29,7 +29,7 @@ func TestSplitForReplay(t *testing.T) {
 				{Role: RoleUser, Content: "hello"},
 				{Role: RoleAssistant, Content: "hi"},
 			}
-			h, last := SplitForReplay(msgs)
+			h, last, _ := SplitForReplay(msgs)
 			So(h, ShouldHaveLength, 2)
 			So(last, ShouldEqual, "")
 		})

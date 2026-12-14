@@ -42,9 +42,9 @@ func setupAttachmentTestAI(t *testing.T) (*AI, string) {
 func TestAI_UploadImportReadDeleteAndHydrateAttachments(t *testing.T) {
 	binder, root := setupAttachmentTestAI(t)
 
-	// 1. Upload pasted PNG as data URL into draft (convID=0)
+	// 1. Upload pasted PNG as data URL as a draft
 	dataURLInput := "data:image/png;base64," + base64.StdEncoding.EncodeToString(testPNGHeader)
-	imgMeta, err := binder.UploadAIAttachment(0, "clip.png", "", dataURLInput)
+	imgMeta, err := binder.UploadAIAttachment("clip.png", "", dataURLInput)
 	if err != nil {
 		t.Fatalf("UploadAIAttachment: %v", err)
 	}
@@ -72,7 +72,7 @@ func TestAI_UploadImportReadDeleteAndHydrateAttachments(t *testing.T) {
 		t.Fatalf("write largeFile: %v", err)
 	}
 
-	imported, err := binder.ImportAIAttachmentPaths(0, []string{smallFile, largeFile})
+	imported, err := binder.ImportAIAttachmentPaths([]string{smallFile, largeFile})
 	if err != nil {
 		t.Fatalf("ImportAIAttachmentPaths: %v", err)
 	}
@@ -115,12 +115,12 @@ func TestAI_UploadImportReadDeleteAndHydrateAttachments(t *testing.T) {
 		t.Fatalf("expected missing attachment to degrade gracefully, got %+v", atts[3])
 	}
 
-	// 4. DeleteAIAttachment removes promoted file cleanly
-	if err := binder.DeleteAIAttachment(55, imgMeta.ID); err != nil {
+	// 4. Removing an attachment from the composer never touches one that was already sent
+	if err := binder.DeleteAIAttachment(imgMeta.ID); err != nil {
 		t.Fatalf("DeleteAIAttachment: %v", err)
 	}
-	if _, err := binder.ReadAIAttachmentDataURL(55, imgMeta.ID); err == nil {
-		t.Fatal("expected error reading deleted attachment")
+	if _, err := binder.ReadAIAttachmentDataURL(55, imgMeta.ID); err != nil {
+		t.Fatalf("sent attachment must stay readable: %v", err)
 	}
 }
 

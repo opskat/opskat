@@ -53,9 +53,10 @@ export function fileToDataURL(file: File): Promise<string> {
 }
 
 // 内存 LRU 预览缓存：按 attachmentId 缓存 data:<mime>;base64,...，避免重载/重渲染反复跨 IPC 读图，
-// 也避免把大体积 base64 写进 Zustand 持久化或 SQLite。
-const MAX_PREVIEW_CACHE_ENTRIES = 64;
+// 也避免把大体积 base64 写进 Zustand 持久化或 SQLite。单张最大约 13 MB，所以按总长度而不是张数设上限。
+const MAX_PREVIEW_CACHE_CHARS = 64 * 1024 * 1024;
 const previewDataURLCache = new Map<string, string>();
+let previewCacheChars = 0;
 const inFlightPreviewLoads = new Map<string, Promise<string | null>>();
 
 export function getCachedAttachmentDataURL(attachmentId: string): string | undefined {
@@ -70,15 +71,17 @@ export function getCachedAttachmentDataURL(attachmentId: string): string | undef
 
 export function setCachedAttachmentDataURL(attachmentId: string, dataURL: string) {
   if (!attachmentId || !dataURL) return;
-  if (previewDataURLCache.has(attachmentId)) {
-    previewDataURLCache.delete(attachmentId);
-  } else if (previewDataURLCache.size >= MAX_PREVIEW_CACHE_ENTRIES) {
-    const oldestKey = previewDataURLCache.keys().next().value;
-    if (oldestKey !== undefined) {
-      previewDataURLCache.delete(oldestKey);
-    }
+  const drop = (id: string) => {
+    previewCacheChars -= previewDataURLCache.get(id)?.length ?? 0;
+    previewDataURLCache.delete(id);
+  };
+  drop(attachmentId);
+  for (const oldest of previewDataURLCache.keys()) {
+    if (previewCacheChars + dataURL.length <= MAX_PREVIEW_CACHE_CHARS) break;
+    drop(oldest);
   }
   previewDataURLCache.set(attachmentId, dataURL);
+  previewCacheChars += dataURL.length;
 }
 
 export async function loadAttachmentDataURL(convId: number, attachmentId: string): Promise<string | null> {
@@ -107,6 +110,7 @@ export async function loadAttachmentDataURL(convId: number, attachmentId: string
 
 export function clearAttachmentPreviewCacheForTest() {
   previewDataURLCache.clear();
+  previewCacheChars = 0;
   inFlightPreviewLoads.clear();
 }
 

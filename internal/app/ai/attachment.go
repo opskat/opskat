@@ -3,7 +3,9 @@ package ai
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
+	"os"
 	"strings"
 
 	"github.com/cago-frame/cago/pkg/logger"
@@ -14,8 +16,8 @@ import (
 	"github.com/opskat/opskat/internal/service/ai_attachment_svc"
 )
 
-// UploadAIAttachment 接收前端粘贴或拖拽传来的 base64/dataURL 内容并落盘到隔离附件目录。
-func (a *AI) UploadAIAttachment(convID int64, name, mimeType, base64Data string) (*ai_attachment_svc.AttachmentMeta, error) {
+// UploadAIAttachment 接收前端粘贴或选择的文件（base64/dataURL），存为草稿附件。
+func (a *AI) UploadAIAttachment(name, mimeType, base64Data string) (*ai_attachment_svc.AttachmentMeta, error) {
 	ctx := i18n.Ctx(a.ctx, a.lang.Lang())
 	raw := strings.TrimSpace(base64Data)
 	if raw == "" {
@@ -42,11 +44,11 @@ func (a *AI) UploadAIAttachment(convID int64, name, mimeType, base64Data string)
 	if err != nil {
 		return nil, fmt.Errorf("解码附件数据失败: %w", err)
 	}
-	return ai_attachment_svc.Attachment().SaveBytes(ctx, convID, name, mimeType, data)
+	return ai_attachment_svc.Attachment().SaveBytes(ctx, name, mimeType, data)
 }
 
-// ImportAIAttachmentPaths 把本地文件路径批量导入附件目录（供原生文件拖拽调用）。
-func (a *AI) ImportAIAttachmentPaths(convID int64, paths []string) ([]*ai_attachment_svc.AttachmentMeta, error) {
+// ImportAIAttachmentPaths 把本地文件路径批量存为草稿附件（供原生文件拖拽调用）。
+func (a *AI) ImportAIAttachmentPaths(paths []string) ([]*ai_attachment_svc.AttachmentMeta, error) {
 	ctx := i18n.Ctx(a.ctx, a.lang.Lang())
 	if len(paths) == 0 {
 		return []*ai_attachment_svc.AttachmentMeta{}, nil
@@ -57,7 +59,7 @@ func (a *AI) ImportAIAttachmentPaths(convID int64, paths []string) ([]*ai_attach
 	svc := ai_attachment_svc.Attachment()
 	out := make([]*ai_attachment_svc.AttachmentMeta, 0, len(paths))
 	for _, p := range paths {
-		meta, err := svc.SaveFromFile(ctx, convID, p)
+		meta, err := svc.SaveFromFile(ctx, p)
 		if err != nil {
 			return nil, err
 		}
@@ -72,10 +74,10 @@ func (a *AI) ReadAIAttachmentDataURL(convID int64, attachmentID string) (string,
 	return ai_attachment_svc.Attachment().ReadDataURL(ctx, convID, attachmentID)
 }
 
-// DeleteAIAttachment 删除尚未发送或指定会话下的单个附件文件。
-func (a *AI) DeleteAIAttachment(convID int64, attachmentID string) error {
+// DeleteAIAttachment 删除一个尚未发送的附件；已发送的附件不受影响。
+func (a *AI) DeleteAIAttachment(attachmentID string) error {
 	ctx := i18n.Ctx(a.ctx, a.lang.Lang())
-	return ai_attachment_svc.Attachment().DeleteAttachment(ctx, convID, attachmentID)
+	return ai_attachment_svc.Attachment().DeleteDraft(ctx, attachmentID)
 }
 
 // hydrateMessageAttachments 在发往 LLM 之前，把用户消息引用的草稿附件晋升至 conv_<convID> 目录，
@@ -107,13 +109,10 @@ func hydrateMessageAttachments(ctx context.Context, convID int64, messages []run
 		resolved := make([]runner.Attachment, len(atts))
 		for j, att := range atts {
 			resolved[j] = att
-			if convID > 0 {
-				if promotedPath, err := svc.PromoteDraft(ctx, convID, att.ID); err == nil && promotedPath != "" {
-					resolved[j].Path = promotedPath
+			if _, err := svc.PromoteDraft(ctx, convID, att.ID); err != nil {
+				if !errors.Is(err, os.ErrNotExist) {
+					return nil, err
 				}
-			}
-			data, detectedMime, absPath, err := svc.ReadBytes(ctx, convID, att.ID)
-			if err != nil {
 				logger.Ctx(ctx).Warn("ai attachment missing on disk during send",
 					zap.Int64("conv_id", convID),
 					zap.String("attachment_id", att.ID),
@@ -122,11 +121,13 @@ func hydrateMessageAttachments(ctx context.Context, convID int64, messages []run
 				resolved[j].Path = ""
 				continue
 			}
+			data, detectedMime, absPath, err := svc.ReadBytes(ctx, convID, att.ID)
+			if err != nil {
+				return nil, fmt.Errorf("读取附件 %s 失败: %w", att.Name, err)
+			}
 			resolved[j].Path = absPath
 			resolved[j].Size = int64(len(data))
-			if detectedMime != "" {
-				resolved[j].MimeType = detectedMime
-			}
+			resolved[j].MimeType = detectedMime
 			switch att.Kind {
 			case ai_attachment_svc.KindImage:
 				if strings.HasPrefix(detectedMime, "image/") {

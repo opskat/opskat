@@ -28,8 +28,8 @@ func TestAttachmentSvc_SaveClassifyPromoteAndRead(t *testing.T) {
 	ctx := context.Background()
 	svc, root := newTestAttachmentSvc(t)
 
-	// 1. Pasted PNG saved into drafts when convID == 0
-	imgMeta, err := svc.SaveBytes(ctx, 0, "", "image/png", samplePNG)
+	// 1. Pasted PNG saved as a draft
+	imgMeta, err := svc.SaveBytes(ctx, "", "image/png", samplePNG)
 	if err != nil {
 		t.Fatalf("SaveBytes png: %v", err)
 	}
@@ -73,6 +73,14 @@ func TestAttachmentSvc_SaveClassifyPromoteAndRead(t *testing.T) {
 		t.Fatalf("unexpected read result: mime=%q path=%q len=%d", gotMime, gotPath, len(gotBytes))
 	}
 
+	// Once sent, the attachment belongs to the conversation: deleting the draft leaves it alone
+	if err := svc.DeleteDraft(ctx, imgMeta.ID); err != nil {
+		t.Fatalf("DeleteDraft after promote: %v", err)
+	}
+	if _, err := os.Stat(promotedPath); err != nil {
+		t.Fatalf("sent attachment must survive DeleteDraft: %v", err)
+	}
+
 	// DeleteConversationDir removes entire conv_42 folder
 	if err := svc.DeleteConversationDir(ctx, 42); err != nil {
 		t.Fatalf("DeleteConversationDir: %v", err)
@@ -92,7 +100,7 @@ func TestAttachmentSvc_TextAndBinaryFilesAndLimits(t *testing.T) {
 	if err := os.WriteFile(logPath, []byte("2026/12/03 [error] upstream timed out\n"), 0o600); err != nil {
 		t.Fatalf("write temp log: %v", err)
 	}
-	textMeta, err := svc.SaveFromFile(ctx, 7, logPath)
+	textMeta, err := svc.SaveFromFile(ctx, logPath)
 	if err != nil {
 		t.Fatalf("SaveFromFile log: %v", err)
 	}
@@ -102,7 +110,7 @@ func TestAttachmentSvc_TextAndBinaryFilesAndLimits(t *testing.T) {
 
 	// Binary non-image file classified as KindFile
 	binData := []byte{0x00, 0x01, 0x02, 0xFF, 0xFE, 0x00}
-	binMeta, err := svc.SaveBytes(ctx, 7, "dump.bin", "", binData)
+	binMeta, err := svc.SaveBytes(ctx, "dump.bin", "", binData)
 	if err != nil {
 		t.Fatalf("SaveBytes bin: %v", err)
 	}
@@ -112,17 +120,17 @@ func TestAttachmentSvc_TextAndBinaryFilesAndLimits(t *testing.T) {
 
 	// Oversized file rejected
 	oversized := make([]byte, MaxAttachmentBytes+1)
-	if _, err := svc.SaveBytes(ctx, 7, "huge.log", "text/plain", oversized); err == nil {
+	if _, err := svc.SaveBytes(ctx, "huge.log", "text/plain", oversized); err == nil {
 		t.Fatal("expected error for oversized attachment")
 	}
 
 	// Empty file rejected
-	if _, err := svc.SaveBytes(ctx, 7, "empty.txt", "text/plain", nil); err == nil {
+	if _, err := svc.SaveBytes(ctx, "empty.txt", "text/plain", nil); err == nil {
 		t.Fatal("expected error for empty attachment")
 	}
 
 	// Directory rejected by SaveFromFile
-	if _, err := svc.SaveFromFile(ctx, 7, srcDir); err == nil {
+	if _, err := svc.SaveFromFile(ctx, srcDir); err == nil {
 		t.Fatal("expected error for directory path")
 	}
 }
@@ -146,8 +154,8 @@ func TestAttachmentSvc_RejectsPathTraversalIDs(t *testing.T) {
 		if _, err := svc.PromoteDraft(ctx, 1, bad); err == nil {
 			t.Fatalf("PromoteDraft should reject bad ID %q", bad)
 		}
-		if err := svc.DeleteAttachment(ctx, 1, bad); err == nil {
-			t.Fatalf("DeleteAttachment should reject bad ID %q", bad)
+		if err := svc.DeleteDraft(ctx, bad); err == nil {
+			t.Fatalf("DeleteDraft should reject bad ID %q", bad)
 		}
 	}
 }
@@ -156,11 +164,11 @@ func TestAttachmentSvc_PruneStaleDraftsAndDeleteSingle(t *testing.T) {
 	ctx := context.Background()
 	svc, _ := newTestAttachmentSvc(t)
 
-	oldMeta, err := svc.SaveBytes(ctx, 0, "old.txt", "text/plain", []byte("old"))
+	oldMeta, err := svc.SaveBytes(ctx, "old.txt", "text/plain", []byte("old"))
 	if err != nil {
 		t.Fatalf("save old draft: %v", err)
 	}
-	freshMeta, err := svc.SaveBytes(ctx, 0, "fresh.txt", "text/plain", []byte("fresh"))
+	freshMeta, err := svc.SaveBytes(ctx, "fresh.txt", "text/plain", []byte("fresh"))
 	if err != nil {
 		t.Fatalf("save fresh draft: %v", err)
 	}
@@ -179,8 +187,8 @@ func TestAttachmentSvc_PruneStaleDraftsAndDeleteSingle(t *testing.T) {
 		t.Fatalf("expected fresh draft preserved, err = %v", err)
 	}
 
-	if err := svc.DeleteAttachment(ctx, 0, freshMeta.ID); err != nil {
-		t.Fatalf("DeleteAttachment: %v", err)
+	if err := svc.DeleteDraft(ctx, freshMeta.ID); err != nil {
+		t.Fatalf("DeleteDraft: %v", err)
 	}
 	if _, err := os.Stat(freshMeta.Path); !os.IsNotExist(err) {
 		t.Fatalf("expected fresh draft deleted, err = %v", err)

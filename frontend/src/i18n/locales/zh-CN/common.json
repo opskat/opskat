@@ -1867,8 +1867,7 @@
       "previewImage": "预览图片",
       "dropHint": "松开以添加附件",
       "tooMany": "单条消息最多添加 {{max}} 个附件",
-      "tooLarge": "附件「{{name}}」超出 {{maxMB}} MB 大小限制",
-      "uploadFailed": "添加附件失败"
+      "tooLarge": "附件「{{name}}」超出 {{maxMB}} MB 大小限制"
     },
     "send": "发送",
     "switchModel": "切换模型",

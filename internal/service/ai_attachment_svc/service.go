@@ -55,13 +55,16 @@ type AttachmentMeta struct {
 }
 
 // AttachmentSvc 定义 AI 对话附件的存储与生命周期接口。
+//
+// 附件先存为草稿，随消息发送时才由 PromoteDraft 归到会话目录：输入框里的附件此时还不属于任何会话，
+// 没发出去的由 DeleteDraft / PruneStaleDrafts 清理，已发送的只随会话一起删除。
 type AttachmentSvc interface {
-	SaveBytes(ctx context.Context, convID int64, name, mimeHint string, data []byte) (*AttachmentMeta, error)
-	SaveFromFile(ctx context.Context, convID int64, srcPath string) (*AttachmentMeta, error)
+	SaveBytes(ctx context.Context, name, mimeHint string, data []byte) (*AttachmentMeta, error)
+	SaveFromFile(ctx context.Context, srcPath string) (*AttachmentMeta, error)
 	PromoteDraft(ctx context.Context, convID int64, attachmentID string) (string, error)
 	ReadBytes(ctx context.Context, convID int64, attachmentID string) ([]byte, string, string, error)
 	ReadDataURL(ctx context.Context, convID int64, attachmentID string) (string, error)
-	DeleteAttachment(ctx context.Context, convID int64, attachmentID string) error
+	DeleteDraft(ctx context.Context, attachmentID string) error
 	DeleteConversationDir(ctx context.Context, convID int64) error
 	PruneStaleDrafts(ctx context.Context, maxAge time.Duration) int
 }
@@ -252,7 +255,7 @@ func newAttachmentID(ext string) (string, error) {
 	return id, nil
 }
 
-func (s *localAttachmentSvc) SaveBytes(ctx context.Context, convID int64, name, mimeHint string, data []byte) (*AttachmentMeta, error) {
+func (s *localAttachmentSvc) SaveBytes(ctx context.Context, name, mimeHint string, data []byte) (*AttachmentMeta, error) {
 	if len(data) == 0 {
 		return nil, fmt.Errorf("附件内容为空")
 	}
@@ -267,7 +270,7 @@ func (s *localAttachmentSvc) SaveBytes(ctx context.Context, convID int64, name, 
 		return nil, err
 	}
 
-	dir := s.scopeDir(convID)
+	dir := s.scopeDir(0)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("创建附件目录失败: %w", err)
 	}
@@ -277,7 +280,6 @@ func (s *localAttachmentSvc) SaveBytes(ctx context.Context, convID int64, name, 
 	}
 
 	logger.Ctx(ctx).Info("ai attachment saved",
-		zap.Int64("conv_id", convID),
 		zap.String("attachment_id", id),
 		zap.String("kind", kind),
 		zap.String("mime_type", mimeType),
@@ -294,7 +296,7 @@ func (s *localAttachmentSvc) SaveBytes(ctx context.Context, convID int64, name, 
 	}, nil
 }
 
-func (s *localAttachmentSvc) SaveFromFile(ctx context.Context, convID int64, srcPath string) (*AttachmentMeta, error) {
+func (s *localAttachmentSvc) SaveFromFile(ctx context.Context, srcPath string) (*AttachmentMeta, error) {
 	cleaned := strings.TrimSpace(srcPath)
 	if cleaned == "" {
 		return nil, fmt.Errorf("文件路径为空")
@@ -326,7 +328,7 @@ func (s *localAttachmentSvc) SaveFromFile(ctx context.Context, convID int64, src
 	if int64(len(data)) > MaxAttachmentBytes {
 		return nil, fmt.Errorf("附件 %s 大小超出限制（最大 %d MB）", filepath.Base(cleaned), MaxAttachmentBytes/(1024*1024))
 	}
-	return s.SaveBytes(ctx, convID, filepath.Base(cleaned), "", data)
+	return s.SaveBytes(ctx, filepath.Base(cleaned), "", data)
 }
 
 func (s *localAttachmentSvc) PromoteDraft(ctx context.Context, convID int64, attachmentID string) (string, error) {
@@ -351,15 +353,7 @@ func (s *localAttachmentSvc) PromoteDraft(ctx context.Context, convID int64, att
 		return "", fmt.Errorf("创建会话附件目录失败: %w", err)
 	}
 	if err := os.Rename(src, dst); err != nil {
-		// 跨挂载点兜底：复制后再删源文件。
-		data, readErr := os.ReadFile(src) //nolint:gosec // src is validated under drafts directory.
-		if readErr != nil {
-			return "", fmt.Errorf("转移附件失败: %w", readErr)
-		}
-		if writeErr := os.WriteFile(dst, data, 0o600); writeErr != nil {
-			return "", fmt.Errorf("写入会话附件失败: %w", writeErr)
-		}
-		_ = os.Remove(src)
+		return "", fmt.Errorf("转移附件失败: %w", err)
 	}
 	logger.Ctx(ctx).Debug("ai attachment promoted to conversation",
 		zap.Int64("conv_id", convID),
@@ -406,29 +400,18 @@ func (s *localAttachmentSvc) ReadDataURL(ctx context.Context, convID int64, atta
 	return "data:" + mimeType + ";base64," + base64.StdEncoding.EncodeToString(data), nil
 }
 
-func (s *localAttachmentSvc) DeleteAttachment(ctx context.Context, convID int64, attachmentID string) error {
+// DeleteDraft 删除一个还没发送的附件；已随消息发送的附件不在草稿目录里，不受影响。
+func (s *localAttachmentSvc) DeleteDraft(ctx context.Context, attachmentID string) error {
 	if err := validateAttachmentID(attachmentID); err != nil {
 		return err
 	}
-	removed := false
-	if convID > 0 {
-		if err := os.Remove(filepath.Join(s.scopeDir(convID), attachmentID)); err == nil {
-			removed = true
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return err
+	if err := os.Remove(filepath.Join(s.scopeDir(0), attachmentID)); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
 		}
-	}
-	if err := os.Remove(filepath.Join(s.scopeDir(0), attachmentID)); err == nil {
-		removed = true
-	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	if removed {
-		logger.Ctx(ctx).Debug("ai attachment deleted",
-			zap.Int64("conv_id", convID),
-			zap.String("attachment_id", attachmentID),
-		)
-	}
+	logger.Ctx(ctx).Debug("ai draft attachment deleted", zap.String("attachment_id", attachmentID))
 	return nil
 }
 

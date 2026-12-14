@@ -621,6 +621,7 @@ func (a *AI) DeleteConversation(id int64) error {
 	if err != nil {
 		return err
 	}
+	// 会话已删掉，附件目录删不掉只留下孤儿文件，不算删除失败；服务里已记录日志。
 	_ = ai_attachment_svc.Attachment().DeleteConversationDir(i18n.Ctx(a.ctx, a.lang.Lang()), id)
 	a.docGate.Reset(id)
 	if a.currentConversationID == id {
@@ -773,7 +774,7 @@ func (a *AI) SendAIMessage(convID int64, messages []runner.Message, aiCtx runner
 		return outwardErr
 	}
 
-	history, lastUserText, lastUserImages := runner.SplitForReplayTurn(hydratedMessages)
+	history, lastUserText, lastUserImages := runner.SplitForReplay(hydratedMessages)
 	agentConv := agent.LoadConversation(fmt.Sprintf("opskat-conv-%d", convID), runner.ToAgentMessages(history))
 	aiRunner := sys.Agent().Runner(agentConv)
 

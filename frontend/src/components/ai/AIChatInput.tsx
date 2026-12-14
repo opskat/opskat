@@ -187,7 +187,10 @@ function AIChatInputComponent({
       handlePaste: (_view, event) => {
         if (!editor) return false;
         const clipboard = event.clipboardData;
-        if (clipboard && onPasteFilesRef.current) {
+        // Office 复制单元格或段落时，会在文本旁边附一张渲染图：同时有纯文本和 HTML 就当文本粘贴。
+        // 网页上复制图片没有纯文本，文件管理器里复制文件没有 HTML，这两种仍按文件处理。
+        const isRichText = !!clipboard?.getData("text/plain") && !!clipboard.getData("text/html");
+        if (clipboard && !isRichText && onPasteFilesRef.current) {
           const pastedFiles: File[] = [];
           if (clipboard.items && clipboard.items.length > 0) {
             for (const item of Array.from(clipboard.items)) {

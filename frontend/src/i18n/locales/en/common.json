@@ -1867,8 +1867,7 @@
       "previewImage": "Preview image",
       "dropHint": "Drop files to attach",
       "tooMany": "At most {{max}} attachments per message",
-      "tooLarge": "Attachment \"{{name}}\" exceeds the {{maxMB}} MB limit",
-      "uploadFailed": "Failed to attach file"
+      "tooLarge": "Attachment \"{{name}}\" exceeds the {{maxMB}} MB limit"
     },
     "send": "Send",
     "switchModel": "Switch model",
