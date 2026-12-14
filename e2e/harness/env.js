@@ -20,7 +20,17 @@
 // Conventions and rationale: docs/references/e2e-harness-guide.md
 const { execFileSync, spawn } = require("node:child_process");
 const { createHash, createPrivateKey, createPublicKey } = require("node:crypto");
-const { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync, openSync, closeSync, unlinkSync } = require("node:fs");
+const {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+  openSync,
+  closeSync,
+  unlinkSync,
+} = require("node:fs");
 const { homedir, tmpdir } = require("node:os");
 const { join } = require("node:path");
 
@@ -28,7 +38,8 @@ const repoRoot = join(__dirname, "..", "..");
 
 // A stable short id for this checkout. Every isolated resource below is named with
 // it, which is what lets two worktrees run verification concurrently.
-const workspaceId = createHash("sha256").update(repoRoot).digest("hex").slice(0, 8);
+const workspaceIdOf = (checkout) => createHash("sha256").update(checkout).digest("hex").slice(0, 8);
+const workspaceId = workspaceIdOf(repoRoot);
 
 // Where per-workspace state lives. The registry sits beside the per-workspace data
 // dirs so one directory holds everything verification owns.
@@ -66,6 +77,7 @@ function portBase() {
   const registry = withRegistryLock(() => {
     const current = readRegistry();
     if (current[repoRoot] === undefined) {
+      dropRemovedCheckouts(current);
       const taken = new Set(Object.values(current));
       let index = 0;
       while (taken.has(index) && index < MAX_BLOCKS) index++;
@@ -81,6 +93,46 @@ function portBase() {
   });
   cachedBase = PORT_BASE + registry[repoRoot] * BLOCK_SIZE;
   return cachedBase;
+}
+
+// Worktrees come and go, but the sandbox data dir and the port block they claimed
+// would stay behind forever. Releases both for every registered checkout whose
+// directory is gone, and returns those checkouts. Called when a checkout claims a
+// block and on every sandbox `up`.
+function pruneWorkspaces() {
+  if (!existsSync(registryFile)) return [];
+  return withRegistryLock(() => {
+    const current = readRegistry();
+    const removed = dropRemovedCheckouts(current);
+    if (removed.length > 0) writeFileSync(registryFile, JSON.stringify(current, null, 2));
+    return removed;
+  });
+}
+
+// Edits `registry` in place; the caller holds the lock and writes it back. A sandbox
+// still running from a deleted worktree keeps its data and its ports.
+function dropRemovedCheckouts(registry) {
+  const removed = Object.keys(registry).filter(
+    (checkout) => !existsSync(checkout) && !sandboxRunning(workspaceIdOf(checkout)),
+  );
+  for (const checkout of removed) {
+    rmSync(join(verifyRoot, workspaceIdOf(checkout)), { recursive: true, force: true });
+    delete registry[checkout];
+  }
+  return removed;
+}
+
+function sandboxRunning(id) {
+  if (!existsSync(sessionFile(id))) return false;
+  const { pids } = JSON.parse(readFileSync(sessionFile(id), "utf8"));
+  return Object.values(pids).some((pid) => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  });
 }
 
 function ports() {
@@ -201,8 +253,8 @@ function sandboxDataDir() {
 // Where sandbox.mjs records the live session so drive.mjs / oracle.mjs can find it
 // without being told. Under $TMPDIR because it describes a *running* process, not the
 // persistent sandbox state.
-function sessionFile() {
-  return join(tmpdir(), `opskat-sandbox-${workspaceId}.json`);
+function sessionFile(id = workspaceId) {
+  return join(tmpdir(), `opskat-sandbox-${id}.json`);
 }
 
 function webserverLogPath(kind = "e2e") {
@@ -443,6 +495,7 @@ module.exports = {
   workspaceId,
   portBase,
   ports,
+  pruneWorkspaces,
   SUITE_MASTER_KEY,
   SANDBOX_MASTER_KEY,
   suiteDataDir,

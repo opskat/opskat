@@ -32,6 +32,7 @@ import {
   mockServers,
   ports,
   prepareFrontendDist,
+  pruneWorkspaces,
   reapOrphanVite,
   repoRoot,
   sandboxDataDir,
@@ -98,6 +99,8 @@ async function up() {
     return report(existing, "reused");
   }
   if (existing) clearSession(); // stale: recorded, but nothing is listening
+
+  for (const checkout of pruneWorkspaces()) log(`removed sandbox data of deleted checkout ${checkout}`);
 
   if (flag("reset")) {
     rmSync(dataDir, { recursive: true, force: true });

@@ -88,7 +88,9 @@ A run is fully hermetic, and in particular **a running opskat does not interfere
   claimed once per checkout and recorded in `~/.opskat-verify/workspaces.json`, under an
   exclusive-create lock. It is persisted rather than recomputed because Playwright
   re-evaluates the config in every worker and `drive.mjs` runs as a fresh process per command
-   — all of them must resolve the same block. Data dirs, log files and the session file carry
+   — all of them must resolve the same block. Claiming a block, and every sandbox `up`, also
+  releases the block and deletes the sandbox data dir of any registered checkout whose
+  directory no longer exists (one whose sandbox is still running is kept). Data dirs, log files and the session file carry
   the same id, and `reapOrphanVite` matches only this checkout's `frontend/` path, so **several
   worktrees can verify at the same time** without colliding or reaping each other.
 - **Enforced, not just arranged** — every bullet above is something the harness *sets up*. The
