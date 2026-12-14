@@ -209,6 +209,8 @@ export interface SidebarAITab {
   linkedAssetName?: string;
   linkedAssetType?: string;
   syncTab?: boolean;
+  /** 用户手动绑定或清除过关联：还没发送的空白会话不再跟着工作区标签自动改关联。随标签落盘，重启后仍有效。 */
+  manualLink?: boolean;
 }
 
 export type SidebarTabStatus = "waiting_approval" | "error" | "running" | "done" | null;
@@ -580,10 +582,6 @@ function createPendingQueueId() {
   return `queue-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
-// 记录用户手动绑定或清除过绑定的未发送空白会话，切工作区标签时不再自动覆盖用户选择；
-// 会话发送落库、关闭或用户显式点击「新对话」重关联时清理。
-const manualBlankLinkTabs = new Set<string>();
-
 type AutoLinkBinding = Pick<SidebarAITab, "linkedTabId" | "linkedAssetId" | "linkedAssetName" | "linkedAssetType">;
 
 function resolveAutoLinkForActiveWorkspaceTab(
@@ -637,6 +635,7 @@ function createSidebarTab(overrides?: Partial<SidebarAITab>): SidebarAITab {
     linkedAssetName: overrides?.linkedAssetName,
     linkedAssetType: overrides?.linkedAssetType,
     syncTab: overrides?.syncTab,
+    manualLink: overrides?.manualLink,
   };
 }
 
@@ -681,6 +680,7 @@ function sanitizeSidebarTab(raw: unknown): SidebarAITab | null {
     linkedAssetName: typeof tab.linkedAssetName === "string" ? tab.linkedAssetName : undefined,
     linkedAssetType: typeof tab.linkedAssetType === "string" ? tab.linkedAssetType : undefined,
     syncTab: typeof tab.syncTab === "boolean" ? tab.syncTab : undefined,
+    manualLink: typeof tab.manualLink === "boolean" ? tab.manualLink : undefined,
   });
 }
 
@@ -2700,10 +2700,9 @@ export const useAIStore = create<AIState>((set, get) => {
         if (shouldAutoLink) {
           const autoLink = resolveAutoLinkForActiveWorkspaceTab(get().sidebarTabs, blankTab.id);
           if (autoLink && blankTab.linkedTabId !== autoLink.linkedTabId) {
-            manualBlankLinkTabs.delete(blankTab.id);
             set((state) => ({
               sidebarTabs: yieldNonSyncTabLink(state.sidebarTabs, autoLink.linkedTabId!, blankTab.id).map((tab) =>
-                tab.id === blankTab.id ? { ...tab, ...autoLink, syncTab: false } : tab
+                tab.id === blankTab.id ? { ...tab, ...autoLink, syncTab: false, manualLink: undefined } : tab
               ),
             }));
           }
@@ -2757,13 +2756,13 @@ export const useAIStore = create<AIState>((set, get) => {
                 conversationId,
                 title,
                 uiState: createDefaultSidebarUiState(),
+                manualLink: undefined,
               }
             : tab
         ),
         activeSidebarTabId: resolveNextActiveId(state.activeSidebarTabId, tabId, options?.activate),
       }));
       conversationStopRequests.delete(conversationId);
-      manualBlankLinkTabs.delete(tabId);
       clearPendingTabSelection(set, tabId);
       void ensureConversationMessagesLoaded(conversationId);
       if (previousConversationId != null && previousConversationId !== conversationId) {
@@ -2814,10 +2813,6 @@ export const useAIStore = create<AIState>((set, get) => {
       const workspaceTab = useTabStore.getState().tabs.find((tab) => tab.id === binding.workspaceTabId);
       const ref = workspaceTab ? tabToAssetRef(workspaceTab, useAssetStore.getState().assets) : null;
       if (!ref) return;
-      const targetTab = get().sidebarTabs.find((tab) => tab.id === sidebarTabId);
-      if (targetTab && targetTab.conversationId == null) {
-        manualBlankLinkTabs.add(sidebarTabId);
-      }
       set((state) => ({
         sidebarTabs: state.sidebarTabs.map((tab) => {
           // 1:1 独占：其它绑到同一 workspace tab 的会话让位（保留其资产上下文，仅断 tab 链 + 关联动）。
@@ -2831,6 +2826,7 @@ export const useAIStore = create<AIState>((set, get) => {
               linkedAssetId: ref.assetId,
               linkedAssetName: ref.assetName,
               linkedAssetType: ref.assetType,
+              manualLink: true,
             };
           }
           return tab;
@@ -2838,10 +2834,6 @@ export const useAIStore = create<AIState>((set, get) => {
       }));
     },
     unbindSidebarTab: (sidebarTabId) => {
-      const targetTab = get().sidebarTabs.find((tab) => tab.id === sidebarTabId);
-      if (targetTab && targetTab.conversationId == null) {
-        manualBlankLinkTabs.add(sidebarTabId);
-      }
       set((state) => ({
         sidebarTabs: state.sidebarTabs.map((tab) =>
           tab.id === sidebarTabId
@@ -2852,6 +2844,7 @@ export const useAIStore = create<AIState>((set, get) => {
                 linkedAssetName: undefined,
                 linkedAssetType: undefined,
                 syncTab: false,
+                manualLink: true,
               }
             : tab
         ),
@@ -2893,7 +2886,6 @@ export const useAIStore = create<AIState>((set, get) => {
         };
       });
 
-      manualBlankLinkTabs.delete(tabId);
       clearPendingTabSelection(set, tabId);
       if (closingTab.conversationId != null) {
         cleanupConversationIfUnused(closingTab.conversationId, { ignoreSidebarTabId: tabId });
@@ -3172,7 +3164,6 @@ export const useAIStore = create<AIState>((set, get) => {
         );
         if (newId == null) return;
         convId = newId;
-        manualBlankLinkTabs.delete(tabId);
         clearPendingTabSelection(set, tabId);
       }
 
@@ -3363,7 +3354,8 @@ function didSidebarStructureChange(next: SidebarAITab[], prev: SidebarAITab[]) {
       a.title !== b.title ||
       a.linkedAssetId !== b.linkedAssetId ||
       a.linkedTabId !== b.linkedTabId ||
-      a.syncTab !== b.syncTab
+      a.syncTab !== b.syncTab ||
+      a.manualLink !== b.manualLink
     )
       return true;
   }
@@ -3416,7 +3408,7 @@ useTabStore.subscribe((state) => {
   if (
     !activeSidebarTab ||
     activeSidebarTab.conversationId != null ||
-    manualBlankLinkTabs.has(activeSidebarTab.id) ||
+    activeSidebarTab.manualLink ||
     activeSidebarTab.uiState.inputDraft.content.trim() !== ""
   ) {
     return;
@@ -3425,7 +3417,7 @@ useTabStore.subscribe((state) => {
   if (!autoLink || activeSidebarTab.linkedTabId === autoLink.linkedTabId) return;
   useAIStore.setState((current) => ({
     sidebarTabs: yieldNonSyncTabLink(current.sidebarTabs, autoLink.linkedTabId!, activeSidebarTab.id).map((tab) =>
-      tab.id === activeSidebarTab.id ? { ...tab, ...autoLink, syncTab: false } : tab
+      tab.id === activeSidebarTab.id ? { ...tab, ...autoLink, syncTab: false, manualLink: undefined } : tab
     ),
   }));
 });
@@ -3604,13 +3596,12 @@ export function useAISendOnEnter(): boolean {
   return value;
 }
 
-// === 新建对话自动关联当前工作区标签设置（默认开启） ===
+// === 新建对话自动关联当前工作区标签设置（默认关闭，用户在关联菜单里打开） ===
 
 const AUTO_LINK_ACTIVE_TAB_KEY = "ai_auto_link_active_tab";
 
 export function getAIAutoLinkActiveTab(): boolean {
-  const val = localStorage.getItem(AUTO_LINK_ACTIVE_TAB_KEY);
-  return val === null ? true : val === "true";
+  return localStorage.getItem(AUTO_LINK_ACTIVE_TAB_KEY) === "true";
 }
 
 export function setAIAutoLinkActiveTab(value: boolean) {

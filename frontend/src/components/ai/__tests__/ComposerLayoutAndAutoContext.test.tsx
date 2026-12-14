@@ -27,7 +27,7 @@ function makeProvider() {
   });
 }
 
-describe("PR 4: 3-tier Composer layout & sidebar auto-link", () => {
+describe("3-tier Composer layout & sidebar auto-link", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     localStorage.clear();
@@ -102,6 +102,8 @@ describe("PR 4: 3-tier Composer layout & sidebar auto-link", () => {
   });
 
   describe("Auto-link active workspace tab", () => {
+    beforeEach(() => setAIAutoLinkActiveTab(true));
+
     it("openNewSidebarTab auto-links the active left asset workspace tab", () => {
       useTabStore.setState({
         tabs: [
@@ -375,7 +377,7 @@ describe("PR 4: 3-tier Composer layout & sidebar auto-link", () => {
       expect(useAIStore.getState().sidebarTabs.find((t) => t.id === blankId)?.linkedTabId).toBe("ssh-tab-10");
     });
 
-    it("lets users toggle auto-link-on-new-chat off via the linked asset dropdown", () => {
+    it("lets users toggle auto-link-on-new-chat via the linked asset dropdown", () => {
       useTabStore.setState({
         tabs: [
           {
