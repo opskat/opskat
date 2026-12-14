@@ -224,10 +224,10 @@ export function PermissionModePicker({ conversationId, hostTabId, linkedAssetId,
               className="inline-flex items-center gap-0.5 rounded bg-warning/15 px-1 py-0.5 text-[11px] font-medium leading-none text-warning"
             >
               <AlertTriangle className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
-              <span>{t("ai.permissionModeCappedShort")}</span>
+              <span className="hidden @md:inline">{t("ai.permissionModeCappedShort")}</span>
             </span>
           )}
-          <ChevronDown className="h-3 w-3 shrink-0 opacity-60" />
+          <ChevronDown className="hidden h-3 w-3 shrink-0 opacity-60 @md:block" />
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" side="top" className="w-72">

@@ -705,6 +705,7 @@ export function AIChatContent({
                   )}
                 </div>
               </div>
+              {/* @container：工具栏窄时各控件收起供应商名、下拉箭头与「受限」文字，把宽度让给模型名 */}
               {(hostTabId || !compact) && (
                 <div
                   data-testid="ai-composer-toolbar"
