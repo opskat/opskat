@@ -7,6 +7,7 @@ import Placeholder from "@tiptap/extension-placeholder";
 import Text from "@tiptap/extension-text";
 import { buildPastedOpsctlContent, extractContentXml } from "./input/content";
 import { createMentionExtension, createSnippetSuggestionExtension } from "./input/extensions";
+import type { OpenSuggestionRef } from "./input/suggestionPopup";
 import {
   applyInputHistoryMessage,
   getInputHistoryNavigationState,
@@ -62,14 +63,14 @@ function AIChatInputComponent({
   const applyingHistoryRef = useRef(false); // 由 onUpdate 消费：只清历史游标，不在别处复位
   const lastIsEmptyRef = useRef<boolean | null>(null);
   const triggerSubmitRef = useRef<() => void>(() => {});
-  const mentionActiveRef = useRef(false);
-  const snippetSuggestionActiveRef = useRef(false);
+  const openMentionRef: OpenSuggestionRef = useRef(null);
+  const openSnippetSuggestionRef: OpenSuggestionRef = useRef(null);
   // The extension factory stores the ref for later suggestion callbacks; it does not read current during render.
   // eslint-disable-next-line react-hooks/refs
-  const mentionExtension = useMemo(() => createMentionExtension(mentionActiveRef), []);
+  const mentionExtension = useMemo(() => createMentionExtension(openMentionRef), []);
   // The extension factory stores the ref for later suggestion callbacks; it does not read current during render.
   // eslint-disable-next-line react-hooks/refs
-  const snippetSuggestionExtension = useMemo(() => createSnippetSuggestionExtension(snippetSuggestionActiveRef), []);
+  const snippetSuggestionExtension = useMemo(() => createSnippetSuggestionExtension(openSnippetSuggestionRef), []);
   const { scheduleDraftFlush, clearDraftImmediately } = useInputDraftSync(onDraftChangeRef);
 
   useEffect(() => {
@@ -155,21 +156,21 @@ function AIChatInputComponent({
           }
         }
 
-        const suggestionActive = mentionActiveRef.current || snippetSuggestionActiveRef.current;
+        const openSuggestion = openMentionRef.current ?? openSnippetSuggestionRef.current;
         if (
           event.key === "Tab" &&
           event.shiftKey &&
           !event.ctrlKey &&
           !event.metaKey &&
           !event.altKey &&
-          !suggestionActive &&
+          !openSuggestion &&
           onCyclePermissionModeRef.current
         ) {
           event.preventDefault();
           onCyclePermissionModeRef.current();
           return true;
         }
-        if (isEnter && suggestionActive) {
+        if (isEnter && openSuggestion?.ref?.hasItems) {
           return false;
         }
         if (isEnter && shouldSendOnEnter && !event.shiftKey && !mod) {

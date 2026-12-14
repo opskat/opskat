@@ -3,6 +3,7 @@ import { flushSync } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { FileCode, Lock } from "lucide-react";
 import { useTabStore } from "@/stores/tabStore";
+import type { SuggestionListRef } from "./input/suggestionPopup";
 
 export interface SnippetSuggestionItem {
   id: number;
@@ -23,11 +24,7 @@ export interface SnippetSuggestionListProps {
    */
   totalAvailable: number;
   command: (item: SnippetSuggestionItem) => void;
-  ref?: Ref<SnippetSuggestionListRef>;
-}
-
-export interface SnippetSuggestionListRef {
-  onKeyDown: (props: { event: KeyboardEvent }) => boolean;
+  ref?: Ref<SuggestionListRef>;
 }
 
 export function SnippetSuggestionList({ items, totalAvailable, command, ref }: SnippetSuggestionListProps) {
@@ -39,6 +36,7 @@ export function SnippetSuggestionList({ items, totalAvailable, command, ref }: S
   const selectedIndex = selection.itemCount === items.length ? selection.index : 0;
 
   useImperativeHandle(ref, () => ({
+    hasItems: items.length > 0,
     onKeyDown: ({ event }) => {
       if (items.length === 0) return false;
       if (event.key === "ArrowUp") {

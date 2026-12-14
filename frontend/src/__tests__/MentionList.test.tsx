@@ -2,9 +2,10 @@
 import { describe, it, expect, beforeEach } from "vitest";
 import { render, screen } from "@testing-library/react";
 import { createRef } from "react";
-import { MentionList, type MentionListRef, type MentionItem } from "@/components/ai/MentionList";
+import { MentionList, type MentionItem } from "@/components/ai/MentionList";
 import { useAssetStore } from "@/stores/assetStore";
 import { useQueryStore } from "@/stores/queryStore";
+import type { SuggestionListRef } from "@/components/ai/input/suggestionPopup";
 import { useTabStore } from "@/stores/tabStore";
 
 function seed(assets: any[], groups: any[] = []) {
@@ -51,7 +52,7 @@ describe("MentionList", () => {
   });
 
   it("Enter 触发 command 提交选中项", async () => {
-    const ref = createRef<MentionListRef>();
+    const ref = createRef<SuggestionListRef>();
     const received: MentionItem[] = [];
     render(<MentionList ref={ref} query="prod" command={(item) => received.push(item)} />);
     ref.current?.onKeyDown({ event: { key: "Enter" } as any });
@@ -60,7 +61,7 @@ describe("MentionList", () => {
   });
 
   it("ArrowDown 移动 selectedIndex", () => {
-    const ref = createRef<MentionListRef>();
+    const ref = createRef<SuggestionListRef>();
     render(<MentionList ref={ref} query="prod" command={() => {}} />);
     ref.current?.onKeyDown({ event: { key: "ArrowDown" } as any });
     const items = screen.getAllByRole("option");
@@ -212,7 +213,7 @@ describe("MentionList", () => {
   });
 
   it("键盘选择按单列排序结果移动", () => {
-    const ref = createRef<MentionListRef>();
+    const ref = createRef<SuggestionListRef>();
     useTabStore.setState({
       activeTabId: "query-42",
       tabs: [
@@ -487,7 +488,7 @@ describe("MentionList", () => {
   });
 
   it("选择表 mention 时返回资产 ID 和库表上下文", () => {
-    const ref = createRef<MentionListRef>();
+    const ref = createRef<SuggestionListRef>();
     const received: MentionItem[] = [];
     useTabStore.setState({
       activeTabId: "query-42",

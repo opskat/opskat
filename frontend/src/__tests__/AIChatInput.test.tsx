@@ -345,6 +345,53 @@ describe("AIChatInput", () => {
     expect(content).toMatch(/<mention asset-id="42"[^>]*>@prod-db<\/mention>/);
   });
 
+  it.each([
+    ["@ 后面匹配不到资产", "ssh root@10.0.0.1", () => screen.getByText("ai.mentionNotFound")],
+    ["/ 后面没有片段可选", "ls /tmp", () => screen.getByTestId("snippet-suggestion-empty")],
+  ])("%s时 Enter 直接发送", async (_name, text, popup) => {
+    vi.mocked(ListSnippets).mockResolvedValue([]);
+    const onSubmit = vi.fn();
+    render(<AIChatInput onSubmit={onSubmit} sendOnEnter={true} />);
+    await userEvent.click(screen.getByRole("textbox"));
+    await userEvent.keyboard(text);
+    await waitFor(() => expect(popup()).toBeInTheDocument());
+
+    await userEvent.keyboard("{Enter}");
+    expect(onSubmit).toHaveBeenCalledWith(text);
+    await waitFor(() => expect(popup).toThrow());
+  });
+
+  it("按 Esc 关掉弹窗后 Enter 发送原文，不再选中候选项", async () => {
+    const onSubmit = vi.fn();
+    render(<AIChatInput onSubmit={onSubmit} sendOnEnter={true} />);
+    await userEvent.click(screen.getByRole("textbox"));
+    await userEvent.keyboard("@prod");
+    await waitFor(() => expect(screen.getByRole("listbox")).toBeInTheDocument());
+
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("listbox")).not.toBeInTheDocument());
+    await userEvent.keyboard("{Enter}");
+    expect(onSubmit).toHaveBeenCalledWith("@prod");
+  });
+
+  it("片段加载完之前已经离开 `/`，不再弹出片段列表", async () => {
+    let resolve!: (list: Awaited<ReturnType<typeof ListSnippets>>) => void;
+    vi.mocked(ListSnippets).mockReturnValue(new Promise((r) => (resolve = r)));
+    const onSubmit = vi.fn();
+    render(<AIChatInput onSubmit={onSubmit} sendOnEnter={true} />);
+    await userEvent.click(screen.getByRole("textbox"));
+    await userEvent.keyboard("ls /tmp now");
+    await waitFor(() => expect(ListSnippets).toHaveBeenCalled());
+    await act(async () => {
+      resolve([]);
+      await new Promise((r) => setTimeout(r, 50));
+    });
+
+    expect(screen.queryByTestId("snippet-suggestion-empty")).not.toBeInTheDocument();
+    await userEvent.keyboard("{Enter}");
+    expect(onSubmit).toHaveBeenCalledWith("ls /tmp now");
+  });
+
   it("ArrowUp 在首字符位置接管：取最近一条用户消息", async () => {
     const editorRef = { current: null as Editor | null };
     const history = ["最新", "次新", "更早"];

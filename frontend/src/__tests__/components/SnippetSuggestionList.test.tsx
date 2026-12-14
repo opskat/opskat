@@ -2,11 +2,8 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { render, screen, fireEvent } from "@testing-library/react";
 import { createRef } from "react";
-import {
-  SnippetSuggestionList,
-  type SnippetSuggestionItem,
-  type SnippetSuggestionListRef,
-} from "@/components/ai/SnippetSuggestionList";
+import { SnippetSuggestionList, type SnippetSuggestionItem } from "@/components/ai/SnippetSuggestionList";
+import type { SuggestionListRef } from "@/components/ai/input/suggestionPopup";
 import { useTabStore } from "@/stores/tabStore";
 
 function makeItem(partial: Partial<SnippetSuggestionItem> = {}): SnippetSuggestionItem {
@@ -53,7 +50,7 @@ describe("SnippetSuggestionList", () => {
   it("ArrowDown + Enter selects the second item", () => {
     const items = [makeItem({ id: 1, name: "a" }), makeItem({ id: 2, name: "b" })];
     const command = vi.fn();
-    const ref = createRef<SnippetSuggestionListRef>();
+    const ref = createRef<SuggestionListRef>();
     render(<SnippetSuggestionList ref={ref} items={items} totalAvailable={items.length || 5} command={command} />);
     ref.current?.onKeyDown({ event: { key: "ArrowDown" } as any });
     const options = screen.getAllByRole("option");
@@ -64,7 +61,7 @@ describe("SnippetSuggestionList", () => {
 
   it("ArrowUp wraps around from first to last", () => {
     const items = [makeItem({ id: 1 }), makeItem({ id: 2 }), makeItem({ id: 3 })];
-    const ref = createRef<SnippetSuggestionListRef>();
+    const ref = createRef<SuggestionListRef>();
     render(<SnippetSuggestionList ref={ref} items={items} totalAvailable={items.length || 5} command={vi.fn()} />);
     ref.current?.onKeyDown({ event: { key: "ArrowUp" } as any });
     const options = screen.getAllByRole("option");
@@ -100,7 +97,7 @@ describe("SnippetSuggestionList", () => {
 
   it("Enter/Arrow keys are no-ops when items is empty", () => {
     const command = vi.fn();
-    const ref = createRef<SnippetSuggestionListRef>();
+    const ref = createRef<SuggestionListRef>();
     render(<SnippetSuggestionList ref={ref} items={[]} totalAvailable={5} command={command} />);
     const handled = ref.current?.onKeyDown({ event: { key: "Enter" } as any });
     expect(handled).toBe(false);

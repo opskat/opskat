@@ -8,6 +8,7 @@ import { useTabStore, type QueryTabMeta, type Tab } from "@/stores/tabStore";
 import { filterAssets } from "@/lib/assetSearch";
 import { EntityIcon } from "@/components/asset/AssetIcon";
 import { pinyinMatch } from "@/lib/pinyin";
+import type { SuggestionListRef } from "./input/suggestionPopup";
 
 export interface MentionItem {
   id: number;
@@ -24,11 +25,7 @@ export interface MentionItem {
 export interface MentionListProps {
   query: string;
   command: (item: MentionItem) => void;
-  ref?: Ref<MentionListRef>;
-}
-
-export interface MentionListRef {
-  onKeyDown: (props: { event: KeyboardEvent }) => boolean;
+  ref?: Ref<SuggestionListRef>;
 }
 
 const MAX_ITEMS = 8;
@@ -225,12 +222,14 @@ export function MentionList({ query, command, ref }: MentionListProps) {
   const selectedIndex = selection.itemCount === items.length ? selection.index : 0;
 
   useImperativeHandle(ref, () => ({
+    hasItems: items.length > 0,
     onKeyDown: ({ event }) => {
+      if (items.length === 0) return false;
       if (event.key === "ArrowUp") {
         flushSync(() =>
           setSelection((current) => {
             const currentIndex = current.itemCount === items.length ? current.index : 0;
-            return { itemCount: items.length, index: (currentIndex + items.length - 1) % Math.max(items.length, 1) };
+            return { itemCount: items.length, index: (currentIndex + items.length - 1) % items.length };
           })
         );
         return true;
@@ -239,7 +238,7 @@ export function MentionList({ query, command, ref }: MentionListProps) {
         flushSync(() =>
           setSelection((current) => {
             const currentIndex = current.itemCount === items.length ? current.index : 0;
-            return { itemCount: items.length, index: (currentIndex + 1) % Math.max(items.length, 1) };
+            return { itemCount: items.length, index: (currentIndex + 1) % items.length };
           })
         );
         return true;
