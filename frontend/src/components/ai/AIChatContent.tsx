@@ -667,6 +667,7 @@ export function AIChatContent({
                 userMessageHistory={userMessageHistory}
                 placeholder={t("ai.sendPlaceholder")}
               />
+              {/* @container：这一行窄时各选择器收起供应商名、下拉箭头与「受限」文字，把宽度让给模型名 */}
               <div className="@container flex items-center justify-between gap-1.5 px-2.5 pb-2">
                 {hostTabId ? (
                   <div className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden">

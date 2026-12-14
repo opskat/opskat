@@ -122,7 +122,7 @@ export function ModelSwitcher({ conversationId, hostTabId }: ModelSwitcherProps)
             )}
             <span className="min-w-0 max-w-[12rem] truncate font-medium text-foreground">{currentModelLabel}</span>
           </span>
-          <ChevronDown className="h-3 w-3 shrink-0 opacity-60" />
+          <ChevronDown className="hidden h-3 w-3 shrink-0 opacity-60 @md:block" />
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" side="top" className="max-h-80 w-72 overflow-y-auto">
