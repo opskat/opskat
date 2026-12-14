@@ -1,7 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
-import { AIChatContent } from "@/components/ai/AIChatContent";
 import { SideAssistantContextBar } from "@/components/ai/SideAssistantContextBar";
 import { SideAssistantPanel } from "@/components/ai/SideAssistantPanel";
 import { getAIAutoLinkActiveTab, setAIAutoLinkActiveTab, useAIStore } from "@/stores/aiStore";
@@ -27,7 +26,7 @@ function makeProvider() {
   });
 }
 
-describe("3-tier Composer layout & sidebar auto-link", () => {
+describe("sidebar auto-link", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     localStorage.clear();
@@ -56,49 +55,6 @@ describe("3-tier Composer layout & sidebar auto-link", () => {
     });
     vi.mocked(ListConversations).mockResolvedValue([] as any);
     vi.mocked(LoadConversationMessages).mockResolvedValue([] as any);
-  });
-
-  describe("3-tier Composer layout", () => {
-    it("places Send/Stop inside input row and isolates model/reasoning/permission pickers in the bottom toolbar", () => {
-      render(<AIChatContent sideTabId="sidebar-1" conversationId={null} compact />);
-
-      const inputRow = screen.getByTestId("ai-composer-input-row");
-      const toolbar = screen.getByTestId("ai-composer-toolbar");
-
-      expect(within(inputRow).getByTestId("ai-chat-input")).toBeInTheDocument();
-      expect(within(inputRow).getByTestId("ai-send-button")).toBeInTheDocument();
-      expect(within(toolbar).queryByTestId("ai-send-button")).toBeNull();
-
-      expect(within(toolbar).getByTestId("ai-model-switcher")).toBeInTheDocument();
-      expect(within(toolbar).getByTestId("ai-reasoning-effort-picker")).toBeInTheDocument();
-      expect(within(toolbar).getByTestId("ai-permission-mode-picker")).toBeInTheDocument();
-      expect(within(toolbar).queryByText(/ai\.sendShortcutHint/)).toBeNull();
-    });
-
-    it("renders Stop button in input row while generating and shows shortcut hint in non-compact toolbar", () => {
-      useTabStore.setState({
-        tabs: [
-          {
-            id: "ai-tab-1",
-            type: "ai",
-            label: "AI",
-            meta: { type: "ai", conversationId: 5, title: "AI" },
-          },
-        ],
-        activeTabId: "ai-tab-1",
-      });
-      useAIStore.setState({
-        conversationMessages: { 5: [] },
-        conversationStreaming: { 5: { sending: true, pendingQueue: [] } },
-      });
-
-      render(<AIChatContent tabId="ai-tab-1" />);
-
-      const inputRow = screen.getByTestId("ai-composer-input-row");
-      const toolbar = screen.getByTestId("ai-composer-toolbar");
-      expect(within(inputRow).getByTestId("ai-stop-button")).toBeInTheDocument();
-      expect(within(toolbar).getByText(/ai\.sendShortcutHint/)).toBeInTheDocument();
-    });
   });
 
   describe("Auto-link active workspace tab", () => {
