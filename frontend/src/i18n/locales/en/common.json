@@ -1879,6 +1879,9 @@
     "switchReasoningFailed": "Failed to change reasoning depth",
     "permissionModeTitle": "Session permission mode",
     "permissionModeShortcutHint": "Shift+Tab to cycle",
+    "permissionModeFollow": "Per asset",
+    "permissionModeFollowDesc": "Uses the permission mode set on the asset or its group; assets without one use \"{{mode}}\"",
+    "permissionModeFollowHint": "\"{{asset}}\" runs as \"{{effective}}\"",
     "permissionModeAsk": "Ask",
     "permissionModeAskDesc": "Confirm every command before running; only explicit session grants skip prompts",
     "permissionModeAllowlist": "Allowlist",
@@ -4673,7 +4676,7 @@
       "notConfigured": "{{name}} isn't set up yet: a required setting, such as its API key, is empty. Until it's filled in, every review fails, so Assisted approval asks you about these commands and Autopilot refuses them.",
       "openReviewerSettings": "Open its settings",
       "defaultPermissionMode": "Default session permission mode",
-      "defaultPermissionModeHint": "Default permission mode for new AI conversations, still bounded by explicit asset and group permission ceilings",
+      "defaultPermissionModeHint": "Used by AI conversations where you haven't picked a mode. Permission modes set on assets or groups take precedence",
       "defaultPermissionModeSaved": "Default permission mode saved"
     },
     "mode": {

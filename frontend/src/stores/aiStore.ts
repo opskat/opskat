@@ -37,9 +37,9 @@ import { tabToAssetRef } from "@/lib/tabAsset";
 import { classifyError, type ErrorKind } from "@/lib/aiError";
 import { errorMessage } from "@/lib/errorMessage";
 import {
-  isValidSessionPermissionMode,
   normalizeSessionPermissionMode,
   type ReviewInfo,
+  type SessionPermissionChoice,
   type SessionPermissionMode,
 } from "@/lib/commandReview";
 import {
@@ -328,7 +328,7 @@ export interface ResolvedConversationSelection {
   model: string;
   protocolType: string | undefined;
   reasoningEffort: ReasoningEffort;
-  permissionMode: SessionPermissionMode;
+  permissionMode: SessionPermissionChoice;
 }
 
 export function resolveConversationSelection(
@@ -343,8 +343,7 @@ export function resolveConversationSelection(
     | "defaultReasoningEffort"
   > & {
     lastSelectedModel?: LastSelectedModel | null;
-    pendingPermissionModeByTab?: Record<string, SessionPermissionMode>;
-    defaultPermissionMode?: SessionPermissionMode;
+    pendingPermissionModeByTab?: Record<string, SessionPermissionChoice>;
   },
   conversationId: number | null,
   hostTabId: string
@@ -401,13 +400,9 @@ export function resolveConversationSelection(
     reasoningEffort = normalizeReasoningEffortForProtocol(protocolType, state.defaultReasoningEffort);
   }
 
-  const fallbackPermissionMode = normalizeSessionPermissionMode(state.defaultPermissionMode);
-  const permissionMode: SessionPermissionMode =
-    conversationId != null
-      ? isValidSessionPermissionMode(conv?.PermissionMode)
-        ? conv.PermissionMode
-        : fallbackPermissionMode
-      : (state.pendingPermissionModeByTab?.[hostTabId] ?? fallbackPermissionMode);
+  const storedPermissionMode =
+    conversationId != null ? conv?.PermissionMode : state.pendingPermissionModeByTab?.[hostTabId];
+  const permissionMode = storedPermissionMode ? normalizeSessionPermissionMode(storedPermissionMode) : "";
 
   return {
     provider,
@@ -446,7 +441,7 @@ interface PendingConversationSelection {
   providerId?: number;
   model?: string;
   reasoningEffort?: ReasoningEffort;
-  permissionMode?: SessionPermissionMode;
+  permissionMode?: SessionPermissionChoice;
 }
 
 // 统一的"如果 host 没 conversation 就新建一个"小助手：只负责 CreateConversation + 落库模型与思考等级 + try/catch。
@@ -537,7 +532,8 @@ async function createConversationForEmptyHost(
         await SetConversationPermissionMode(conv.ID, pending.permissionMode);
         conv.PermissionMode = pending.permissionMode;
       } catch {
-        // 权限模式落库失败不阻断新会话创建。
+        // 不阻断新会话创建，但选的模式没生效，要让用户知道。
+        toast.error(i18n.t("ai.switchPermissionModeFailed"));
       }
     }
 
@@ -2298,13 +2294,7 @@ async function _sendForConversation(convId: number, content: string, attachments
     );
   }
 
-  const latestState = useAIStore.getState();
-  const conv = latestState.conversations.find((c) => c.ID === convId);
-  const permissionMode = isValidSessionPermissionMode(conv?.PermissionMode)
-    ? conv.PermissionMode
-    : normalizeSessionPermissionMode(latestState.defaultPermissionMode);
-
-  const aiContext = new runner.AIContext({ openTabs, permissionMode });
+  const aiContext = new runner.AIContext({ openTabs });
 
   try {
     await SendAIMessage(convId, apiMessages, aiContext);
@@ -2338,7 +2328,7 @@ interface AIState {
   pendingProviderByTab: Record<string, number>;
   pendingModelByTab: Record<string, string>;
   pendingReasoningByTab: Record<string, ReasoningEffort>;
-  pendingPermissionModeByTab: Record<string, SessionPermissionMode>;
+  pendingPermissionModeByTab: Record<string, SessionPermissionChoice>;
   // 待发送附件按 hostTabId（侧栏 tabId 或主区 AI tabId）暂存，切 tab 不丢，发送/关闭时清空。
   // 空数组与没有记录不同：编辑消息时，空数组表示用户把原消息的附件都移除了。
   pendingAttachmentsByTab: Record<string, ChatAttachment[]>;
@@ -2375,7 +2365,7 @@ interface AIState {
   selectConversationPermissionMode: (params: {
     conversationId: number | null;
     hostTabId: string;
-    mode: SessionPermissionMode;
+    mode: SessionPermissionChoice;
   }) => Promise<void>;
 
   // 附件暂存
@@ -2642,10 +2632,9 @@ export const useAIStore = create<AIState>((set, get) => {
     },
 
     selectConversationPermissionMode: async ({ conversationId, hostTabId, mode }) => {
-      const normalizedMode = normalizeSessionPermissionMode(mode);
       if (conversationId != null) {
         try {
-          await SetConversationPermissionMode(conversationId, normalizedMode);
+          await SetConversationPermissionMode(conversationId, mode);
         } catch {
           toast.error(i18n.t("ai.switchPermissionModeFailed"));
           return;
@@ -2655,14 +2644,14 @@ export const useAIStore = create<AIState>((set, get) => {
             c.ID === conversationId
               ? conversation_entity.Conversation.createFrom({
                   ...c,
-                  PermissionMode: normalizedMode,
+                  PermissionMode: mode,
                 })
               : c
           ),
         }));
       } else {
         set((current) => ({
-          pendingPermissionModeByTab: { ...current.pendingPermissionModeByTab, [hostTabId]: normalizedMode },
+          pendingPermissionModeByTab: { ...current.pendingPermissionModeByTab, [hostTabId]: mode },
         }));
       }
     },

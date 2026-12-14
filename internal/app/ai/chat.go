@@ -353,11 +353,10 @@ func (a *AI) CreateConversation() (*conversation_entity.Conversation, error) {
 	}
 
 	conv := &conversation_entity.Conversation{
-		Title:          "新对话",
-		ProviderID:     activeProvider.ID,
-		Model:          activeProvider.Model,
-		ProviderType:   activeProvider.Type,
-		PermissionMode: bootstrap.DefaultAIPermissionMode(),
+		Title:        "新对话",
+		ProviderID:   activeProvider.ID,
+		Model:        activeProvider.Model,
+		ProviderType: activeProvider.Type,
 	}
 	if err := conversation_svc.Conversation().Create(ctx, conv); err != nil {
 		return nil, err
@@ -492,20 +491,22 @@ func (a *AI) SetConversationReasoningEffort(convID int64, effort string) error {
 	return nil
 }
 
-// SetConversationPermissionMode 为指定会话设置权限模式（ask / allowlist / assisted）。
+// SetConversationPermissionMode 为指定会话设置权限模式（ask / allowlist / assisted）；空串为改回跟随资产。
 func (a *AI) SetConversationPermissionMode(convID int64, mode string) error {
 	ctx := i18n.Ctx(a.ctx, a.lang.Lang())
 	logger.Ctx(ctx).Info("set conversation permission mode start",
 		zap.Int64("conv_id", convID),
 		zap.String("mode", mode),
 	)
-	if err := policy.ValidateSessionPermissionMode(mode); err != nil {
-		logger.Ctx(ctx).Error("set conversation permission mode failed",
-			zap.Int64("conv_id", convID),
-			zap.String("mode", mode),
-			zap.Error(err),
-		)
-		return err
+	if mode != "" {
+		if err := policy.ValidateSessionPermissionMode(mode); err != nil {
+			logger.Ctx(ctx).Error("set conversation permission mode failed",
+				zap.Int64("conv_id", convID),
+				zap.String("mode", mode),
+				zap.Error(err),
+			)
+			return err
+		}
 	}
 	if err := conversation_svc.Conversation().UpdatePermissionMode(ctx, convID, mode); err != nil {
 		logger.Ctx(ctx).Error("set conversation permission mode failed",
@@ -525,16 +526,17 @@ func (a *AI) SetConversationPermissionMode(convID int64, mode string) error {
 	return nil
 }
 
-// resolveSessionPermissionMode 解析本次 SendAIMessage 生效的会话级权限模式：
-// 优先已落盘的 conv.PermissionMode，其次前端传入的合法 aiCtx.PermissionMode，最后回退全局默认模式。
-func resolveSessionPermissionMode(conv *conversation_entity.Conversation, aiCtx runner.AIContext) string {
-	if conv != nil && conv.PermissionMode != "" {
-		return policy.NormalizeSessionPermissionMode(conv.PermissionMode)
+// withConversationPermissionMode 把会话的权限模式放进 ctx：用户选过的用选的，没选过的用设置里的默认。
+// 会话读不出来就不知道用户选了什么，按最严的每次询问处理。
+func withConversationPermissionMode(ctx context.Context, conv *conversation_entity.Conversation) context.Context {
+	switch {
+	case conv == nil:
+		return aictx.WithSessionPermissionMode(ctx, policy.SessionPermissionModeAsk)
+	case conv.PermissionMode == "":
+		return aictx.WithDefaultSessionPermissionMode(ctx, bootstrap.DefaultAIPermissionMode())
+	default:
+		return aictx.WithSessionPermissionMode(ctx, policy.NormalizeSessionPermissionMode(conv.PermissionMode))
 	}
-	if policy.ValidateSessionPermissionMode(aiCtx.PermissionMode) == nil {
-		return aiCtx.PermissionMode
-	}
-	return bootstrap.DefaultAIPermissionMode()
 }
 
 func (a *AI) resolveConversationProtocolType(ctx context.Context, conv *conversation_entity.Conversation) string {
@@ -693,8 +695,7 @@ func (a *AI) SendAIMessage(convID int64, messages []runner.Message, aiCtx runner
 	chatCtx := aictx.WithAuditSource(a.ctx, "ai")
 	chatCtx = aictx.WithConversationID(chatCtx, convID)
 	chatCtx = aictx.WithSessionID(chatCtx, fmt.Sprintf("conv_%d", convID))
-	sessionMode := resolveSessionPermissionMode(conv, aiCtx)
-	chatCtx = aictx.WithSessionPermissionMode(chatCtx, sessionMode)
+	chatCtx = withConversationPermissionMode(chatCtx, conv)
 	chatCtx = logger.WithContextField(chatCtx, zap.Int64("conv_id", convID))
 	if a.pool != nil {
 		chatCtx = helper.WithSSHPool(chatCtx, a.pool)

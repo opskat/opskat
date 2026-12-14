@@ -68,7 +68,7 @@ describe("PermissionModePicker", () => {
     );
   });
 
-  it("renders the 3 modes with shortcut header and switches mode for an existing conversation", async () => {
+  it("renders the modes with shortcut header and switches mode for an existing conversation", async () => {
     const user = userEvent.setup();
     const conv = makeConversation({ ID: 10, PermissionMode: "allowlist" });
     useAIStore.setState({ conversations: [conv] });
@@ -85,9 +85,9 @@ describe("PermissionModePicker", () => {
     expect(screen.getByText("ai.permissionModeRecommended")).toBeInTheDocument();
 
     const options = screen.getAllByTestId("ai-permission-mode-option");
-    expect(options.map((el) => el.getAttribute("data-mode"))).toEqual(["ask", "allowlist", "assisted"]);
+    expect(options.map((el) => el.getAttribute("data-mode"))).toEqual(["follow", "ask", "allowlist", "assisted"]);
 
-    await user.click(options[2]); // assisted
+    await user.click(options[3]); // assisted
 
     await waitFor(() => {
       expect(SetConversationPermissionMode).toHaveBeenCalledWith(10, "assisted");
@@ -103,17 +103,17 @@ describe("PermissionModePicker", () => {
     render(<PermissionModePicker conversationId={null} hostTabId="sidebar-blank" />);
 
     const trigger = screen.getByTestId("ai-permission-mode-picker");
-    expect(trigger).toHaveAttribute("data-mode", "allowlist");
+    expect(trigger).toHaveAttribute("data-mode", "follow");
 
     await user.click(trigger);
-    await user.click(screen.getAllByTestId("ai-permission-mode-option")[0]); // ask
+    await user.click(screen.getAllByTestId("ai-permission-mode-option")[1]); // ask
 
     expect(SetConversationPermissionMode).not.toHaveBeenCalled();
     expect(useAIStore.getState().pendingPermissionModeByTab["sidebar-blank"]).toBe("ask");
     expect(screen.getByTestId("ai-permission-mode-picker")).toHaveAttribute("data-mode", "ask");
   });
 
-  it("cycles ask -> allowlist -> assisted -> ask via imperative handle", async () => {
+  it("cycles ask -> allowlist -> assisted -> follow asset -> ask via imperative handle", async () => {
     const pickerRef = createRef<PermissionModePickerHandle>();
     const conv = makeConversation({ ID: 12, PermissionMode: "ask" });
     useAIStore.setState({ conversations: [conv] });
@@ -131,7 +131,12 @@ describe("PermissionModePicker", () => {
     await waitFor(() => expect(SetConversationPermissionMode).toHaveBeenCalledWith(12, "assisted"));
     expect(screen.getByTestId("ai-permission-mode-picker")).toHaveAttribute("data-mode", "assisted");
 
-    // assisted -> ask
+    // assisted -> follow asset
+    act(() => pickerRef.current?.cycleMode());
+    await waitFor(() => expect(SetConversationPermissionMode).toHaveBeenCalledWith(12, ""));
+    expect(screen.getByTestId("ai-permission-mode-picker")).toHaveAttribute("data-mode", "follow");
+
+    // follow asset -> ask
     act(() => pickerRef.current?.cycleMode());
     await waitFor(() => expect(SetConversationPermissionMode).toHaveBeenCalledWith(12, "ask"));
     expect(screen.getByTestId("ai-permission-mode-picker")).toHaveAttribute("data-mode", "ask");
@@ -195,8 +200,33 @@ describe("PermissionModePicker", () => {
     expect(screen.getByTestId("ai-permission-mode-capped-hint")).toHaveTextContent("ai.permissionModeCappedHint");
 
     // Switching down to allowlist (within ceiling "default") clears the cap indicator
-    await user.click(screen.getAllByTestId("ai-permission-mode-option")[1]); // allowlist
+    await user.click(screen.getAllByTestId("ai-permission-mode-option")[2]); // allowlist
     await waitFor(() => expect(screen.queryByTestId("ai-permission-mode-capped")).not.toBeInTheDocument());
+  });
+
+  it("follows the linked asset until a mode is picked, and can go back to following", async () => {
+    const user = userEvent.setup();
+    useAssetStore.setState({
+      groups: [],
+      assets: [asset_entity.Asset.createFrom({ ID: 7, Name: "web-01", Type: "ssh", permissionMode: "autopilot" })],
+    });
+    useAIStore.setState({ conversations: [makeConversation({ ID: 17, PermissionMode: "" })] });
+    render(<PermissionModePicker conversationId={17} hostTabId="sidebar-17" linkedAssetId={7} />);
+
+    const trigger = screen.getByTestId("ai-permission-mode-picker");
+    expect(trigger).toHaveTextContent("ai.permissionModeFollow");
+    expect(trigger.title).toContain("ai.permissionModeFollowHint");
+    expect(screen.queryByTestId("ai-permission-mode-capped")).not.toBeInTheDocument();
+
+    // The default mode is selectable on its own: picking it is a choice that overrides the asset.
+    await user.click(trigger);
+    await user.click(screen.getAllByTestId("ai-permission-mode-option")[2]); // allowlist
+    await waitFor(() => expect(trigger).toHaveAttribute("data-mode", "allowlist"));
+
+    await user.click(trigger);
+    await user.click(screen.getAllByTestId("ai-permission-mode-option")[0]); // follow asset
+    await waitFor(() => expect(SetConversationPermissionMode).toHaveBeenLastCalledWith(17, ""));
+    expect(trigger).toHaveAttribute("data-mode", "follow");
   });
 
   it("shows reviewer unconfigured warning and navigates to AI command-review settings on click", async () => {
@@ -239,7 +269,7 @@ describe("PermissionModePicker", () => {
       render(<PermissionModePicker conversationId={16} hostTabId="ai-16" />);
 
       await user.click(screen.getByTestId("ai-permission-mode-picker"));
-      await user.click(screen.getAllByTestId("ai-permission-mode-option")[0]); // ask
+      await user.click(screen.getAllByTestId("ai-permission-mode-option")[1]); // ask
 
       await waitFor(() => {
         expect(toastErrorSpy).toHaveBeenCalledWith(i18n.t("ai.switchPermissionModeFailed"));

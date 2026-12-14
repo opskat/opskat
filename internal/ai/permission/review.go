@@ -154,13 +154,13 @@ func ReviewsCommands(ctx context.Context, assetID int64) bool {
 // resolveEffectiveMode 结合 AI 会话级权限模式与资产/分组显式上限，返回实际生效的执行模式。
 // 未注入会话模式（如 opsctl / MCP / 存量调用）时直接回退到既有 resolvePermissionMode。
 func resolveEffectiveMode(ctx context.Context, assetID int64) string {
-	if sessionMode := aictx.GetSessionPermissionMode(ctx); sessionMode != "" {
+	if sessionMode, _ := aictx.GetSessionPermissionMode(ctx); sessionMode != "" {
 		asset, err := asset_svc.Asset().Get(ctx, assetID)
 		if err != nil {
 			logger.Ctx(ctx).Warn("get asset for effective permission mode", zap.Int64("assetID", assetID), zap.Error(err))
 			return policyent.EffectiveSessionPermissionMode(sessionMode, policyent.PermissionModeDefault)
 		}
-		return policyent.EffectiveSessionPermissionMode(sessionMode, explicitPermissionModeOf(ctx, asset))
+		return effectivePermissionModeOf(ctx, asset)
 	}
 	return resolvePermissionMode(ctx, assetID)
 }
@@ -218,10 +218,16 @@ func explicitPermissionModeOf(ctx context.Context, asset *asset_entity.Asset) st
 
 // effectivePermissionModeOf 是 resolveEffectiveMode 在已经拿到资产时的版本。
 func effectivePermissionModeOf(ctx context.Context, asset *asset_entity.Asset) string {
-	if sessionMode := aictx.GetSessionPermissionMode(ctx); sessionMode != "" {
-		return policyent.EffectiveSessionPermissionMode(sessionMode, explicitPermissionModeOf(ctx, asset))
+	sessionMode, picked := aictx.GetSessionPermissionMode(ctx)
+	if sessionMode == "" {
+		return permissionModeOf(ctx, asset)
 	}
-	return permissionModeOf(ctx, asset)
+	assetMode := explicitPermissionModeOf(ctx, asset)
+	// 用户没给会话选模式：资产或分组设置了模型审核就照它的来。
+	if !picked && reviewedMode(assetMode) {
+		return assetMode
+	}
+	return policyent.EffectiveSessionPermissionMode(sessionMode, assetMode)
 }
 
 // permissionModeOf 是 resolvePermissionMode 在已经拿到资产时的版本。

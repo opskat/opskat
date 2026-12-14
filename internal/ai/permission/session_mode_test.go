@@ -353,3 +353,48 @@ func TestSessionPermissionMode_AllowlistAssistedAndCeilings(t *testing.T) {
 		assert.Empty(t, f.calls)
 	})
 }
+
+// 用户没给会话选权限模式时，资产或分组自己设置的审核模式照常生效；默认会话模式只管没设置的资产。
+func TestUnpickedSessionFollowsAssetMode(t *testing.T) {
+	const writeCmd = "systemctl restart nginx"
+	ctx, mockAsset, groups := setupPolicyTest(t)
+	groups.groups[10] = &group_entity.Group{ID: 10, PermissionMode: policyent.PermissionModeAssisted}
+	const unset, assisted, autopilot, viaGroup, explicitDefault, missing = 1, 2, 3, 4, 5, 999
+	for id, asset := range map[int64]*asset_entity.Asset{
+		unset:           linuxReadOnlySSHAsset(unset, "", 0),
+		assisted:        linuxReadOnlySSHAsset(assisted, policyent.PermissionModeAssisted, 0),
+		autopilot:       linuxReadOnlySSHAsset(autopilot, policyent.PermissionModeAutopilot, 0),
+		viaGroup:        linuxReadOnlySSHAsset(viaGroup, "", 10),
+		explicitDefault: linuxReadOnlySSHAsset(explicitDefault, policyent.PermissionModeDefault, 0),
+	} {
+		mockAsset.EXPECT().Find(gomock.Any(), id).Return(asset, nil).AnyTimes()
+	}
+	mockAsset.EXPECT().Find(gomock.Any(), int64(missing)).Return(nil, errors.New("asset lookup failed")).AnyTimes()
+	check := func(ctx context.Context, id int64, cmd string) aictx.CheckResult {
+		return CheckPermission(ctx, asset_entity.AssetTypeSSH, id, cmd)
+	}
+
+	allowlist := aictx.WithDefaultSessionPermissionMode(ctx, policyent.SessionPermissionModeAllowlist)
+	registerFakeReviewer(t, reviewPass)
+	assert.Equal(t, aictx.SourceAssistedAllow, check(allowlist, assisted, writeCmd).DecisionSource)
+	assert.Equal(t, aictx.SourceAutopilotAllow, check(allowlist, autopilot, writeCmd).DecisionSource)
+	assert.Equal(t, aictx.SourceAssistedAllow, check(allowlist, viaGroup, writeCmd).DecisionSource)
+	for _, id := range []int64{unset, explicitDefault, missing} {
+		assert.Equal(t, aictx.NeedConfirm, check(allowlist, id, writeCmd).Decision, "asset %d", id)
+	}
+
+	registerFakeReviewer(t, reviewReject)
+	assert.Equal(t, aictx.NeedConfirm, check(allowlist, assisted, writeCmd).Decision)
+	assert.Equal(t, aictx.SourceAutopilotDeny, check(allowlist, autopilot, writeCmd).DecisionSource)
+
+	// 默认模式是辅助审批：没设置的资产送审，明确设为默认的仍问人。
+	registerFakeReviewer(t, reviewPass)
+	assistedDefault := aictx.WithDefaultSessionPermissionMode(ctx, policyent.SessionPermissionModeAssisted)
+	assert.Equal(t, aictx.SourceAssistedAllow, check(assistedDefault, unset, writeCmd).DecisionSource)
+	assert.Equal(t, aictx.NeedConfirm, check(assistedDefault, explicitDefault, writeCmd).Decision)
+
+	// 默认模式是每次询问：白名单不直接放行，由资产设置决定这条命令问人还是送审。
+	askDefault := aictx.WithDefaultSessionPermissionMode(ctx, policyent.SessionPermissionModeAsk)
+	assert.Equal(t, aictx.NeedConfirm, check(askDefault, unset, "ls -la").Decision)
+	assert.Equal(t, aictx.SourceAssistedAllow, check(askDefault, assisted, "ls -la").DecisionSource)
+}

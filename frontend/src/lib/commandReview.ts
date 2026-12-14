@@ -13,6 +13,11 @@ export type SessionPermissionMode = "ask" | "allowlist" | "assisted";
 
 export const SESSION_PERMISSION_MODES: readonly SessionPermissionMode[] = ["ask", "allowlist", "assisted"];
 
+/** 会话上选定的权限模式；空字符串表示没选过，跟随资产（见 followedPermissionMode）。 */
+export type SessionPermissionChoice = "" | SessionPermissionMode;
+
+export const SESSION_PERMISSION_CHOICES: readonly SessionPermissionChoice[] = ["", ...SESSION_PERMISSION_MODES];
+
 const VALID_SESSION_PERMISSION_MODES = new Set<string>(SESSION_PERMISSION_MODES);
 
 export function isValidSessionPermissionMode(mode?: string | null): mode is SessionPermissionMode {
@@ -202,6 +207,18 @@ export function effectiveSessionPermissionMode(
     return mode === "assisted" ? "autopilot" : mode;
   }
   return mode === "ask" ? "ask" : "allowlist";
+}
+
+/**
+ * 会话没选权限模式时资产实际按什么执行：资产或分组设置了模型审核就照它的来，其余用默认会话模式
+ * （与后端 permission.effectivePermissionModeOf 保持一致）。
+ */
+export function followedPermissionMode(
+  defaultMode: SessionPermissionMode,
+  assetMode: EffectivePermissionMode | null
+): SessionPermissionMode | "autopilot" {
+  if (assetMode === "assisted" || assetMode === "autopilot") return assetMode;
+  return effectiveSessionPermissionMode(defaultMode, assetMode);
 }
 
 /** 当前会话权限模式是否被资产/分组显式权限上限收紧。 */

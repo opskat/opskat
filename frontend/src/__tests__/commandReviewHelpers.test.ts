@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   effectiveSessionPermissionMode,
+  followedPermissionMode,
   isSessionModeCapped,
   isValidSessionPermissionMode,
   normalizeSessionPermissionMode,
@@ -61,6 +62,21 @@ describe("commandReview session permission mode helpers", () => {
         { ID: 11, ParentID: 10, Name: "b", permissionMode: "" },
       ];
       expect(resolveAssetExplicitPermissionMode({ GroupID: 10, permissionMode: "" }, cyclic)).toBeNull();
+    });
+  });
+
+  describe("followedPermissionMode", () => {
+    it.each<[SessionPermissionMode, EffectivePermissionMode | null, SessionPermissionMode | "autopilot"]>([
+      ["allowlist", null, "allowlist"],
+      ["allowlist", "default", "allowlist"],
+      ["allowlist", "assisted", "assisted"],
+      ["allowlist", "autopilot", "autopilot"],
+      ["assisted", null, "assisted"],
+      ["assisted", "default", "allowlist"],
+      ["ask", "default", "ask"],
+      ["ask", "autopilot", "autopilot"],
+    ])("default %s with asset mode %s runs as %s", (defaultMode, assetMode, expected) => {
+      expect(followedPermissionMode(defaultMode, assetMode)).toBe(expected);
     });
   });
 

@@ -75,7 +75,7 @@ func CheckPermissions(ctx context.Context, reqs []PermissionRequest) []aictx.Che
 // isSessionAskMode 报告当前会话是否处于「每次询问」模式：仅跳过策略白名单自动放行，
 // 拒绝规则（DenyList）与显式会话授权（Grant）仍照常生效。
 func isSessionAskMode(ctx context.Context) bool {
-	sessionMode := aictx.GetSessionPermissionMode(ctx)
+	sessionMode, _ := aictx.GetSessionPermissionMode(ctx)
 	return sessionMode != "" && policyent.NormalizeSessionPermissionMode(sessionMode) == policyent.SessionPermissionModeAsk
 }
 

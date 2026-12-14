@@ -5,6 +5,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/opskat/opskat/internal/ai/aictx"
 	"github.com/opskat/opskat/internal/ai/runner"
 	"github.com/opskat/opskat/internal/bootstrap"
 	"github.com/opskat/opskat/internal/model/entity/ai_provider_entity"
@@ -322,6 +323,7 @@ func TestAI_SetConversationPermissionMode(t *testing.T) {
 
 	t.Run("合法会话权限模式均能落盘", func(t *testing.T) {
 		for _, mode := range []string{
+			"", // 改回跟随资产
 			policy.SessionPermissionModeAsk,
 			policy.SessionPermissionModeAllowlist,
 			policy.SessionPermissionModeAssisted,
@@ -341,7 +343,7 @@ func TestAI_SetConversationPermissionMode(t *testing.T) {
 		// 不设置 EXPECT：任何写库调用都会触发失败。
 		conversation_repo.RegisterConversation(mock_conversation_repo.NewMockConversationRepo(ctrl))
 
-		for _, bad := range []string{"", "default", "autopilot", "auto", "read_only", "yolo"} {
+		for _, bad := range []string{"default", "autopilot", "auto", "read_only", "yolo"} {
 			assert.Error(t, newAI().SetConversationPermissionMode(10, bad), "bad=%q", bad)
 		}
 		ctrl.Finish()
@@ -361,33 +363,30 @@ func TestAI_SetConversationPermissionMode(t *testing.T) {
 	})
 }
 
-func TestResolveSessionPermissionMode(t *testing.T) {
-	// 会话已有权限模式优先
-	assert.Equal(t, policy.SessionPermissionModeAssisted, resolveSessionPermissionMode(
-		&conversation_entity.Conversation{PermissionMode: policy.SessionPermissionModeAssisted},
-		runner.AIContext{PermissionMode: policy.SessionPermissionModeAsk},
-	))
-
-	// 会话落盘了非法旧值时 fail-closed 归一为 allowlist
-	assert.Equal(t, policy.SessionPermissionModeAllowlist, resolveSessionPermissionMode(
-		&conversation_entity.Conversation{PermissionMode: "bogus"},
-		runner.AIContext{PermissionMode: policy.SessionPermissionModeAssisted},
-	))
-
-	// 老会话 PermissionMode 为空时采用前端传入的合法模式
-	assert.Equal(t, policy.SessionPermissionModeAssisted, resolveSessionPermissionMode(
-		&conversation_entity.Conversation{PermissionMode: ""},
-		runner.AIContext{PermissionMode: policy.SessionPermissionModeAssisted},
-	))
-
-	// 会话与 aiCtx 都未提供合法模式时回退设置里的全局默认
+func TestWithConversationPermissionMode(t *testing.T) {
 	_, err := bootstrap.LoadConfig(t.TempDir())
 	require.NoError(t, err)
 	require.NoError(t, bootstrap.UpdateConfig(func(c *bootstrap.AppConfig) {
 		c.DefaultAIPermissionMode = policy.SessionPermissionModeAsk
 	}))
-	assert.Equal(t, policy.SessionPermissionModeAsk, resolveSessionPermissionMode(
-		&conversation_entity.Conversation{},
-		runner.AIContext{PermissionMode: "invalid"},
-	))
+
+	mode, picked := aictx.GetSessionPermissionMode(withConversationPermissionMode(context.Background(), nil))
+	assert.Equal(t, policy.SessionPermissionModeAsk, mode)
+	assert.True(t, picked)
+
+	for _, tc := range []struct {
+		name, stored, mode string
+		picked             bool
+	}{
+		{"用户选了就用会话自己的", policy.SessionPermissionModeAssisted, policy.SessionPermissionModeAssisted, true},
+		{"非法旧值按规则放行，不因资产设置放宽", "bogus", policy.SessionPermissionModeAllowlist, true},
+		{"没选过用设置里的默认，并标为未选", "", policy.SessionPermissionModeAsk, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := withConversationPermissionMode(context.Background(), &conversation_entity.Conversation{PermissionMode: tc.stored})
+			mode, picked := aictx.GetSessionPermissionMode(ctx)
+			assert.Equal(t, tc.mode, mode)
+			assert.Equal(t, tc.picked, picked)
+		})
+	}
 }
