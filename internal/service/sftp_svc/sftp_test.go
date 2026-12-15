@@ -71,7 +71,7 @@ func TestListDirPopulatesMode(t *testing.T) {
 	t.Cleanup(func() {
 		require.NoError(t, client.Close())
 		require.NoError(t, server.Close())
-		<-serverDone
+		require.NoError(t, <-serverDone)
 	})
 
 	service := NewService(nil)
