@@ -2891,7 +2891,7 @@
     },
     "permission": {
       "title": "权限与属主",
-      "matrix": "Linux 权限矩阵",
+      "matrix": "权限矩阵",
       "read": "读",
       "write": "写",
       "execute": "执行",

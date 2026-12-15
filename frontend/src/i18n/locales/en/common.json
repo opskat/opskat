@@ -2891,7 +2891,7 @@
     },
     "permission": {
       "title": "Permission & Ownership",
-      "matrix": "Linux Permission Matrix",
+      "matrix": "Permission matrix",
       "read": "Read",
       "write": "Write",
       "execute": "Execute",
