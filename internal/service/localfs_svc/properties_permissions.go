@@ -40,8 +40,12 @@ func (s *Service) Properties(ctx context.Context, path string) (FileProperties, 
 	return props, nil
 }
 
+func contextDone(ctx context.Context) bool {
+	return ctx != nil && ctx.Err() != nil
+}
+
 func countLocalDir(ctx context.Context, dir string, limit int64) (int64, int64, bool, error) {
-	if ctx != nil && ctx.Err() != nil {
+	if contextDone(ctx) {
 		return 0, 0, true, nil
 	}
 	entries, err := os.ReadDir(dir)
@@ -51,7 +55,7 @@ func countLocalDir(ctx context.Context, dir string, limit int64) (int64, int64, 
 	var count int64
 	var size int64
 	for _, entry := range entries {
-		if ctx != nil && ctx.Err() != nil {
+		if contextDone(ctx) {
 			return count, size, true, nil
 		}
 		count++

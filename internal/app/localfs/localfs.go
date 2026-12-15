@@ -138,6 +138,11 @@ func (l *LocalFS) Capabilities() localfs_svc.Capabilities {
 	return l.service.Capabilities()
 }
 
+// HomeDir 返回本机用户主目录；供前端文件传输标签页确定起始目录与「主目录」按钮。
+func (l *LocalFS) HomeDir() (string, error) {
+	return l.service.HomeDir()
+}
+
 // Trash 将一组本机路径移入系统废纸篓/回收站，逐项返回结果；单项失败不中断其它项。
 func (l *LocalFS) Trash(paths []string) []localfs_svc.TrashItemResult {
 	results := make([]localfs_svc.TrashItemResult, 0, len(paths))

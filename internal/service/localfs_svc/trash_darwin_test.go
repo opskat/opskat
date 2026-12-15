@@ -26,7 +26,7 @@ func TestDarwinTrashMovesToSystemTrash(t *testing.T) {
 	_, err = os.Lstat(file)
 	assert.True(t, os.IsNotExist(err), "原路径移入废纸篓后不应再存在")
 
-	data, err := os.ReadFile(trashedPath)
+	data, err := os.ReadFile(filepath.Clean(trashedPath))
 	require.NoError(t, err, "返回的废纸篓路径必须存在")
 	assert.Equal(t, "darwin-trash", string(data))
 }
@@ -52,7 +52,7 @@ func TestDarwinTrashBatchReportsPerItemResults(t *testing.T) {
 	if home, err := os.UserHomeDir(); err == nil {
 		matches, _ := filepath.Glob(filepath.Join(home, ".Trash", "opskat-batch-trash-test*.txt"))
 		for _, m := range matches {
-			if data, readErr := os.ReadFile(m); readErr == nil && string(data) == "opskat-batch-ok" {
+			if data, readErr := os.ReadFile(filepath.Clean(m)); readErr == nil && string(data) == "opskat-batch-ok" {
 				_ = os.Remove(m)
 			}
 		}

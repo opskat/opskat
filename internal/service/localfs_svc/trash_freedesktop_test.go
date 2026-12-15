@@ -27,12 +27,12 @@ func TestFreedesktopTrashFileAndDirAndInfo(t *testing.T) {
 	_, err = os.Lstat(file)
 	assert.True(t, os.IsNotExist(err), "原文件移入废纸篓后不应再存在")
 	assert.Equal(t, filepath.Join(xdg, "Trash", "files", "hello 世界.txt"), trashedFile)
-	gotData, err := os.ReadFile(trashedFile)
+	gotData, err := os.ReadFile(filepath.Clean(trashedFile))
 	require.NoError(t, err)
 	assert.Equal(t, "payload", string(gotData))
 
 	infoPath := filepath.Join(xdg, "Trash", "info", "hello 世界.txt.trashinfo")
-	infoRaw, err := os.ReadFile(infoPath)
+	infoRaw, err := os.ReadFile(filepath.Clean(infoPath))
 	require.NoError(t, err)
 	infoText := string(infoRaw)
 	assert.True(t, strings.HasPrefix(infoText, "[Trash Info]\n"))
@@ -58,7 +58,7 @@ func TestFreedesktopTrashFileAndDirAndInfo(t *testing.T) {
 	require.NoError(t, err)
 	_, err = os.Lstat(dir)
 	assert.True(t, os.IsNotExist(err))
-	nestedData, err := os.ReadFile(filepath.Join(trashedDir, "sub", "nested.txt"))
+	nestedData, err := os.ReadFile(filepath.Clean(filepath.Join(trashedDir, "sub", "nested.txt")))
 	require.NoError(t, err)
 	assert.Equal(t, "deep", string(nestedData))
 	_, err = os.Stat(filepath.Join(xdg, "Trash", "info", "mydir.trashinfo"))
@@ -117,7 +117,7 @@ func TestFreedesktopTrashUnavailableVolumeKeepsOriginalFile(t *testing.T) {
 
 	_, err := trashFreedesktop(target)
 	require.Error(t, err)
-	data, err := os.ReadFile(target)
+	data, err := os.ReadFile(filepath.Clean(target))
 	require.NoError(t, err, "移入废纸篓失败后原文件必须保持原状")
 	assert.Equal(t, "precious", string(data))
 
@@ -147,7 +147,7 @@ func TestFreedesktopTrashUnavailableVolumeKeepsOriginalFile(t *testing.T) {
 	}
 	_, err = trashFreedesktopWithEnv(volFile, env)
 	require.Error(t, err)
-	data, err = os.ReadFile(volFile)
+	data, err = os.ReadFile(filepath.Clean(volFile))
 	require.NoError(t, err, "目标卷不可用时绝不能删除原文件")
 	assert.Equal(t, "keep-me", string(data))
 }
@@ -180,7 +180,7 @@ func TestFreedesktopTrashOtherVolumeTopdirMethods(t *testing.T) {
 	trashed1, err := trashFreedesktopWithEnv(f1, env)
 	require.NoError(t, err)
 	assert.Equal(t, filepath.Join(mount, ".Trash", "501", "files", "a.txt"), trashed1)
-	info1, err := os.ReadFile(filepath.Join(mount, ".Trash", "501", "info", "a.txt.trashinfo"))
+	info1, err := os.ReadFile(filepath.Clean(filepath.Join(mount, ".Trash", "501", "info", "a.txt.trashinfo")))
 	require.NoError(t, err)
 	assert.Contains(t, string(info1), "Path=docs/a.txt\n", "非主卷 trashinfo Path 应相对 topdir")
 

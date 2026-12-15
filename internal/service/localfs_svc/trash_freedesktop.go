@@ -131,7 +131,7 @@ func trashFreedesktopWithEnv(path string, env freedesktopEnv) (string, error) {
 			return "", fmt.Errorf("检查废纸篓目标失败: %w", err)
 		}
 
-		f, err := os.OpenFile(infoPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		f, err := os.OpenFile(filepath.Clean(infoPath), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 		if err != nil {
 			if errors.Is(err, os.ErrExist) {
 				continue

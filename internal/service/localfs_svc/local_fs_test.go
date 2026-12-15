@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -54,10 +55,10 @@ func TestMkdirCreateFileAndRenameConflict(t *testing.T) {
 
 	err = service.Rename(oldPath, taken)
 	require.Error(t, err, "新名已存在时必须报错")
-	data, err := os.ReadFile(oldPath)
+	data, err := os.ReadFile(filepath.Clean(oldPath))
 	require.NoError(t, err)
 	assert.Equal(t, "olddata", string(data), "冲突后保持原名与原内容")
-	data, err = os.ReadFile(taken)
+	data, err = os.ReadFile(filepath.Clean(taken))
 	require.NoError(t, err)
 	assert.Equal(t, "taken", string(data), "已存在的目标不得被覆盖")
 
@@ -65,7 +66,7 @@ func TestMkdirCreateFileAndRenameConflict(t *testing.T) {
 	require.NoError(t, service.Rename(oldPath, renamed))
 	_, err = os.Stat(oldPath)
 	assert.True(t, os.IsNotExist(err))
-	data, err = os.ReadFile(renamed)
+	data, err = os.ReadFile(filepath.Clean(renamed))
 	require.NoError(t, err)
 	assert.Equal(t, "olddata", string(data))
 }
@@ -78,7 +79,7 @@ func TestCopyAndMoveFilesAndDirectories(t *testing.T) {
 	dstFile := filepath.Join(root, "dst.txt")
 	require.NoError(t, os.WriteFile(srcFile, []byte("payload"), 0o600))
 	require.NoError(t, service.Copy(srcFile, dstFile))
-	data, err := os.ReadFile(dstFile)
+	data, err := os.ReadFile(filepath.Clean(dstFile))
 	require.NoError(t, err)
 	assert.Equal(t, "payload", string(data))
 	info, err := os.Stat(dstFile)
@@ -91,13 +92,13 @@ func TestCopyAndMoveFilesAndDirectories(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(srcDir, "sub", "nested.txt"), []byte("nested"), 0o600))
 	dstDir := filepath.Join(root, "dstdir")
 	require.NoError(t, service.Copy(srcDir, dstDir))
-	data, err = os.ReadFile(filepath.Join(dstDir, "sub", "nested.txt"))
+	data, err = os.ReadFile(filepath.Clean(filepath.Join(dstDir, "sub", "nested.txt")))
 	require.NoError(t, err)
 	assert.Equal(t, "nested", string(data))
 
 	// 复制文件到自身或把目录复制进自己的子树都必须报错，且不能截断源。
 	assert.Error(t, service.Copy(srcFile, srcFile))
-	data, err = os.ReadFile(srcFile)
+	data, err = os.ReadFile(filepath.Clean(srcFile))
 	require.NoError(t, err)
 	assert.Equal(t, "payload", string(data))
 	assert.Error(t, service.Copy(srcDir, filepath.Join(srcDir, "child")))
@@ -108,7 +109,7 @@ func TestCopyAndMoveFilesAndDirectories(t *testing.T) {
 	require.NoError(t, service.Move(moveSrc, moveDst))
 	_, err = os.Stat(moveSrc)
 	assert.True(t, os.IsNotExist(err))
-	data, err = os.ReadFile(moveDst)
+	data, err = os.ReadFile(filepath.Clean(moveDst))
 	require.NoError(t, err)
 	assert.Equal(t, "mv", string(data))
 
@@ -119,7 +120,7 @@ func TestCopyAndMoveFilesAndDirectories(t *testing.T) {
 	require.NoError(t, service.Move(moveDirSrc, moveDirDst))
 	_, err = os.Stat(moveDirSrc)
 	assert.True(t, os.IsNotExist(err))
-	data, err = os.ReadFile(filepath.Join(moveDirDst, "child.txt"))
+	data, err = os.ReadFile(filepath.Clean(filepath.Join(moveDirDst, "child.txt")))
 	require.NoError(t, err)
 	assert.Equal(t, "c", string(data))
 }
@@ -178,6 +179,19 @@ func TestStatTargetDoesNotOfferKeepBothNameItCouldNotCheck(t *testing.T) {
 	assert.True(t, got.Exists)
 	assert.Empty(t, got.KeepBothPath)
 	assert.NotEmpty(t, got.Error)
+}
+
+func TestHomeDirReturnsUserHome(t *testing.T) {
+	homeKey := "HOME"
+	if runtime.GOOS == "windows" {
+		homeKey = "USERPROFILE"
+	}
+	home := t.TempDir()
+	t.Setenv(homeKey, home)
+
+	got, err := New().HomeDir()
+	require.NoError(t, err)
+	assert.Equal(t, home, got)
 }
 
 func TestPropertiesAggregatesDirectory(t *testing.T) {

@@ -76,6 +76,11 @@ func (s *Service) Capabilities() Capabilities {
 	return Capabilities{Permissions: permissionsSupported()}
 }
 
+// HomeDir 返回当前用户主目录；无法确定时照实上抛错误。
+func (s *Service) HomeDir() (string, error) {
+	return os.UserHomeDir()
+}
+
 // ListDir 列出目录内容：目录在前、文件在后，各自按名称排序。
 // Windows 根层（传入 `\` 或 `/`）列出各盘符。
 func (s *Service) ListDir(dirPath string) ([]FileEntry, error) {
@@ -130,7 +135,7 @@ func (s *Service) Mkdir(path string) error {
 
 // CreateFile 创建空文件；目标已存在时失败，不覆盖已有内容。
 func (s *Service) CreateFile(path string) error {
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	file, err := os.OpenFile(filepath.Clean(path), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
 	if err != nil {
 		return fmt.Errorf("新建文件失败: %w", err)
 	}
@@ -249,12 +254,12 @@ func copyPath(srcPath, dstPath string) error {
 		return os.Chmod(dstPath, srcInfo.Mode())
 	}
 
-	in, err := os.Open(srcPath)
+	in, err := os.Open(filepath.Clean(srcPath))
 	if err != nil {
 		return err
 	}
 	defer func() { _ = in.Close() }()
-	out, err := os.OpenFile(dstPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, srcInfo.Mode().Perm())
+	out, err := os.OpenFile(filepath.Clean(dstPath), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, srcInfo.Mode().Perm())
 	if err != nil {
 		return err
 	}

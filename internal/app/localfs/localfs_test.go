@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -17,6 +18,23 @@ func newTestLocalFS(t *testing.T) *LocalFS {
 	b := New(context.Background())
 	b.Startup(context.Background())
 	return b
+}
+
+func TestLocalFSHomeDirReturnsUserHome(t *testing.T) {
+	homeKey := "HOME"
+	if runtime.GOOS == "windows" {
+		homeKey = "USERPROFILE"
+	}
+	home := t.TempDir()
+	t.Setenv(homeKey, home)
+
+	got, err := newTestLocalFS(t).HomeDir()
+	require.NoError(t, err)
+	assert.Equal(t, home, got)
+
+	t.Setenv(homeKey, "")
+	_, err = newTestLocalFS(t).HomeDir()
+	require.Error(t, err, "主目录不可用时必须上抛错误，不能兜底")
 }
 
 func TestLocalFSRejectsNonAbsolutePathsAtBoundary(t *testing.T) {
@@ -95,7 +113,7 @@ func TestLocalFSFileOperationsThroughBinder(t *testing.T) {
 	require.NoError(t, b.Copy(renamed, copied))
 	moved := filepath.Join(dir, "c.txt")
 	require.NoError(t, b.Move(copied, moved))
-	data, err := os.ReadFile(moved)
+	data, err := os.ReadFile(filepath.Clean(moved))
 	require.NoError(t, err)
 	assert.Equal(t, "hello", string(data))
 
