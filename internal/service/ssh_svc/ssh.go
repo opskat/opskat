@@ -643,6 +643,29 @@ func (m *Manager) NewSessionFrom(existingSessionID string, cols, rows int,
 	return sess.ID, nil
 }
 
+// NewSFTPSessionFrom 在已有会话的共享连接上注册一个无 PTY、只走 SFTP 的会话。
+// 与 NewSessionFrom 一样先 acquire 共享连接引用，因此关闭原会话不会断开底层连接；
+// 返回的会话 ID 可直接交给 SFTP 服务使用，关闭时走普通 Disconnect 释放引用。
+func (m *Manager) NewSFTPSessionFrom(existingSessionID string, onClosed func(string)) (string, error) {
+	existing, ok := m.GetSession(existingSessionID)
+	if !ok {
+		return "", fmt.Errorf("会话不存在: %s", existingSessionID)
+	}
+	if existing.IsClosed() {
+		return "", fmt.Errorf("会话已关闭: %s", existingSessionID)
+	}
+
+	existing.shared.acquire()
+	sessionID := m.nextSessionID()
+	m.sessions.Store(sessionID, &Session{
+		ID:       sessionID,
+		AssetID:  existing.AssetID,
+		shared:   existing.shared,
+		onClosed: onClosed,
+	})
+	return sessionID, nil
+}
+
 // dial 建立到目标的网络连接，支持代理和跳板机链
 func (m *Manager) dial(cfg ConnectConfig, sshConfig *ssh.ClientConfig, targetAddr string) (*ssh.Client, []io.Closer, error) {
 	ctx := connectCtx(cfg)
@@ -1230,6 +1253,30 @@ func (m *Manager) ListActiveSessionIDsByAsset(assetID int64) []string {
 	})
 	sort.Strings(ids)
 	return ids
+}
+
+// FindInteractiveSessionByAsset 返回指定资产一个已连接、未关闭的交互终端会话 ID。
+// SFTP-only（非交互式）会话与已关闭会话不参与复用。
+func (m *Manager) FindInteractiveSessionByAsset(assetID int64) (string, bool) {
+	if assetID <= 0 {
+		return "", false
+	}
+	ids := make([]string, 0, 4)
+	m.sessions.Range(func(key, value any) bool {
+		sess, ok := value.(*Session)
+		if !ok || sess == nil || sess.AssetID != assetID || !sess.interactive || sess.IsClosed() {
+			return true
+		}
+		if id, ok := key.(string); ok && id != "" {
+			ids = append(ids, id)
+		}
+		return true
+	})
+	if len(ids) == 0 {
+		return "", false
+	}
+	sort.Strings(ids)
+	return ids[0], true
 }
 
 // GetSessionSyncState 获取会话目录同步状态。

@@ -129,8 +129,57 @@ func (s *SSH) ConnectSSH(req SSHConnectRequest) (string, error) {
 	return sessionID, nil
 }
 
+// TransferSessionInfo 文件传输标签页打开 SSH 会话后的信息。
+// Reused 为真表示复用了该资产已连接终端的共享 SSH 连接。
+type TransferSessionInfo struct {
+	SessionID string `json:"sessionId"`
+	Reused    bool   `json:"reused"`
+}
+
+// OpenTransferSession 为文件传输标签页打开一个只走 SFTP、不开 PTY 的 SSH 会话：
+// 该资产有已连接且未关闭的交互终端时，在其共享连接上注册新会话并持有一份引用；
+// 否则独立建立一条只走 SFTP 的连接。关闭沿用 DisconnectSSH。
+func (s *SSH) OpenTransferSession(assetID int64) (TransferSessionInfo, error) {
+	ctx := s.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	logger.Ctx(ctx).Info("ssh transfer session open start", zap.Int64("assetID", assetID))
+
+	if terminalID, ok := s.manager.FindInteractiveSessionByAsset(assetID); ok {
+		sessionID, err := s.manager.NewSFTPSessionFrom(terminalID, func(sid string) {
+			s.emit("ssh:closed:"+sid, nil)
+		})
+		if err != nil {
+			logger.Ctx(ctx).Error("ssh transfer session open failed",
+				zap.Int64("assetID", assetID), zap.Bool("reused", true), zap.Error(err))
+			return TransferSessionInfo{}, err
+		}
+		logger.Ctx(ctx).Info("ssh transfer session open end",
+			zap.Int64("assetID", assetID), zap.String("sessionID", sessionID), zap.Bool("reused", true))
+		return TransferSessionInfo{SessionID: sessionID, Reused: true}, nil
+	}
+
+	sessionID, err := s.connectSFTPSession(assetID)
+	if err != nil {
+		logger.Ctx(ctx).Error("ssh transfer session open failed",
+			zap.Int64("assetID", assetID), zap.Bool("reused", false), zap.Error(err))
+		return TransferSessionInfo{}, err
+	}
+	logger.Ctx(ctx).Info("ssh transfer session open end",
+		zap.Int64("assetID", assetID), zap.String("sessionID", sessionID), zap.Bool("reused", false))
+	return TransferSessionInfo{SessionID: sessionID}, nil
+}
+
 // OpenSFTPSession 建立一个无终端 PTY 的 SSH 会话，用于文件管理器。
 func (s *SSH) OpenSFTPSession(assetID int64) (string, error) {
+	return s.connectSFTPSession(assetID)
+}
+
+// connectSFTPSession 独立建立一条只走 SFTP、不开 PTY 的 SSH 会话。
+// 凭据解析、Agent/MFA 与跳板/代理路径与终端连接保持一致，供 OpenSFTPSession 与
+// 传输标签页的独立连接共用。
+func (s *SSH) connectSFTPSession(assetID int64) (string, error) {
 	sshCfg, password, key, passphrase, jumpHosts, proxyChain, err := credential_resolver.Default().ResolveSSHConnectConfig(
 		i18n.Ctx(s.ctx, s.lang.Lang()), assetID,
 	)
@@ -153,7 +202,7 @@ func (s *SSH) OpenSFTPSession(assetID int64) (string, error) {
 		HostKeyVerifyFunc:        ssh_svc.AutoTrustFirstRejectChangeVerifyFunc(),
 		KeepAliveIntervalSeconds: sshCfg.KeepAliveIntervalSeconds,
 		OnClosed: func(sid string) {
-			wailsRuntime.EventsEmit(s.ctx, "ssh:closed:"+sid, nil)
+			s.emit("ssh:closed:"+sid, nil)
 		},
 	}
 	agentCfg, err := credential_resolver.Default().ResolveAgentAuthConfig(sshCfg)
@@ -616,8 +665,10 @@ func (s *SSH) SplitSSH(existingSessionID string, cols, rows int) (string, error)
 	)
 }
 
-// DisconnectSSH 断开 SSH 连接
+// DisconnectSSH 断开 SSH 连接，并释放挂在该会话 ID 上的 SFTP 客户端。
+// 复用会话关闭时只释放它持有的共享连接引用，原终端连接不受影响。
 func (s *SSH) DisconnectSSH(sessionID string) {
+	s.sftp.CleanupSession(sessionID)
 	s.manager.Disconnect(sessionID)
 }
 
