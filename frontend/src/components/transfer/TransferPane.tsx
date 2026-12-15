@@ -973,6 +973,10 @@ export function TransferPane({
                   source={source}
                   sessionId={runtime.sessionId}
                   currentDir={runtime.dir}
+                  ready={
+                    runtime.connectionStatus === "connected" &&
+                    (Boolean(runtime.dir) || (!runtime.loading && runtime.error === null && runtime.entries.length > 0))
+                  }
                   onNavigate={(dir) => void navigateSide(tabId, side, dir)}
                   dropHighlightDir={dropHighlightDir}
                   onDragOverDir={handleDragOverDir}

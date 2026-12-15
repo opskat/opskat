@@ -398,4 +398,202 @@ describe("TransferTabPanel", () => {
     fireEvent.keyDown(root, { key: "Tab" });
     expect(leftPane).toHaveAttribute("data-active-side", "true");
   });
+
+  it("expands ancestors, highlights current node, and scrolls into view when navigating to a deep directory", async () => {
+    const prevScrollIntoView = HTMLElement.prototype.scrollIntoView;
+    const scrollIntoView = vi.fn();
+    HTMLElement.prototype.scrollIntoView = scrollIntoView;
+
+    try {
+      vi.mocked(ListDir).mockImplementation(async (dir: string) => {
+        if (dir === "/") {
+          return [
+            localfs_svc.FileEntry.createFrom({ name: "Users", size: 0, isDir: true, modTime: 1 }),
+            localfs_svc.FileEntry.createFrom({ name: "tmp", size: 0, isDir: true, modTime: 1 }),
+          ];
+        }
+        if (dir === "/Users") {
+          return [localfs_svc.FileEntry.createFrom({ name: "demo", size: 0, isDir: true, modTime: 1 })];
+        }
+        if (dir === "/Users/demo") {
+          return [localfs_svc.FileEntry.createFrom({ name: "docs", size: 0, isDir: true, modTime: 1 })];
+        }
+        if (dir === "/tmp") {
+          return [localfs_svc.FileEntry.createFrom({ name: "xfer-verify", size: 0, isDir: true, modTime: 1 })];
+        }
+        if (dir === "/tmp/xfer-verify") {
+          return [localfs_svc.FileEntry.createFrom({ name: "proj", size: 0, isDir: true, modTime: 1 })];
+        }
+        if (dir === "/tmp/xfer-verify/proj") {
+          return [localfs_svc.FileEntry.createFrom({ name: "main.go", size: 120, isDir: false, modTime: 1 })];
+        }
+        return [];
+      });
+
+      const tabId = openTransferTab({ assetId: 1, assetName: "web-01" })!;
+      render(<TransferTabPanel tabId={tabId} isActive={true} />);
+
+      const leftPane = screen.getByTestId("transfer-pane-left");
+      const leftTree = within(leftPane).getByTestId("transfer-folder-tree");
+
+      // 初始进入 /Users/demo 时，树已展开 / -> /Users 并高亮 /Users/demo
+      await waitFor(() => {
+        const demoNode = leftTree.querySelector<HTMLElement>('[data-tree-path="/Users/demo"]');
+        expect(demoNode).not.toBeNull();
+        expect(demoNode).toHaveAttribute("aria-selected", "true");
+      });
+
+      scrollIntoView.mockClear();
+
+      // 通过路径栏跳转到深层目录 /tmp/xfer-verify/proj
+      const pathInput = within(leftPane).getByTestId("transfer-path-input");
+      fireEvent.focus(pathInput);
+      fireEvent.change(pathInput, { target: { value: "/tmp/xfer-verify/proj" } });
+      fireEvent.keyDown(pathInput, { key: "Enter" });
+
+      await waitFor(() => {
+        expect(within(leftPane).getByText("main.go")).toBeInTheDocument();
+        const tmpNode = leftTree.querySelector<HTMLElement>('[data-tree-path="/tmp"]');
+        const verifyNode = leftTree.querySelector<HTMLElement>('[data-tree-path="/tmp/xfer-verify"]');
+        const projNode = leftTree.querySelector<HTMLElement>('[data-tree-path="/tmp/xfer-verify/proj"]');
+        expect(tmpNode).toHaveAttribute("aria-expanded", "true");
+        expect(verifyNode).toHaveAttribute("aria-expanded", "true");
+        expect(projNode).toHaveAttribute("aria-selected", "true");
+        expect(scrollIntoView).toHaveBeenCalledWith({ block: "nearest" });
+      });
+    } finally {
+      HTMLElement.prototype.scrollIntoView = prevScrollIntoView;
+    }
+  });
+
+  it("reveals and highlights the new starting directory after switching source", async () => {
+    vi.mocked(SFTPListDir).mockImplementation(async (sid: string, dir: string) => {
+      if (sid === "xfer-ssh-1") {
+        if (dir === "/") return [sftp_svc.FileEntry.createFrom({ name: "home", size: 0, isDir: true, modTime: 1 })];
+        if (dir === "/home")
+          return [sftp_svc.FileEntry.createFrom({ name: "deploy", size: 0, isDir: true, modTime: 1 })];
+        if (dir === "/home/deploy") {
+          return [sftp_svc.FileEntry.createFrom({ name: "app.conf", size: 2048, isDir: false, modTime: 1 })];
+        }
+        return [];
+      }
+      if (sid === "xfer-ssh-2") {
+        if (dir === "/") return [sftp_svc.FileEntry.createFrom({ name: "srv", size: 0, isDir: true, modTime: 1 })];
+        if (dir === "/srv") return [sftp_svc.FileEntry.createFrom({ name: "app", size: 0, isDir: true, modTime: 1 })];
+        if (dir === "/srv/app") {
+          return [sftp_svc.FileEntry.createFrom({ name: "current", size: 0, isDir: true, modTime: 1 })];
+        }
+        if (dir === "/srv/app/current") {
+          return [sftp_svc.FileEntry.createFrom({ name: "server.bin", size: 1024, isDir: false, modTime: 1 })];
+        }
+        return [];
+      }
+      return [];
+    });
+
+    const tabId = openTransferTab({ assetId: 1, assetName: "web-01" })!;
+    render(<TransferTabPanel tabId={tabId} isActive={true} />);
+
+    const rightPane = screen.getByTestId("transfer-pane-right");
+    const rightTree = within(rightPane).getByTestId("transfer-folder-tree");
+
+    await waitFor(() => {
+      const deployNode = rightTree.querySelector<HTMLElement>('[data-tree-path="/home/deploy"]');
+      expect(deployNode).not.toBeNull();
+      expect(deployNode).toHaveAttribute("aria-selected", "true");
+    });
+
+    // 切换右侧来源到 web-02（起始目录 /srv/app/current）
+    vi.mocked(OpenTransferSession).mockResolvedValueOnce(
+      ssh.TransferSessionInfo.createFrom({ sessionId: "xfer-ssh-2", reused: false })
+    );
+    vi.mocked(SFTPGetwd).mockResolvedValueOnce("/srv/app/current");
+
+    fireEvent.click(within(rightPane).getByTestId("source-switcher-trigger"));
+    fireEvent.click(within(screen.getByTestId("source-switcher-menu")).getByTestId("source-option-ssh-2"));
+
+    await waitFor(() => {
+      expect(within(rightPane).getByText("server.bin")).toBeInTheDocument();
+      const srvNode = rightTree.querySelector<HTMLElement>('[data-tree-path="/srv"]');
+      const appNode = rightTree.querySelector<HTMLElement>('[data-tree-path="/srv/app"]');
+      const currentNode = rightTree.querySelector<HTMLElement>('[data-tree-path="/srv/app/current"]');
+      expect(srvNode).toHaveAttribute("aria-expanded", "true");
+      expect(appNode).toHaveAttribute("aria-expanded", "true");
+      expect(currentNode).toHaveAttribute("aria-selected", "true");
+      // 旧来源的节点已清空
+      expect(rightTree.querySelector('[data-tree-path="/home/deploy"]')).toBeNull();
+    });
+  });
+
+  it("reveals and highlights OSS bucket and nested prefix path /bucket/a/b in the tree", async () => {
+    vi.mocked(OSSListBuckets).mockResolvedValue([
+      oss_svc.BucketItem.createFrom({ name: "bucket", creationDate: 1700000000 }),
+    ]);
+    vi.mocked(OSSListObjects).mockImplementation(async (req) => {
+      if (req.bucket === "bucket" && req.prefix === "") {
+        return oss_svc.ListObjectsResult.createFrom({
+          prefixes: ["a/"],
+          objects: [],
+          nextContinuationToken: "",
+          isTruncated: false,
+        });
+      }
+      if (req.bucket === "bucket" && req.prefix === "a/") {
+        return oss_svc.ListObjectsResult.createFrom({
+          prefixes: ["a/b/"],
+          objects: [],
+          nextContinuationToken: "",
+          isTruncated: false,
+        });
+      }
+      if (req.bucket === "bucket" && req.prefix === "a/b/") {
+        return oss_svc.ListObjectsResult.createFrom({
+          prefixes: [],
+          objects: [
+            oss_svc.ObjectItem.createFrom({
+              key: "a/b/data.json",
+              size: 64,
+              lastModified: 1700000500,
+              storageClass: "STANDARD",
+              isPrefix: false,
+            }),
+          ],
+          nextContinuationToken: "",
+          isTruncated: false,
+        });
+      }
+      return oss_svc.ListObjectsResult.createFrom({
+        prefixes: [],
+        objects: [],
+        nextContinuationToken: "",
+        isTruncated: false,
+      });
+    });
+
+    const tabId = openTransferTab({ assetId: 3, assetName: "oss-prod" })!;
+    render(<TransferTabPanel tabId={tabId} isActive={true} />);
+
+    const rightPane = screen.getByTestId("transfer-pane-right");
+    const rightTree = within(rightPane).getByTestId("transfer-folder-tree");
+
+    await waitFor(() => {
+      expect(within(rightTree).getByText("bucket")).toBeInTheDocument();
+    });
+
+    // 通过路径栏直接跳转到 /bucket/a/b
+    const pathInput = within(rightPane).getByTestId("transfer-path-input");
+    fireEvent.focus(pathInput);
+    fireEvent.change(pathInput, { target: { value: "/bucket/a/b" } });
+    fireEvent.keyDown(pathInput, { key: "Enter" });
+
+    await waitFor(() => {
+      expect(within(rightPane).getByText("data.json")).toBeInTheDocument();
+      const bucketNode = rightTree.querySelector<HTMLElement>('[data-tree-path="/bucket"]');
+      const aNode = rightTree.querySelector<HTMLElement>('[data-tree-path="/bucket/a"]');
+      const bNode = rightTree.querySelector<HTMLElement>('[data-tree-path="/bucket/a/b"]');
+      expect(bucketNode).toHaveAttribute("aria-expanded", "true");
+      expect(aNode).toHaveAttribute("aria-expanded", "true");
+      expect(bNode).toHaveAttribute("aria-selected", "true");
+    });
+  });
 });
