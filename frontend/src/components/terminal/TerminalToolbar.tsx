@@ -1,9 +1,13 @@
 import { useCallback, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Activity, FolderOpen, Folder, FileCode } from "lucide-react";
+import { Activity, ArrowLeftRight, FolderOpen, Folder, FileCode } from "lucide-react";
 import { Button } from "@opskat/ui";
+import { useAssetStore } from "@/stores/assetStore";
 import { useSFTPStore } from "@/stores/sftpStore";
+import { useTabStore } from "@/stores/tabStore";
 import { useTerminalStore, TRANSPORTS } from "@/stores/terminalStore";
+import { openTransferTab } from "@/stores/transferStore";
+import { getAssetType } from "@/lib/assetTypes";
 import { SnippetPopover } from "@/components/snippet/SnippetPopover";
 import { TerminalServerStatusDialog } from "@/components/terminal/TerminalServerStatusDialog";
 import { bytesToBase64 } from "@/lib/terminalEncode";
@@ -18,6 +22,10 @@ export function TerminalToolbar({ tabId }: TerminalToolbarProps) {
   const tabData = useTerminalStore((s) => s.tabData[tabId]);
   const toggleFileManager = useSFTPStore((s) => s.toggleFileManager);
   const isOpen = useSFTPStore((s) => s.fileManagerOpenTabs[tabId]);
+  const tabMeta = useTabStore((s) => s.tabs.find((tab) => tab.id === tabId)?.meta);
+  const assetId = tabMeta?.type === "terminal" ? tabMeta.assetId : undefined;
+  const transferAsset = useAssetStore((s) => (assetId ? s.assets.find((a) => a.ID === assetId) : undefined));
+  const sessionSync = useTerminalStore((s) => s.sessionSync);
 
   const activePaneId = tabData?.activePaneId;
   const activePane = activePaneId ? tabData?.panes[activePaneId] : undefined;
@@ -38,6 +46,18 @@ export function TerminalToolbar({ tabId }: TerminalToolbarProps) {
   if (Object.keys(tabData.panes).length === 0) return null;
 
   const Icon = isOpen ? FolderOpen : Folder;
+  const canOpenTransfer = !!transferAsset && !!getAssetType(transferAsset.Type)?.transferSourceKind;
+  const paneSync = activePaneId ? sessionSync[activePaneId] : undefined;
+  const handleOpenTransfer = () => {
+    if (!transferAsset) return;
+    const dir = paneSync?.cwdKnown && paneSync.cwd ? paneSync.cwd : undefined;
+    openTransferTab({
+      assetId: transferAsset.ID,
+      assetName: transferAsset.Name,
+      assetType: transferAsset.Type,
+      ...(dir ? { dir } : {}),
+    });
+  };
 
   return (
     <div className="flex items-center gap-1 px-2 py-1 border-t bg-background shrink-0">
@@ -80,6 +100,17 @@ export function TerminalToolbar({ tabId }: TerminalToolbarProps) {
           onClick={() => toggleFileManager(tabId)}
         >
           <Icon className="h-3.5 w-3.5" />
+        </Button>
+      )}
+      {canOpenTransfer && (
+        <Button
+          variant="ghost"
+          size="icon-xs"
+          title={t("transfer.entry.open")}
+          aria-label={t("transfer.entry.open")}
+          onClick={handleOpenTransfer}
+        >
+          <ArrowLeftRight className="h-3.5 w-3.5" />
         </Button>
       )}
     </div>

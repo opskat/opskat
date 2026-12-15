@@ -10,6 +10,7 @@ import { useTerminalStore, type TerminalDirectorySyncState } from "../stores/ter
 import { useSFTPStore, type SFTPTransfer } from "../stores/sftpStore";
 import { useExternalEditStore } from "../stores/externalEditStore";
 import { useTabStore, type EditorTabMeta } from "../stores/tabStore";
+import { openTransferTab } from "../stores/transferStore";
 import {
   builtInEditorID,
   type ExternalEditMergePrepareResult,
@@ -61,6 +62,11 @@ vi.mock("sonner", () => ({
     success: toastSuccess,
   },
 }));
+
+vi.mock("@/stores/transferStore", async () => {
+  const actual = await vi.importActual<typeof import("@/stores/transferStore")>("@/stores/transferStore");
+  return { ...actual, openTransferTab: vi.fn() };
+});
 
 vi.mock("../lib/externalEditApi", async () => {
   const actual = await vi.importActual<typeof import("../lib/externalEditApi")>("../lib/externalEditApi");
@@ -464,6 +470,50 @@ describe("FileManagerPanel", () => {
 
     await waitFor(() => expect(clipboardWriteText).toHaveBeenCalledWith("/srv/app/demo.txt"));
     expect(toastSuccess).toHaveBeenCalledWith("sftp.filePathCopied", { position: "top-center", duration: 1000 });
+  });
+
+  it("opens the current directory in file transfer from the blank-area context menu", async () => {
+    useAssetStore.setState({
+      assets: [{ ID: 501, Name: "web-01", Type: "ssh" }] as never,
+    });
+    vi.mocked(SFTPListDir).mockResolvedValue([{ name: "demo.txt", isDir: false, size: 12, modTime: 0 }]);
+
+    const { container } = render(
+      <FileManagerPanel assetId={501} tabId="tab1" sessionId="s1" isOpen width={280} onWidthChange={vi.fn()} />
+    );
+    await waitFor(() => expect(screen.getByText("demo.txt")).toBeInTheDocument());
+
+    const scroller = container.querySelector("[data-sftp-entry-row]")!.closest("div.text-xs")!.parentElement!;
+    fireEvent.contextMenu(scroller, { clientX: 24, clientY: 24 });
+    const item = await screen.findByText("transfer.entry.openCurrentDir");
+    await new Promise((resolve) => window.setTimeout(resolve, 175));
+    fireEvent.click(item);
+
+    expect(openTransferTab).toHaveBeenCalledWith({
+      assetId: 501,
+      assetName: "web-01",
+      assetType: "ssh",
+      dir: "/srv/app",
+    });
+    useAssetStore.setState({ assets: [] });
+  });
+
+  it("hides the transfer entry for assets without transfer capability", async () => {
+    useAssetStore.setState({
+      assets: [{ ID: 502, Name: "cache-01", Type: "redis" }] as never,
+    });
+    vi.mocked(SFTPListDir).mockResolvedValue([{ name: "demo.txt", isDir: false, size: 12, modTime: 0 }]);
+
+    const { container } = render(
+      <FileManagerPanel assetId={502} tabId="tab1" sessionId="s1" isOpen width={280} onWidthChange={vi.fn()} />
+    );
+    await waitFor(() => expect(screen.getByText("demo.txt")).toBeInTheDocument());
+
+    const scroller = container.querySelector("[data-sftp-entry-row]")!.closest("div.text-xs")!.parentElement!;
+    fireEvent.contextMenu(scroller, { clientX: 24, clientY: 24 });
+    await screen.findByText("action.refresh");
+    expect(screen.queryByText("transfer.entry.openCurrentDir")).not.toBeInTheDocument();
+    useAssetStore.setState({ assets: [] });
   });
 
   it("keeps Ctrl/Cmd+C for the file manager while an asset is selected", async () => {

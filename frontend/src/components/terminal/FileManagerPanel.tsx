@@ -43,7 +43,10 @@ import {
   useExternalEditStore,
 } from "@/stores/externalEditStore";
 import { useShallow } from "zustand/shallow";
+import { useAssetStore } from "@/stores/assetStore";
 import { selectFolderTreeVisible, useSFTPStore } from "@/stores/sftpStore";
+import { openTransferTab } from "@/stores/transferStore";
+import { getAssetType } from "@/lib/assetTypes";
 import { findEditorTabId, openRemoteFileEditorTab, openSettingsTab, useTabStore } from "@/stores/tabStore";
 import { ExternalEditCompareWorkbench } from "./external-edit/CompareWorkbench";
 import { ExternalEditMergeWorkbench } from "./external-edit/MergeWorkbench";
@@ -205,6 +208,8 @@ export function FileManagerPanel({
   const startDownload = useSFTPStore((s) => s.startDownload);
   const startDownloadDir = useSFTPStore((s) => s.startDownloadDir);
   const tabTransfers = useSFTPStore(useShallow((s) => s.getTabTransfers(tabId)));
+  const transferAsset = useAssetStore((s) => (assetId ? s.assets.find((a) => a.ID === assetId) : undefined));
+  const canOpenTransfer = !!transferAsset && !!getAssetType(transferAsset.Type)?.transferSourceKind;
   const allExternalSessions = useExternalEditStore((s) => s.sessions);
   const pendingConflict = useExternalEditStore((s) => s.pendingConflict);
   const dismissCompare = useExternalEditStore((s) => s.dismissCompare);
@@ -980,11 +985,22 @@ export function FileManagerPanel({
         case "refresh":
           void refreshTree();
           break;
+        case "openTransfer":
+          if (transferAsset) {
+            openTransferTab({
+              assetId: transferAsset.ID,
+              assetName: transferAsset.Name,
+              assetType: transferAsset.Type,
+              dir: currentPathRef.current,
+            });
+          }
+          break;
       }
     },
     [
       ctxMenu,
       currentPathRef,
+      transferAsset,
       copyFilePaths,
       copyOrCut,
       entryByPath,
@@ -1273,6 +1289,7 @@ export function FileManagerPanel({
         <FloatingMenu
           key={`${ctxMenu.x}:${ctxMenu.y}:${ctxMenu.entry?.name ?? ""}`}
           canPaste={!!clipboard?.items.length}
+          canOpenTransfer={canOpenTransfer}
           ctx={ctxMenu}
           externalEditors={availableExternalEditors}
           defaultEditorId={externalEditorSettings?.defaultEditorId}

@@ -4742,6 +4742,10 @@
     "unknown": "—"
   },
   "transfer": {
+    "entry": {
+      "open": "文件传输",
+      "openCurrentDir": "在文件传输中打开此目录"
+    },
     "source": {
       "local": "本机",
       "unselected": "请选择来源",

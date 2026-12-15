@@ -14,6 +14,7 @@ import {
   Eye,
   ArrowUp,
   ArrowDown,
+  ArrowLeftRight,
   ChevronsUp,
   Pencil,
   Copy,
@@ -115,6 +116,7 @@ interface AssetTreeProps {
   onReconnectAsset?: (asset: asset_entity.Asset) => void;
   onConnectAssetInNewTab?: (asset: asset_entity.Asset) => void;
   onOpenFileManager?: (asset: asset_entity.Asset) => void;
+  onOpenFileTransfer?: (asset: asset_entity.Asset) => void;
   onSelectAsset: (asset: asset_entity.Asset) => void;
   onOpenInfoTab?: (type: "asset" | "group", id: number, name: string, icon?: string) => void;
 }
@@ -322,6 +324,7 @@ export function AssetTree({
   onReconnectAsset,
   onConnectAssetInNewTab,
   onOpenFileManager,
+  onOpenFileTransfer,
   onSelectAsset,
   onOpenInfoTab,
 }: AssetTreeProps) {
@@ -1088,6 +1091,7 @@ export function AssetTree({
                 onReconnectAsset={onReconnectAsset}
                 onConnectAssetInNewTab={onConnectAssetInNewTab}
                 onOpenFileManager={onOpenFileManager}
+                onOpenFileTransfer={onOpenFileTransfer}
                 onOpenInfoTab={onOpenInfoTab}
                 onEditAsset={onEditAsset}
                 onCopyAsset={onCopyAsset}
@@ -1293,6 +1297,7 @@ function AssetContextMenuContent({
   onReconnectAsset,
   onConnectAssetInNewTab,
   onOpenFileManager,
+  onOpenFileTransfer,
   onOpenInfoTab,
   onEditAsset,
   onCopyAsset,
@@ -1307,6 +1312,7 @@ function AssetContextMenuContent({
   onReconnectAsset?: (asset: asset_entity.Asset) => void;
   onConnectAssetInNewTab?: (asset: asset_entity.Asset) => void;
   onOpenFileManager?: (asset: asset_entity.Asset) => void;
+  onOpenFileTransfer?: (asset: asset_entity.Asset) => void;
   onOpenInfoTab?: (type: "asset" | "group", id: number, name: string, icon?: string) => void;
   onEditAsset: (asset: asset_entity.Asset) => void;
   onCopyAsset: (asset: asset_entity.Asset) => void;
@@ -1344,6 +1350,12 @@ function AssetContextMenuContent({
         <ContextMenuItem onClick={() => run(() => onOpenFileManager(asset))}>
           <FolderOpen className="h-3.5 w-3.5 mr-1.5" />
           {t("sftp.fileManager")}
+        </ContextMenuItem>
+      )}
+      {getAssetType(asset.Type)?.transferSourceKind && onOpenFileTransfer && (
+        <ContextMenuItem onClick={() => run(() => onOpenFileTransfer(asset))}>
+          <ArrowLeftRight className="h-3.5 w-3.5 mr-1.5" />
+          {t("transfer.entry.open")}
         </ContextMenuItem>
       )}
       {onOpenInfoTab && (

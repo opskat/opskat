@@ -32,6 +32,7 @@ const GroupDialog = lazy(() => import("@/components/asset/GroupDialog").then((m)
 import { useAssetStore } from "@/stores/assetStore";
 import { useTerminalStore } from "@/stores/terminalStore";
 import { useSFTPStore } from "@/stores/sftpStore";
+import { openTransferTab } from "@/stores/transferStore";
 import { getAssetType, pageTabPrefix } from "@/lib/assetTypes";
 import { openPageTab, openSettingsTab, useTabStore } from "@/stores/tabStore";
 import { useSnippetStore } from "@/stores/snippetStore";
@@ -333,6 +334,10 @@ function App() {
     }
   };
 
+  const handleOpenFileTransfer = (asset: asset_entity.Asset) => {
+    openTransferTab({ assetId: asset.ID, assetName: asset.Name, assetType: asset.Type });
+  };
+
   // Sidebar page navigation
   const handlePageChange = useCallback((page: string) => {
     const tabStore = useTabStore.getState();
@@ -416,6 +421,7 @@ function App() {
                           onReconnectAsset={handleReconnectAsset}
                           onConnectAssetInNewTab={handleConnectAssetInNewTab}
                           onOpenFileManager={handleOpenFileManager}
+                          onOpenFileTransfer={handleOpenFileTransfer}
                           onSelectAsset={handleSelectAsset}
                           onOpenInfoTab={openInfoTab}
                         />
@@ -459,6 +465,7 @@ function App() {
                       onReconnectAsset={handleReconnectAsset}
                       onConnectAssetInNewTab={handleConnectAssetInNewTab}
                       onOpenFileManager={handleOpenFileManager}
+                      onOpenFileTransfer={handleOpenFileTransfer}
                       onSelectAsset={handleSelectAsset}
                       onOpenInfoTab={openInfoTab}
                     />
