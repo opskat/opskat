@@ -4740,5 +4740,62 @@
     "skip": "跳过",
     "title": "目标位置已有同名项",
     "unknown": "—"
+  },
+  "transfer": {
+    "source": {
+      "local": "本机",
+      "unselected": "请选择来源",
+      "selectPrompt": "选择要浏览的来源",
+      "groupLocal": "本机",
+      "groupSSH": "SSH 主机",
+      "groupOSS": "对象存储",
+      "inUseOnOtherSide": "另一侧在用",
+      "connectedTerminal": "终端已连接",
+      "noAssets": "暂无可用资产"
+    },
+    "connection": {
+      "reused": "复用终端连接",
+      "standalone": "独立连接",
+      "oss": "对象存储",
+      "connecting": "正在连接…",
+      "disconnected": "连接已断开",
+      "failed": "连接失败",
+      "reconnect": "重新连接"
+    },
+    "toolbar": {
+      "toggleTree": "切换目录树",
+      "parentDir": "上一级",
+      "homeDir": "主目录",
+      "refresh": "刷新",
+      "pathPlaceholder": "输入路径后回车跳转"
+    },
+    "columns": {
+      "name": "名称",
+      "size": "大小",
+      "modTime": "修改时间",
+      "localType": "类型",
+      "sshPerm": "权限",
+      "ossStorageClass": "存储类型",
+      "folderType": "文件夹",
+      "fileType": "文件"
+    },
+    "status": {
+      "activeSide": "当前侧",
+      "itemCount": "{{count}} 项",
+      "selectedCount": "已选 {{count}} 项",
+      "emptyDir": "此目录为空",
+      "loading": "正在加载…",
+      "loadMore": "加载更多",
+      "retry": "重试",
+      "fallbackAncestor": "目录不存在，已回到 {{path}}"
+    },
+    "tree": {
+      "title": "目录",
+      "root": "根目录",
+      "buckets": "存储桶",
+      "drives": "磁盘",
+      "empty": "无子目录",
+      "loadFailed": "加载失败"
+    }
   }
 }

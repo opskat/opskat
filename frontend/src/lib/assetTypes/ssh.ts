@@ -19,6 +19,7 @@ registerAssetType({
   canConnectInNewTab: true,
   connectAction: "terminal",
   canOpenFileManager: true,
+  transferSourceKind: "ssh",
   DetailInfoCard: SSHDetailInfoCard,
   ConfigSection: SSHConfigSection,
   testable: true,

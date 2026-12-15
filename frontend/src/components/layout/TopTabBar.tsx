@@ -235,6 +235,10 @@ export function TopTabBar({ topmost = false }: TopTabBarProps) {
         );
       }
 
+      case "transfer": {
+        return <TabItem {...commonProps} label={tab.label} title={tab.label} />;
+      }
+
       default:
         return null;
     }

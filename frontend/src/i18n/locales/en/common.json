@@ -4740,5 +4740,62 @@
     "skip": "Skip",
     "title": "An item with this name already exists",
     "unknown": "—"
+  },
+  "transfer": {
+    "source": {
+      "local": "Local",
+      "unselected": "Select source",
+      "selectPrompt": "Choose a source to browse",
+      "groupLocal": "Local",
+      "groupSSH": "SSH Hosts",
+      "groupOSS": "Object Storage",
+      "inUseOnOtherSide": "In use on other side",
+      "connectedTerminal": "Terminal connected",
+      "noAssets": "No assets available"
+    },
+    "connection": {
+      "reused": "Reused terminal",
+      "standalone": "Standalone",
+      "oss": "Object Storage",
+      "connecting": "Connecting…",
+      "disconnected": "Disconnected",
+      "failed": "Connection failed",
+      "reconnect": "Reconnect"
+    },
+    "toolbar": {
+      "toggleTree": "Toggle folder tree",
+      "parentDir": "Up",
+      "homeDir": "Home",
+      "refresh": "Refresh",
+      "pathPlaceholder": "Enter path and press Enter"
+    },
+    "columns": {
+      "name": "Name",
+      "size": "Size",
+      "modTime": "Modified",
+      "localType": "Type",
+      "sshPerm": "Permissions",
+      "ossStorageClass": "Storage Class",
+      "folderType": "Folder",
+      "fileType": "File"
+    },
+    "status": {
+      "activeSide": "Active",
+      "itemCount": "{{count}} items",
+      "selectedCount": "{{count}} selected",
+      "emptyDir": "This folder is empty",
+      "loading": "Loading…",
+      "loadMore": "Load more",
+      "retry": "Retry",
+      "fallbackAncestor": "Directory not found; moved to {{path}}"
+    },
+    "tree": {
+      "title": "Folders",
+      "root": "Root",
+      "buckets": "Buckets",
+      "drives": "Drives",
+      "empty": "No subfolders",
+      "loadFailed": "Load failed"
+    }
   }
 }
