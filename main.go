@@ -20,6 +20,7 @@ import (
 	"github.com/opskat/opskat/internal/app/k8s"
 	"github.com/opskat/opskat/internal/app/kafka"
 	"github.com/opskat/opskat/internal/app/local"
+	"github.com/opskat/opskat/internal/app/localfs"
 	"github.com/opskat/opskat/internal/app/opsctl"
 	"github.com/opskat/opskat/internal/app/oss"
 	"github.com/opskat/opskat/internal/app/query"
@@ -232,6 +233,7 @@ func main() {
 	k8sB := k8s.New(appCtx, sys, pool)
 	serialB := serial.New(appCtx, sys, serialMgr)
 	localB := local.New(appCtx, sys, localMgr)
+	localfsB := localfs.New(appCtx)
 	vncB := vnc.New(appCtx, vncMgr)
 	aiB := ai.New(appCtx, sys, pool)
 	opsctlB := opsctl.New(appCtx, sys, sys)
@@ -270,7 +272,7 @@ func main() {
 	// 保留类型名：自定义类型标识不能与内置类型、已加载扩展声明的类型重名。
 	registerReservedTypeNames()
 
-	binders := []Lifecycle{sys, sshB, queryB, redisB, rdpB, etcdB, kafkaB, k8sB, serialB, localB, vncB, aiB, opsctlB, customtypeB, extB, extEditB, ossB}
+	binders := []Lifecycle{sys, sshB, queryB, redisB, rdpB, etcdB, kafkaB, k8sB, serialB, localB, localfsB, vncB, aiB, opsctlB, customtypeB, extB, extEditB, ossB}
 	var forceQuit atomic.Bool
 	sys.SetConfirmQuitHandler(func() { forceQuit.Store(true) })
 
@@ -373,7 +375,7 @@ func main() {
 			go pool.Close()
 		},
 		Bind: []interface{}{
-			sys, sshB, queryB, redisB, rdpB, etcdB, kafkaB, k8sB, serialB, localB, vncB, aiB, opsctlB, customtypeB, extB, extEditB, ossB,
+			sys, sshB, queryB, redisB, rdpB, etcdB, kafkaB, k8sB, serialB, localB, localfsB, vncB, aiB, opsctlB, customtypeB, extB, extEditB, ossB,
 		},
 		DragAndDrop: &options.DragAndDrop{
 			EnableFileDrop:     true,
