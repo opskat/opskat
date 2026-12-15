@@ -153,6 +153,11 @@ func globMatchedDirsError(pattern string, dirs []string) error {
 		pattern, strings.Join(dirs, ", "))
 }
 
+// WalkLocal 递归展开 root 下的文件（供跨来源传输复用），跳过符号链接并计入 res.SkippedSymlinks。
+func WalkLocal(root, base string, res *ListResult) error {
+	return walkLocal(root, base, res)
+}
+
 // walkLocal 递归展开 root 下的文件。WalkDir 本身不跟随符号链接，链接项在这里被跳过计数。
 func walkLocal(root, base string, res *ListResult) error {
 	return filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {

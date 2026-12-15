@@ -32,6 +32,7 @@ import (
 	"github.com/opskat/opskat/internal/app/sshadapt"
 	"github.com/opskat/opskat/internal/app/system"
 	"github.com/opskat/opskat/internal/app/vnc"
+	"github.com/opskat/opskat/internal/app/xfer"
 
 	aipermission "github.com/opskat/opskat/internal/ai/permission"
 	"github.com/opskat/opskat/internal/assetconn"
@@ -50,7 +51,9 @@ import (
 	"github.com/opskat/opskat/internal/service/extension_svc"
 	"github.com/opskat/opskat/internal/service/external_edit_svc"
 	"github.com/opskat/opskat/internal/service/extstore_svc"
+	"github.com/opskat/opskat/internal/service/localfs_svc"
 	"github.com/opskat/opskat/internal/service/localterm_svc"
+	"github.com/opskat/opskat/internal/service/oss_svc"
 	"github.com/opskat/opskat/internal/service/serial_svc"
 	"github.com/opskat/opskat/internal/service/sftp_svc"
 	"github.com/opskat/opskat/internal/service/snippet_svc"
@@ -234,6 +237,7 @@ func main() {
 	serialB := serial.New(appCtx, sys, serialMgr)
 	localB := local.New(appCtx, sys, localMgr)
 	localfsB := localfs.New(appCtx)
+	xferB := xfer.New(appCtx, sftpSvc, oss_svc.New(), localfs_svc.New())
 	vncB := vnc.New(appCtx, vncMgr)
 	aiB := ai.New(appCtx, sys, pool)
 	opsctlB := opsctl.New(appCtx, sys, sys)
@@ -272,7 +276,7 @@ func main() {
 	// 保留类型名：自定义类型标识不能与内置类型、已加载扩展声明的类型重名。
 	registerReservedTypeNames()
 
-	binders := []Lifecycle{sys, sshB, queryB, redisB, rdpB, etcdB, kafkaB, k8sB, serialB, localB, localfsB, vncB, aiB, opsctlB, customtypeB, extB, extEditB, ossB}
+	binders := []Lifecycle{sys, sshB, queryB, redisB, rdpB, etcdB, kafkaB, k8sB, serialB, localB, localfsB, xferB, vncB, aiB, opsctlB, customtypeB, extB, extEditB, ossB}
 	var forceQuit atomic.Bool
 	sys.SetConfirmQuitHandler(func() { forceQuit.Store(true) })
 
@@ -375,7 +379,7 @@ func main() {
 			go pool.Close()
 		},
 		Bind: []interface{}{
-			sys, sshB, queryB, redisB, rdpB, etcdB, kafkaB, k8sB, serialB, localB, localfsB, vncB, aiB, opsctlB, customtypeB, extB, extEditB, ossB,
+			sys, sshB, queryB, redisB, rdpB, etcdB, kafkaB, k8sB, serialB, localB, localfsB, xferB, vncB, aiB, opsctlB, customtypeB, extB, extEditB, ossB,
 		},
 		DragAndDrop: &options.DragAndDrop{
 			EnableFileDrop:     true,

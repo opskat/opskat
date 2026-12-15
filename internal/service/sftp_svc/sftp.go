@@ -72,6 +72,11 @@ func (s *Service) GenerateTransferID() string {
 	return transfer.GenerateID("sftp")
 }
 
+// Client 返回会话对应的 SFTP 客户端（懒加载并缓存），供跨来源传输复用该侧会话连接。
+func (s *Service) Client(sessionID string) (*sftp.Client, error) {
+	return s.getSFTPClient(sessionID)
+}
+
 // getSFTPClient 获取或创建 SFTP 客户端（懒加载，高性能配置）
 func (s *Service) getSFTPClient(sessionID string) (*sftp.Client, error) {
 	if v, ok := s.clients.Load(sessionID); ok {
