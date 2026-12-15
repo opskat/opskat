@@ -41,16 +41,25 @@ const FOLDER_TREE_STORAGE_KEY = "opskat:sftp-folder-tree";
 const DEFAULT_FOLDER_TREE_WIDTH = 180;
 
 interface FolderTreeLayout {
+  /** 宽面板（左右排列，≥440px）时目录树的开合；保留旧键名以便升级后旧偏好作为宽面板选择。 */
   folderTreeVisible: boolean;
+  /** 窄面板（上下排列，<440px）时目录树的开合；默认收起。 */
+  folderTreeNarrowVisible: boolean;
   /** 左右排列时树的宽度(px)。 */
   folderTreeWidth: number;
   /** 上下排列时树的高度(px);null 表示用户还没拖过,按可用高度的默认比例显示。 */
   folderTreeHeight: number | null;
 }
 
+export function selectFolderTreeVisible(sideBySide: boolean) {
+  return (state: Pick<FolderTreeLayout, "folderTreeVisible" | "folderTreeNarrowVisible">) =>
+    sideBySide ? state.folderTreeVisible : state.folderTreeNarrowVisible;
+}
+
 function loadFolderTreeLayout(): FolderTreeLayout {
   const defaults: FolderTreeLayout = {
     folderTreeVisible: true,
+    folderTreeNarrowVisible: false,
     folderTreeWidth: DEFAULT_FOLDER_TREE_WIDTH,
     folderTreeHeight: null,
   };
@@ -61,6 +70,10 @@ function loadFolderTreeLayout(): FolderTreeLayout {
     return {
       folderTreeVisible:
         typeof saved.folderTreeVisible === "boolean" ? saved.folderTreeVisible : defaults.folderTreeVisible,
+      folderTreeNarrowVisible:
+        typeof saved.folderTreeNarrowVisible === "boolean"
+          ? saved.folderTreeNarrowVisible
+          : defaults.folderTreeNarrowVisible,
       folderTreeWidth: typeof saved.folderTreeWidth === "number" ? saved.folderTreeWidth : defaults.folderTreeWidth,
       folderTreeHeight: typeof saved.folderTreeHeight === "number" ? saved.folderTreeHeight : defaults.folderTreeHeight,
     };
@@ -71,10 +84,10 @@ function loadFolderTreeLayout(): FolderTreeLayout {
 }
 
 function saveFolderTreeLayout(state: FolderTreeLayout) {
-  const { folderTreeVisible, folderTreeWidth, folderTreeHeight } = state;
+  const { folderTreeVisible, folderTreeNarrowVisible, folderTreeWidth, folderTreeHeight } = state;
   localStorage.setItem(
     FOLDER_TREE_STORAGE_KEY,
-    JSON.stringify({ folderTreeVisible, folderTreeWidth, folderTreeHeight })
+    JSON.stringify({ folderTreeVisible, folderTreeNarrowVisible, folderTreeWidth, folderTreeHeight })
   );
 }
 
@@ -118,7 +131,7 @@ interface SFTPState extends FolderTreeLayout {
   openFileManager: (tabId: string) => void;
   setFileManagerPath: (tabId: string, path: string) => void;
   setFileManagerWidth: (width: number) => void;
-  toggleFolderTree: () => void;
+  toggleFolderTree: (sideBySide: boolean) => void;
   setFolderTreeWidth: (width: number) => void;
   setFolderTreeHeight: (height: number) => void;
 }
@@ -371,8 +384,12 @@ export const useSFTPStore = create<SFTPState>((set, get) => ({
     });
   },
 
-  toggleFolderTree: () => {
-    set((state) => ({ folderTreeVisible: !state.folderTreeVisible }));
+  toggleFolderTree: (sideBySide) => {
+    set((state) =>
+      sideBySide
+        ? { folderTreeVisible: !state.folderTreeVisible }
+        : { folderTreeNarrowVisible: !state.folderTreeNarrowVisible }
+    );
     saveFolderTreeLayout(get());
   },
 

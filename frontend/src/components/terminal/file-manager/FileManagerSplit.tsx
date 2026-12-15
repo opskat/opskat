@@ -1,7 +1,7 @@
 import { useCallback, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { cn, useResizeHandle } from "@opskat/ui";
-import { useSFTPStore } from "@/stores/sftpStore";
+import { selectFolderTreeVisible, useSFTPStore } from "@/stores/sftpStore";
 import { useElementSize } from "./useElementSize";
 import { SIDE_BY_SIDE_MIN_PANEL_PX } from "./utils";
 
@@ -35,7 +35,7 @@ interface FileManagerSplitProps {
  */
 export function FileManagerSplit({ panelWidth, sideBySide, tree, list, caption }: FileManagerSplitProps) {
   const { t } = useTranslation();
-  const visible = useSFTPStore((s) => s.folderTreeVisible);
+  const visible = useSFTPStore(selectFolderTreeVisible(sideBySide));
   const storedWidth = useSFTPStore((s) => s.folderTreeWidth);
   const storedHeight = useSFTPStore((s) => s.folderTreeHeight);
   const setFolderTreeWidth = useSFTPStore((s) => s.setFolderTreeWidth);

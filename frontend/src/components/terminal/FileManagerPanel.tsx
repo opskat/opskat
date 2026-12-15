@@ -43,7 +43,7 @@ import {
   useExternalEditStore,
 } from "@/stores/externalEditStore";
 import { useShallow } from "zustand/shallow";
-import { useSFTPStore } from "@/stores/sftpStore";
+import { selectFolderTreeVisible, useSFTPStore } from "@/stores/sftpStore";
 import { findEditorTabId, openRemoteFileEditorTab, openSettingsTab, useTabStore } from "@/stores/tabStore";
 import { ExternalEditCompareWorkbench } from "./external-edit/CompareWorkbench";
 import { ExternalEditMergeWorkbench } from "./external-edit/MergeWorkbench";
@@ -141,6 +141,10 @@ export function FileManagerPanel({
 }: FileManagerPanelProps) {
   const { t } = useTranslation();
   const continueEditLabel = t("externalEdit.actions.continueEdit");
+  // 面板拖宽时 width 要到松手才提交(拖动中只改 DOM,不重渲染面板),目录树的排列与开合却要在跨过
+  // 阈值的那一刻就换:拖动中另记一份排列,它只在跨过阈值时变化,不会每帧重渲染整个面板。
+  const [resizingSideBySide, setResizingSideBySide] = useState<boolean | null>(null);
+  const sideBySide = resizingSideBySide ?? isSideBySidePanel(width);
   const {
     currentPath,
     currentPathRef,
@@ -159,7 +163,7 @@ export function FileManagerPanel({
     storedPath,
     toggleExpand,
     toggleFolderExpand,
-  } = useFileManagerDirectory(tabId, sessionId);
+  } = useFileManagerDirectory(tabId, sessionId, sideBySide);
 
   const {
     directoryFollowMode,
@@ -195,7 +199,7 @@ export function FileManagerPanel({
   const [externalEditorSettings, setExternalEditorSettings] = useState<ExternalEditSettings | null>(null);
   const editorSettingsReqRef = useRef(0);
 
-  const folderTreeVisible = useSFTPStore((s) => s.folderTreeVisible);
+  const folderTreeVisible = useSFTPStore(selectFolderTreeVisible(sideBySide));
   const toggleFolderTree = useSFTPStore((s) => s.toggleFolderTree);
   const startUploadFile = useSFTPStore((s) => s.startUploadFile);
   const startDownload = useSFTPStore((s) => s.startDownload);
@@ -323,9 +327,6 @@ export function FileManagerPanel({
     panelRef,
     uploadLocalPaths,
   });
-  // 面板拖宽时 width 要到松手才提交(拖动中只改 DOM,不重渲染面板),目录树的排列却要在跨过
-  // 阈值的那一刻就换:拖动中另记一份排列,它只在跨过阈值时变化,不会每帧重渲染整个面板。
-  const [resizingSideBySide, setResizingSideBySide] = useState<boolean | null>(null);
   const handleLiveWidth = useCallback(
     (liveWidth: number | null) => setResizingSideBySide(liveWidth === null ? null : isSideBySidePanel(liveWidth)),
     []
@@ -1110,7 +1111,7 @@ export function FileManagerPanel({
               onRefresh={() => void refreshTree()}
               onSyncPanelFromTerminal={() => void handleSyncPanelFromTerminal()}
               onSyncTerminalToPath={() => void handleSyncTerminalToCurrentPath()}
-              onToggleFolderTree={toggleFolderTree}
+              onToggleFolderTree={() => toggleFolderTree(sideBySide)}
               paneConnected={paneConnected}
               pathInput={pathInput}
             />
@@ -1137,7 +1138,7 @@ export function FileManagerPanel({
 
             <FileManagerSplit
               panelWidth={width}
-              sideBySide={resizingSideBySide ?? isSideBySidePanel(width)}
+              sideBySide={sideBySide}
               caption={
                 <div
                   className="shrink-0 truncate px-2 py-1 text-[11px] font-medium text-muted-foreground"

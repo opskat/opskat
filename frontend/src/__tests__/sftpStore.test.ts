@@ -363,16 +363,36 @@ describe("sftpStore folder tree layout", () => {
     vi.resetModules();
   });
 
-  it("shows the folder tree by default and keeps toggles across a restart", async () => {
+  it("defaults wide to visible and narrow to collapsed, persisting each independently across a restart", async () => {
     const first = (await import("../stores/sftpStore")).useSFTPStore;
     expect(first.getState().folderTreeVisible).toBe(true);
+    expect(first.getState().folderTreeNarrowVisible).toBe(false);
 
-    first.getState().toggleFolderTree();
+    // 切换窄面板开合不影响宽面板
+    first.getState().toggleFolderTree(false);
+    expect(first.getState().folderTreeNarrowVisible).toBe(true);
+    expect(first.getState().folderTreeVisible).toBe(true);
+
+    // 切换宽面板开合不影响窄面板
+    first.getState().toggleFolderTree(true);
     expect(first.getState().folderTreeVisible).toBe(false);
+    expect(first.getState().folderTreeNarrowVisible).toBe(true);
 
     vi.resetModules();
     const restarted = (await import("../stores/sftpStore")).useSFTPStore;
     expect(restarted.getState().folderTreeVisible).toBe(false);
+    expect(restarted.getState().folderTreeNarrowVisible).toBe(true);
+  });
+
+  it("treats legacy single-value storage as the wide preference and keeps narrow collapsed", async () => {
+    localStorage.setItem(
+      "opskat:sftp-folder-tree",
+      JSON.stringify({ folderTreeVisible: false, folderTreeWidth: 210, folderTreeHeight: null })
+    );
+    const store = (await import("../stores/sftpStore")).useSFTPStore;
+    expect(store.getState().folderTreeVisible).toBe(false);
+    expect(store.getState().folderTreeNarrowVisible).toBe(false);
+    expect(store.getState().folderTreeWidth).toBe(210);
   });
 
   it("remembers both split positions across a restart", async () => {
