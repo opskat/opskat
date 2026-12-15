@@ -51,7 +51,7 @@ export function formatOssTransferPath(bucket: string, prefix: string): string {
   return cleanPrefix ? `/${bucket}/${cleanPrefix}` : `/${bucket}`;
 }
 
-function parseOssEntryPath(entryPath: string): { bucket: string; key: string } {
+export function parseOssEntryPath(entryPath: string): { bucket: string; key: string } {
   const trimmed = entryPath.replace(/^\/+/, "");
   const slashIdx = trimmed.indexOf("/");
   if (slashIdx === -1) return { bucket: trimmed, key: "" };
@@ -269,19 +269,26 @@ export const ossProvider: TransferSourceProvider = {
       return `/${bucket}/${dstKey}`;
     }
 
-    // 前缀重命名：遍历旧前缀下所有对象并移动到新前缀
+    // 前缀重命名：遍历旧前缀下所有对象并移动到新前缀；空目录则直接创建新前缀，最后清理旧占位对象
     const srcPrefix = `${cleanKey}/`;
     const dstPrefix = `${dstKey}/`;
     const keys = await listAllKeysUnderPrefix(assetId, bucket, srcPrefix);
-    for (const k of keys) {
-      const suffix = k.slice(srcPrefix.length);
-      await OSSMoveObject({
-        assetId,
-        srcBucket: bucket,
-        srcKey: k,
-        dstBucket: bucket,
-        dstKey: `${dstPrefix}${suffix}`,
-      });
+    if (keys.length === 0) {
+      await OSSCreateFolder({ assetId, bucket, prefix: dstPrefix });
+    } else {
+      for (const k of keys) {
+        const suffix = k.slice(srcPrefix.length);
+        await OSSMoveObject({
+          assetId,
+          srcBucket: bucket,
+          srcKey: k,
+          dstBucket: bucket,
+          dstKey: `${dstPrefix}${suffix}`,
+        });
+      }
+    }
+    if (srcPrefix !== dstPrefix) {
+      await OSSRemoveObject({ assetId, bucket, key: srcPrefix });
     }
     return formatOssTransferPath(bucket, dstKey);
   },
@@ -339,7 +346,10 @@ export const ossProvider: TransferSourceProvider = {
 
   async statTargets(ctx, targetPaths): Promise<TargetStatResult[]> {
     const assetId = requireOssAssetId(ctx);
-    const findObject = async (bucket: string, key: string): Promise<oss_svc.ObjectItem | undefined> => {
+    const findTarget = async (
+      bucket: string,
+      key: string
+    ): Promise<{ isDir: boolean; size: number; modTime: number } | undefined> => {
       const page = await OSSListObjects(
         oss_svc.ListObjectsRequest.createFrom({
           assetId,
@@ -349,14 +359,22 @@ export const ossProvider: TransferSourceProvider = {
           continuationToken: "",
         })
       );
-      return page.objects?.find((o) => o.key === key);
+      const exactObj = page.objects?.find((o) => o.key === key);
+      if (exactObj) {
+        return { isDir: false, size: exactObj.size, modTime: exactObj.lastModified };
+      }
+      const dirPrefix = `${key.replace(/\/+$/, "")}/`;
+      if (page.prefixes?.includes(dirPrefix)) {
+        return { isDir: true, size: 0, modTime: 0 };
+      }
+      return undefined;
     };
 
     const results: TargetStatResult[] = [];
     for (const targetPath of targetPaths) {
       const { bucket, key } = parseOssEntryPath(targetPath);
       try {
-        const existing = await findObject(bucket, key);
+        const existing = await findTarget(bucket, key);
         if (!existing) {
           results.push({ path: targetPath, exists: false, isDir: false, size: 0, modTime: 0 });
           continue;
@@ -364,7 +382,7 @@ export const ossProvider: TransferSourceProvider = {
         let keepBothPath: string | undefined;
         for (let attempt = 0; attempt < MAX_KEEP_BOTH_ATTEMPTS; attempt++) {
           const candidateKey = keepBothKey(key, attempt);
-          if (!(await findObject(bucket, candidateKey))) {
+          if (!(await findTarget(bucket, candidateKey))) {
             keepBothPath = `/${bucket}/${candidateKey}`;
             break;
           }
@@ -372,9 +390,9 @@ export const ossProvider: TransferSourceProvider = {
         results.push({
           path: targetPath,
           exists: true,
-          isDir: false,
+          isDir: existing.isDir,
           size: existing.size,
-          modTime: existing.lastModified,
+          modTime: existing.modTime,
           keepBothPath,
         });
       } catch (err) {
@@ -409,15 +427,22 @@ export const ossProvider: TransferSourceProvider = {
         const srcPrefix = `${src.key.replace(/\/+$/, "")}/`;
         const dstPrefix = `${dst.key.replace(/\/+$/, "")}/`;
         const keys = await listAllKeysUnderPrefix(assetId, src.bucket, srcPrefix);
-        for (const k of keys) {
-          const suffix = k.slice(srcPrefix.length);
-          await op({
-            assetId,
-            srcBucket: src.bucket,
-            srcKey: k,
-            dstBucket: dst.bucket,
-            dstKey: `${dstPrefix}${suffix}`,
-          });
+        if (keys.length === 0) {
+          await OSSCreateFolder({ assetId, bucket: dst.bucket, prefix: dstPrefix });
+        } else {
+          for (const k of keys) {
+            const suffix = k.slice(srcPrefix.length);
+            await op({
+              assetId,
+              srcBucket: src.bucket,
+              srcKey: k,
+              dstBucket: dst.bucket,
+              dstKey: `${dstPrefix}${suffix}`,
+            });
+          }
+        }
+        if (mode === "cut" && (src.bucket !== dst.bucket || srcPrefix !== dstPrefix)) {
+          await OSSRemoveObject({ assetId, bucket: src.bucket, key: srcPrefix });
         }
       }
     }

@@ -38,6 +38,13 @@ func (x *Xfer) Startup(ctx context.Context) { x.ctx = ctx }
 // Cleanup 应用退出时取消所有进行中的跨来源传输。
 func (x *Xfer) Cleanup() { x.service.CancelAll() }
 
+func (x *Xfer) emit(eventName string, data any) {
+	if x.ctx == nil {
+		return
+	}
+	wailsRuntime.EventsEmit(x.ctx, eventName, data)
+}
+
 // transferEvent 是跨来源传输终态事件：沿用 transfer.Progress，并补充跳过的符号链接与部分失败项。
 type transferEvent struct {
 	transfer.Progress
@@ -132,9 +139,9 @@ func (x *Xfer) StartTransfer(req xfer_svc.StartTransferRequest) (string, error) 
 	eventName := "transfer:progress:" + transferID
 	go func() {
 		res := x.service.Run(baseCtx, transferID, req, func(p transfer.Progress) {
-			wailsRuntime.EventsEmit(x.ctx, eventName, p)
+			x.emit(eventName, p)
 		})
-		wailsRuntime.EventsEmit(x.ctx, eventName, finalTransferEvent(res))
+		x.emit(eventName, finalTransferEvent(res))
 	}()
 
 	return transferID, nil

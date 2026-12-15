@@ -419,6 +419,10 @@ export const useSFTPStore = create<SFTPState>((set, get) => ({
   },
 
   clearTransfer: (transferId) => {
+    const existing = get().transfers[transferId];
+    if (existing?.status === "active") {
+      EventsOff("transfer:progress:" + transferId);
+    }
     cancelHandlers.delete(transferId);
     finishedHandlers.delete(transferId);
     set((state) => {
@@ -470,18 +474,25 @@ export const useSFTPStore = create<SFTPState>((set, get) => ({
   },
 
   clearTransfersForTab: (tabId) => {
+    const activeIds: string[] = [];
     set((state) => {
       const kept: Record<string, SFTPTransfer> = {};
       for (const [id, t] of Object.entries(state.transfers)) {
         if (t.tabId !== tabId) {
           kept[id] = t;
         } else {
+          if (t.status === "active") {
+            activeIds.push(id);
+          }
           cancelHandlers.delete(id);
           finishedHandlers.delete(id);
         }
       }
       return { transfers: kept };
     });
+    for (const id of activeIds) {
+      EventsOff("transfer:progress:" + id);
+    }
   },
 
   failActiveTransfersForSide: (tabId, side, error) => {

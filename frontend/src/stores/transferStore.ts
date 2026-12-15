@@ -105,14 +105,6 @@ function isSideTokenCurrent(tabId: string, side: TransferSide, token: number): b
   return sideTokens.get(sideTokenKey(tabId, side)) === token;
 }
 
-/** 任务 9 注册队列探针：判断某传输标签页的某一侧是否存在进行中的传输。 */
-type SideActiveTransferProbe = (tabId: string, side: TransferSide) => boolean;
-let activeTransferProbe: SideActiveTransferProbe | null = null;
-
-export function registerSideActiveTransferProbe(probe: SideActiveTransferProbe | null) {
-  activeTransferProbe = probe;
-}
-
 export function sameTransferSource(a: TransferSource, b: TransferSource): boolean {
   if (a.kind === "empty" || b.kind === "empty") return false;
   if (a.kind !== b.kind) return false;
@@ -881,7 +873,6 @@ export const useTransferStore = create<TransferStoreState>((set, get) => {
     },
 
     hasActiveTransfersForSide: (tabId, side) => {
-      if (activeTransferProbe) return activeTransferProbe(tabId, side);
       const transfers = useSFTPStore.getState().getTabTransfers(tabId);
       return transfers.some(
         (tr) => tr.status === "active" && (tr.xferMeta?.srcSide === side || tr.xferMeta?.dstSide === side)
@@ -1128,7 +1119,6 @@ registerTabCloseHook((tab) => {
 
 export function __resetTransferStoreForTest() {
   sideTokens.clear();
-  activeTransferProbe = null;
   useTransferStore.setState({
     ...loadTreePrefs(),
     tabs: {},

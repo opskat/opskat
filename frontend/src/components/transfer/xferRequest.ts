@@ -1,7 +1,7 @@
 import type { TransferSource } from "@/stores/tabStore";
 import { formatTransferSourceLabel, type TransferSideRuntime } from "@/stores/transferStore";
 import { xfer_svc } from "../../../wailsjs/go/models";
-import { parseOssTransferPath } from "./providers/ossProvider";
+import { parseOssEntryPath, parseOssTransferPath } from "./providers/ossProvider";
 import type { PasteResolvedItem, TransferEntry } from "./providers";
 
 export type CrossTransferDirection = "upload" | "download" | "relay";
@@ -26,17 +26,6 @@ export function isSideConnectedForTransfer(source: TransferSource, runtime: Tran
   return true;
 }
 
-/** 从前端 OSS 路径 "/<bucket>/<key>" 拆出 bucket 与不含前导 "/" 的 key。 */
-function splitOssPath(frontendPath: string): { bucket: string; key: string } {
-  const trimmed = frontendPath.replace(/^\/+/, "");
-  const slashIdx = trimmed.indexOf("/");
-  if (slashIdx === -1) return { bucket: trimmed, key: "" };
-  return {
-    bucket: trimmed.slice(0, slashIdx),
-    key: trimmed.slice(slashIdx + 1),
-  };
-}
-
 function buildBackendSource(source: TransferSource, sessionId: string | null, dirOrPath: string): xfer_svc.Source {
   if (source.kind === "local") {
     return xfer_svc.Source.createFrom({ kind: "local", sessionId: "", assetId: 0, bucket: "" });
@@ -53,7 +42,7 @@ function buildBackendSource(source: TransferSource, sessionId: string | null, di
 
 function toBackendSrcPath(source: TransferSource, entry: TransferEntry): string {
   if (source.kind !== "oss") return entry.path;
-  const { key } = splitOssPath(entry.path);
+  const { key } = parseOssEntryPath(entry.path);
   const clean = key.replace(/^\/+/, "").replace(/\/+$/, "");
   // 后端 endpoint_oss.Expand 依据尾斜杠区分前缀（文件夹）与单个对象。
   return entry.isDir ? `${clean}/` : clean;
@@ -61,7 +50,7 @@ function toBackendSrcPath(source: TransferSource, entry: TransferEntry): string 
 
 function toBackendDstPath(source: TransferSource, resolvedTargetPath: string): string {
   if (source.kind !== "oss") return resolvedTargetPath;
-  const { key } = splitOssPath(resolvedTargetPath);
+  const { key } = parseOssEntryPath(resolvedTargetPath);
   return key.replace(/^\/+/, "").replace(/\/+$/, "");
 }
 

@@ -960,3 +960,27 @@ func TestMoveSourceSemantics(t *testing.T) {
 		assert.True(t, stillThere, "传输失败的项不得删除源")
 	})
 }
+
+func TestOSSPrefixRejectsPathTraversalKeys(t *testing.T) {
+	ossProv := newFakeOSSProvider()
+	ossProv.seed(2, "bk", "logs/../escape.txt", []byte("pwned"))
+	ossProv.seed(2, "bk", `logs/..\win-escape.txt`, []byte("pwned-win"))
+
+	parentDir := t.TempDir()
+	dstDir := filepath.Join(parentDir, "logs")
+	svc := New(nil, ossProv, &fakeTrasher{})
+	onProg, _ := collectProgress()
+
+	res := svc.Run(context.Background(), "oss-traversal", StartTransferRequest{
+		Src:   Source{Kind: SourceKindOSS, AssetID: 2, Bucket: "bk"},
+		Dst:   Source{Kind: SourceKindLocal},
+		Items: []TransferItem{{SrcPath: "logs/", DstPath: dstDir}},
+	}, onProg)
+
+	require.NoError(t, res.Err)
+	require.Len(t, res.Failed, 1, "包含路径穿越的对象键必须拒绝展开")
+	_, err := os.Stat(filepath.Join(parentDir, "escape.txt"))
+	assert.True(t, os.IsNotExist(err), "不得在目标目录外写入 escape.txt")
+	_, err = os.Stat(filepath.Join(parentDir, "win-escape.txt"))
+	assert.True(t, os.IsNotExist(err), "不得在目标目录外写入 win-escape.txt")
+}

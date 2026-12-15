@@ -71,6 +71,25 @@ func TestMkdirCreateFileAndRenameConflict(t *testing.T) {
 	assert.Equal(t, "olddata", string(data))
 }
 
+func TestRenameCaseOnlyOnCaseInsensitiveFS(t *testing.T) {
+	root := t.TempDir()
+	lower := filepath.Join(root, "readme.md")
+	upper := filepath.Join(root, "README.md")
+	require.NoError(t, os.WriteFile(lower, []byte("hello"), 0o600))
+
+	if _, err := os.Lstat(upper); err != nil {
+		t.Skip("filesystem is case-sensitive")
+	}
+
+	service := New()
+	require.NoError(t, service.Rename(lower, upper), "大小写不敏感文件系统上仅改大小写重命名不应报目标已存在")
+
+	entries, err := os.ReadDir(root)
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+	assert.Equal(t, "README.md", entries[0].Name())
+}
+
 func TestCopyAndMoveFilesAndDirectories(t *testing.T) {
 	root := t.TempDir()
 	service := New()

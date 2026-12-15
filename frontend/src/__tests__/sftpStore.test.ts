@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 import { useSFTPStore, type SFTPTransfer } from "../stores/sftpStore";
 import { SFTPUploadFile } from "../../wailsjs/go/ssh/SSH";
 import { SFTPDownload, SFTPDownloadDir, SFTPCancelTransfer } from "../../wailsjs/go/ssh/SSH";
-import { EventsOn } from "../../wailsjs/runtime/runtime";
+import { EventsOn, EventsOff } from "../../wailsjs/runtime/runtime";
 
 function emit(transferId: string, event: Record<string, unknown>) {
   const call = vi
@@ -126,6 +126,37 @@ describe("sftpStore", () => {
       expect(transfers).not.toHaveProperty("t1");
       expect(transfers).toHaveProperty("t2");
       expect(transfers).toHaveProperty("t3");
+    });
+  });
+
+  describe("clearTransfersForTab & clearTransfer event cleanup", () => {
+    it("unsubscribes transfer:progress events when clearing active transfers for a tab", () => {
+      useSFTPStore.setState({
+        transfers: {
+          t1: makeTransfer("t1", "s1", "active", "tab1"),
+          t2: makeTransfer("t2", "s1", "done", "tab1"),
+          t3: makeTransfer("t3", "s2", "active", "tab2"),
+        },
+      });
+
+      useSFTPStore.getState().clearTransfersForTab("tab1");
+
+      expect(EventsOff).toHaveBeenCalledWith("transfer:progress:t1");
+      expect(EventsOff).not.toHaveBeenCalledWith("transfer:progress:t3");
+      expect(useSFTPStore.getState().transfers).not.toHaveProperty("t1");
+      expect(useSFTPStore.getState().transfers).toHaveProperty("t3");
+    });
+
+    it("unsubscribes transfer:progress event when clearing a single active transfer", () => {
+      useSFTPStore.setState({
+        transfers: {
+          t1: makeTransfer("t1", "s1", "active", "tab1"),
+        },
+      });
+
+      useSFTPStore.getState().clearTransfer("t1");
+
+      expect(EventsOff).toHaveBeenCalledWith("transfer:progress:t1");
     });
   });
 

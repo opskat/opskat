@@ -3,6 +3,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { toast } from "sonner";
 import { getExternalEditSettings, openExternalEdit } from "@/lib/externalEditApi";
 import { TransferTabPanel } from "@/components/transfer/TransferTabPanel";
+import { ossProvider } from "@/components/transfer/providers/ossProvider";
 import { PermissionDialog } from "@/components/terminal/file-manager/PermissionDialog";
 import { PropertiesDialog } from "@/components/terminal/file-manager/PropertiesDialog";
 import { useTabStore } from "@/stores/tabStore";
@@ -588,6 +589,77 @@ describe("TransferTabPanel same-side operations & SSH permissions", () => {
         remotePath: "/srv/config.yaml",
         editorId: "zed",
       });
+    });
+  });
+
+  it("ossProvider rename and paste handle empty folders, clean up source folder markers, and detect prefix conflicts", async () => {
+    const ossCtx = { source: { kind: "oss" as const, assetId: 2, assetName: "prod-oss" } };
+    const emptyFolder = {
+      path: "/data/empty-dir",
+      name: "empty-dir",
+      isDir: true,
+      size: 0,
+      modTime: 0,
+      extra: "",
+    };
+
+    // 1. 空文件夹重命名：listAllKeysUnderPrefix 返回空数组，仍需建新前缀并删旧占位对象
+    vi.mocked(OSSListObjects).mockResolvedValue({
+      prefixes: [],
+      objects: [],
+      isTruncated: false,
+      nextContinuationToken: "",
+    } as never);
+    vi.mocked(OSSCreateFolder).mockResolvedValue(undefined as never);
+    vi.mocked(OSSRemoveObject).mockResolvedValue(undefined as never);
+
+    await ossProvider.rename(ossCtx, emptyFolder, "renamed-dir");
+    expect(OSSCreateFolder).toHaveBeenCalledWith({
+      assetId: 2,
+      bucket: "data",
+      prefix: "renamed-dir/",
+    });
+    expect(OSSRemoveObject).toHaveBeenCalledWith({
+      assetId: 2,
+      bucket: "data",
+      key: "empty-dir/",
+    });
+
+    // 2. 空文件夹复制粘贴：应在新目标建空前缀
+    vi.mocked(OSSCreateFolder).mockClear();
+    vi.mocked(OSSRemoveObject).mockClear();
+    await ossProvider.pasteItems(ossCtx, "/data/sub", "copy", [
+      { source: emptyFolder, targetPath: "/data/sub/empty-dir" },
+    ]);
+    expect(OSSCreateFolder).toHaveBeenCalledWith({
+      assetId: 2,
+      bucket: "data",
+      prefix: "sub/empty-dir/",
+    });
+    expect(OSSRemoveObject).not.toHaveBeenCalled();
+
+    // 3. statTargets 检测已存在的文件夹前缀冲突并跳过已被占用的 _copy 候选名
+    vi.mocked(OSSListObjects)
+      .mockResolvedValueOnce({
+        prefixes: ["logs/"],
+        objects: [],
+        isTruncated: false,
+        nextContinuationToken: "",
+      } as never)
+      .mockResolvedValueOnce({
+        prefixes: [],
+        objects: [],
+        isTruncated: false,
+        nextContinuationToken: "",
+      } as never);
+
+    const stats = await ossProvider.statTargets(ossCtx, ["/data/logs"]);
+    expect(stats).toHaveLength(1);
+    expect(stats[0]).toMatchObject({
+      path: "/data/logs",
+      exists: true,
+      isDir: true,
+      keepBothPath: "/data/logs_copy",
     });
   });
 });

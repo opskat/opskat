@@ -110,3 +110,10 @@ func TestFinalTransferEventMapping(t *testing.T) {
 	assert.Contains(t, partialEv.Error, "permission denied")
 	require.Len(t, partialEv.Failed, 1)
 }
+
+func TestEmitNoopWhenWailsCtxUnset(t *testing.T) {
+	b := New(context.Background(), nil, nil, nil)
+	assert.NotPanics(t, func() {
+		b.emit("transfer:progress:xfer-1", transfer.Progress{TransferID: "xfer-1", Status: transfer.StatusDone})
+	})
+}

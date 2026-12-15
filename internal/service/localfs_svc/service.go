@@ -147,8 +147,12 @@ func (s *Service) CreateFile(path string) error {
 
 // Rename 重命名或移动路径；目标已存在时报错并保持原名与原内容。
 func (s *Service) Rename(oldPath, newPath string) error {
-	if _, err := os.Lstat(newPath); err == nil {
-		return fmt.Errorf("目标已存在: %s", newPath)
+	if newInfo, err := os.Lstat(newPath); err == nil {
+		oldInfo, oldErr := os.Lstat(oldPath)
+		// 大小写不敏感文件系统上，仅修改大小写时 newPath 与 oldPath 指向同一文件，应允许继续改名。
+		if oldErr != nil || !os.SameFile(oldInfo, newInfo) || sameLocalPath(oldPath, newPath) {
+			return fmt.Errorf("目标已存在: %s", newPath)
+		}
 	} else if !os.IsNotExist(err) {
 		return fmt.Errorf("检查目标 %s 失败: %w", newPath, err)
 	}

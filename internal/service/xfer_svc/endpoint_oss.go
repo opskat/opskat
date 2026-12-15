@@ -2,7 +2,9 @@ package xfer_svc
 
 import (
 	"context"
+	"fmt"
 	"io"
+	"path/filepath"
 	"strings"
 
 	"github.com/pkg/sftp"
@@ -30,6 +32,17 @@ func normalizeOSSKey(p string) string {
 	return strings.TrimPrefix(p, "/")
 }
 
+func validateOSSRelPath(key, rel string) error {
+	if rel == "" || strings.Contains(rel, `\`) {
+		return fmt.Errorf("对象键 %q 无法映射为目标目录内的安全路径", key)
+	}
+	clean := filepath.FromSlash(rel)
+	if !filepath.IsLocal(clean) || filepath.Clean(clean) != clean {
+		return fmt.Errorf("对象键 %q 无法映射为目标目录内的安全路径", key)
+	}
+	return nil
+}
+
 func (e *ossEndpoint) listPage() oss_svc.ListPageFunc {
 	return func(ctx context.Context, prefix, token string) (*oss_svc.ListObjectsResult, error) {
 		return e.provider.ListObjects(ctx, &oss_svc.ListObjectsRequest{
@@ -49,9 +62,13 @@ func (e *ossEndpoint) Expand(ctx context.Context, srcPath string) (expandedItem,
 			if item.IsPrefix {
 				return nil
 			}
+			relPath := strings.TrimPrefix(item.Key, key)
+			if err := validateOSSRelPath(item.Key, relPath); err != nil {
+				return err
+			}
 			entries = append(entries, helper.Entry{
 				Path:    item.Key,
-				RelPath: strings.TrimPrefix(item.Key, key),
+				RelPath: relPath,
 				Size:    item.Size,
 			})
 			return nil

@@ -216,3 +216,14 @@ func TestNewSFTPSessionFromNotifiesOnUnderlyingDisconnect(t *testing.T) {
 		return !exists
 	}, time.Second, 10*time.Millisecond, "底层断开后会话应从 Manager 移除")
 }
+
+func TestNewSFTPSessionFromRejectsClosedSharedClient(t *testing.T) {
+	m := NewManager()
+	shared := &sharedClient{closed: true, refCount: 0}
+	m.sessions.Store("raced", &Session{ID: "raced", AssetID: 7, shared: shared})
+
+	id, err := m.NewSFTPSessionFrom("raced", nil)
+	require.Error(t, err, "底层 sharedClient 已关闭时不得继续增加引用并注册死会话")
+	assert.Empty(t, id)
+	assert.Equal(t, 0, shared.refCount)
+}

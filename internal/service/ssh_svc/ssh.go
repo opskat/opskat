@@ -72,6 +72,16 @@ func (sc *sharedClient) acquire() {
 	sc.mu.Unlock()
 }
 
+func (sc *sharedClient) tryAcquire() bool {
+	sc.mu.Lock()
+	defer sc.mu.Unlock()
+	if sc.closed {
+		return false
+	}
+	sc.refCount++
+	return true
+}
+
 func (sc *sharedClient) release() {
 	sc.mu.Lock()
 	defer sc.mu.Unlock()
@@ -678,7 +688,9 @@ func (m *Manager) NewSFTPSessionFrom(existingSessionID string, onClosed func(str
 		return "", fmt.Errorf("会话已关闭: %s", existingSessionID)
 	}
 
-	existing.shared.acquire()
+	if existing.shared == nil || !existing.shared.tryAcquire() {
+		return "", fmt.Errorf("会话已关闭: %s", existingSessionID)
+	}
 	sessionID := m.nextSessionID()
 	sess := &Session{
 		ID:       sessionID,
