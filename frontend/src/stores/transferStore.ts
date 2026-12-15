@@ -13,7 +13,8 @@ import {
   type TransferTabMeta,
 } from "./tabStore";
 import { useAssetStore } from "./assetStore";
-import { useSFTPStore } from "./sftpStore";
+import { registerXferRetryResolver, useSFTPStore } from "./sftpStore";
+import { xfer_svc } from "../../wailsjs/go/models";
 import { DisconnectSSH, OpenTransferSession } from "../../wailsjs/go/ssh/SSH";
 import { EventsOff, EventsOn } from "../../wailsjs/runtime/runtime";
 import {
@@ -472,6 +473,7 @@ export const useTransferStore = create<TransferStoreState>((set, get) => {
           sessionId: null,
           loading: false,
         }));
+        useSFTPStore.getState().failActiveTransfersForSide(tabId, side, i18n.t("transfer.connection.disconnected"));
       });
 
       const desiredDir = getTransferTabMeta(tabId)?.[side].dir ?? "";
@@ -1056,6 +1058,38 @@ export function restoreTransferTabs(tabs: Tab[]) {
 }
 
 registerTabRestoreHook("transfer", restoreTransferTabs);
+
+registerXferRetryResolver((tabId, retry) => {
+  const meta = getTransferTabMeta(tabId);
+  const runtime = useTransferStore.getState().tabs[tabId];
+  if (!meta || !runtime) {
+    throw new Error(i18n.t("transfer.error.sideNotConnected"));
+  }
+
+  const resolveEndpoint = (
+    ep: xfer_svc.Source,
+    side: TransferSide,
+    expectedSource: TransferSource
+  ): xfer_svc.Source => {
+    if (ep.kind !== "ssh") return ep;
+    const currentSource = meta[side].source;
+    const sideRuntime = runtime[side];
+    if (
+      !sameTransferSource(currentSource, expectedSource) ||
+      sideRuntime.connectionStatus !== "connected" ||
+      !sideRuntime.sessionId
+    ) {
+      throw new Error(i18n.t("transfer.error.sideNotConnected"));
+    }
+    return xfer_svc.Source.createFrom({ ...ep, sessionId: sideRuntime.sessionId });
+  };
+
+  return xfer_svc.StartTransferRequest.createFrom({
+    ...retry.request,
+    src: resolveEndpoint(retry.request.src, retry.xferMeta.srcSide, retry.xferMeta.srcSource),
+    dst: resolveEndpoint(retry.request.dst, retry.xferMeta.dstSide, retry.xferMeta.dstSource),
+  });
+});
 
 registerTabCloseHook((tab) => {
   if (tab.type !== "transfer") return;

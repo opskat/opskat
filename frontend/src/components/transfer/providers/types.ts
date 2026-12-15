@@ -121,6 +121,7 @@ export interface TransferSourceProvider {
   openDefault?(ctx: TransferProviderContext, entry: TransferEntry): Promise<void>;
   reveal?(ctx: TransferProviderContext, entry: TransferEntry): Promise<void>;
   editRemote?(ctx: TransferProviderContext, entry: TransferEntry): Promise<void>;
+  editRemoteExternal?(ctx: TransferProviderContext, entry: TransferEntry, editorId?: string): Promise<void>;
   copyLink?(ctx: TransferProviderContext, entry: TransferEntry): Promise<string>;
   getProperties?(ctx: TransferProviderContext, entry: TransferEntry): Promise<FilePropertiesData>;
   applyPermissions?(ctx: TransferProviderContext, req: PermissionApplyData): Promise<void>;

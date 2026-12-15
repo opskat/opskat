@@ -181,3 +181,38 @@ func TestFindInteractiveSessionByAssetSkipsSFTPOnlyAndClosed(t *testing.T) {
 	_, ok = m.FindInteractiveSessionByAsset(0)
 	assert.False(t, ok, "非法资产 ID 不应命中")
 }
+
+func TestNewSFTPSessionFromNotifiesOnUnderlyingDisconnect(t *testing.T) {
+	addr, _ := startSFTPCapableSSHServer(t)
+	client, err := ssh.Dial("tcp", addr, &ssh.ClientConfig{
+		User:            "u",
+		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
+	})
+	require.NoError(t, err)
+	shared := newSharedClient(client, nil, 0)
+	m := NewManager()
+	terminal, err := m.createSession(shared, 42, 80, 24, func(string, []byte) {}, nil, nil, "")
+	require.NoError(t, err)
+	t.Cleanup(func() { m.Disconnect(terminal.ID) })
+
+	closedCh := make(chan string, 1)
+	sftpSessionID, err := m.NewSFTPSessionFrom(terminal.ID, func(sid string) {
+		closedCh <- sid
+	})
+	require.NoError(t, err)
+
+	// 模拟底层 SSH 传输中途断开
+	require.NoError(t, client.Close())
+
+	select {
+	case sid := <-closedCh:
+		assert.Equal(t, sftpSessionID, sid)
+	case <-time.After(2 * time.Second):
+		t.Fatal("底层 SSH 连接断开后，无 PTY 的 SFTP 会话应触发 onClosed")
+	}
+
+	require.Eventually(t, func() bool {
+		_, exists := m.GetSession(sftpSessionID)
+		return !exists
+	}, time.Second, 10*time.Millisecond, "底层断开后会话应从 Manager 移除")
+}

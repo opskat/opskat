@@ -51,10 +51,11 @@ function TransferQueueRow({ transfer }: { transfer: SFTPTransfer }) {
       if (transfer.failed.length === 1) {
         return transfer.failed[0].error || transfer.error || "";
       }
-      return transfer.error || transfer.failed.map((f) => `${pathBaseName(f.srcPath)}: ${f.error}`).join("; ");
+      const detail = transfer.failed.map((f) => `${pathBaseName(f.srcPath)}: ${f.error}`).join("; ");
+      return t("transfer.queue.partialFailed", { count: transfer.failed.length, detail });
     }
     return transfer.error || null;
-  }, [transfer.error, transfer.failed, transfer.status]);
+  }, [t, transfer.error, transfer.failed, transfer.status]);
 
   return (
     <div

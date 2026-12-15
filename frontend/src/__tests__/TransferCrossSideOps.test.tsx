@@ -756,4 +756,97 @@ describe("TransferTabPanel cross-side transfer operations", () => {
     });
     expect(CancelTransfer).toHaveBeenCalledWith("xfer-300");
   });
+
+  it("marks active transfer failed on SSH disconnect and retries with new sessionId after reconnect", async () => {
+    setupLocalAndSSH();
+    const tabId = openTransferTab({ assetId: 1, assetName: "prod-ssh", assetType: "ssh" })!;
+    render(<TransferTabPanel tabId={tabId} isActive />);
+
+    const leftPane = screen.getByTestId("transfer-pane-left");
+    const rightPane = screen.getByTestId("transfer-pane-right");
+
+    await waitFor(() => {
+      expect(within(leftPane).getByText("local.txt")).toBeInTheDocument();
+      expect(within(rightPane).getByText("remote.log")).toBeInTheDocument();
+    });
+
+    // 发起从本机到 SSH (ssh-s1) 的传输
+    fireEvent.contextMenu(within(leftPane).getByText("local.txt").closest("tr")!);
+    fireEvent.click(screen.getByTestId("transfer-ctx-transferToOther"));
+    await waitFor(() => {
+      expect(StartTransfer).toHaveBeenCalledTimes(1);
+    });
+
+    // 模拟 SSH 侧连接中途断开
+    const closedCall = vi.mocked(EventsOn).mock.calls.find((c) => c[0] === "ssh:closed:xfer-sess-1");
+    expect(closedCall).toBeDefined();
+    act(() => {
+      closedCall![1]();
+    });
+
+    // 进行中的传输应立即标为失败，并显示重试按钮
+    await waitFor(() => {
+      expect(useSFTPStore.getState().transfers["xfer-100"]?.status).toBe("error");
+    });
+    const retryBtn = await screen.findByTestId("transfer-queue-retry-xfer-100");
+
+    // 断线状态下点重试不应带着旧 sessionId 发起，应提示先重连
+    vi.mocked(StartTransfer).mockClear();
+    fireEvent.click(retryBtn);
+    await waitFor(() => {
+      expect(toast.error).toHaveBeenCalled();
+    });
+    expect(StartTransfer).not.toHaveBeenCalled();
+
+    // 重新连接获得新会话 ssh-s2
+    vi.mocked(OpenTransferSession).mockResolvedValueOnce(
+      ssh.TransferSessionInfo.createFrom({ sessionId: "ssh-s2", reused: false })
+    );
+    const reconnectBtn = within(rightPane).getByRole("button", { name: /重新连接|Reconnect/i });
+    fireEvent.click(reconnectBtn);
+    await waitFor(() => {
+      expect(useTransferStore.getState().tabs[tabId]?.right.sessionId).toBe("ssh-s2");
+    });
+
+    // 重连后点重试，应使用新 sessionId "ssh-s2"
+    vi.mocked(StartTransfer).mockResolvedValueOnce("xfer-101");
+    fireEvent.click(screen.getByTestId("transfer-queue-retry-xfer-100"));
+    await waitFor(() => {
+      expect(StartTransfer).toHaveBeenCalledTimes(1);
+    });
+    const retryReq = vi.mocked(StartTransfer).mock.calls[0][0];
+    expect(retryReq.dst.sessionId).toBe("ssh-s2");
+  });
+
+  it("formats multi-item partial failure in queue via i18n instead of hardcoded backend Chinese text", async () => {
+    setupLocalAndSSH();
+    const tabId = openTransferTab({ assetId: 1, assetName: "prod-ssh", assetType: "ssh" })!;
+    render(<TransferTabPanel tabId={tabId} isActive />);
+
+    const leftPane = screen.getByTestId("transfer-pane-left");
+    await waitFor(() => {
+      expect(within(leftPane).getByText("local.txt")).toBeInTheDocument();
+    });
+
+    fireEvent.contextMenu(within(leftPane).getByText("local.txt").closest("tr")!);
+    fireEvent.click(screen.getByTestId("transfer-ctx-transferToOther"));
+    await waitFor(() => {
+      expect(StartTransfer).toHaveBeenCalledTimes(1);
+    });
+
+    emitProgress("xfer-100", {
+      transferId: "xfer-100",
+      status: "error",
+      error: "2 项传输失败: permission denied",
+      failed: [
+        { srcPath: "/Users/demo/a.txt", dstPath: "/home/ops/a.txt", error: "permission denied" },
+        { srcPath: "/Users/demo/b.txt", dstPath: "/home/ops/b.txt", error: "disk full" },
+      ],
+    });
+
+    const row = await screen.findByTestId("transfer-queue-row-xfer-100");
+    // 队列应使用 i18n 拼接失败明细，而不是直接吐出后端写死的单条摘要（漏掉第二项 disk full）
+    expect(row).toHaveTextContent("a.txt: permission denied");
+    expect(row).toHaveTextContent("b.txt: disk full");
+  });
 });

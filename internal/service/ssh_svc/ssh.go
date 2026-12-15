@@ -39,6 +39,21 @@ type sharedClient struct {
 	closed          bool
 	stopKeepalive   func()
 	agentForwarding bool
+	doneOnce        sync.Once
+	doneCh          chan struct{}
+}
+
+func (sc *sharedClient) waitDone() <-chan struct{} {
+	sc.doneOnce.Do(func() {
+		sc.doneCh = make(chan struct{})
+		go func() {
+			if sc.client != nil {
+				_ = sc.client.Wait()
+			}
+			close(sc.doneCh)
+		}()
+	})
+	return sc.doneCh
 }
 
 func newSharedClient(client *ssh.Client, closers []io.Closer, keepAliveSeconds int) *sharedClient {
@@ -119,6 +134,7 @@ type Session struct {
 	mu             sync.Mutex // guards closed only; never held across network I/O
 	writeMu        sync.Mutex // serializes stdin writes; Close does not take it
 	closed         bool
+	closedCh       chan struct{}
 	onData         func(data []byte)      // 终端输出回调
 	onClosed       func(sessionID string) // 会话关闭回调
 	onSync         func(sessionID string, state DirectorySyncState)
@@ -209,7 +225,11 @@ func (s *Session) Close() {
 		return
 	}
 	s.closed = true
+	closedCh := s.closedCh
 	s.mu.Unlock()
+	if closedCh != nil {
+		close(closedCh)
+	}
 	if s.session != nil {
 		s.closeChannel()
 	}
@@ -477,12 +497,15 @@ func (m *Manager) ConnectClient(cfg ConnectConfig) (string, error) {
 	}
 	shared := newSharedClient(client, extraClosers, cfg.KeepAliveIntervalSeconds)
 	sessionID := m.nextSessionID()
-	m.sessions.Store(sessionID, &Session{
+	sess := &Session{
 		ID:       sessionID,
 		AssetID:  cfg.AssetID,
 		shared:   shared,
+		closedCh: make(chan struct{}),
 		onClosed: cfg.OnClosed,
-	})
+	}
+	m.sessions.Store(sessionID, sess)
+	go m.watchSFTPSessionDisconnect(sess)
 	return sessionID, nil
 }
 
@@ -657,13 +680,30 @@ func (m *Manager) NewSFTPSessionFrom(existingSessionID string, onClosed func(str
 
 	existing.shared.acquire()
 	sessionID := m.nextSessionID()
-	m.sessions.Store(sessionID, &Session{
+	sess := &Session{
 		ID:       sessionID,
 		AssetID:  existing.AssetID,
 		shared:   existing.shared,
+		closedCh: make(chan struct{}),
 		onClosed: onClosed,
-	})
+	}
+	m.sessions.Store(sessionID, sess)
+	go m.watchSFTPSessionDisconnect(sess)
 	return sessionID, nil
+}
+
+// watchSFTPSessionDisconnect 监听底层 SSH 连接断开，使无 PTY 的 SFTP 会话也能及时关闭并触发 onClosed。
+func (m *Manager) watchSFTPSessionDisconnect(sess *Session) {
+	if sess.shared == nil || sess.shared.client == nil {
+		return
+	}
+	select {
+	case <-sess.closedCh:
+		return
+	case <-sess.shared.waitDone():
+		sess.Close()
+		m.sessions.Delete(sess.ID)
+	}
 }
 
 // dial 建立到目标的网络连接，支持代理和跳板机链

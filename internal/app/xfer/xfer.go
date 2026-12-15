@@ -65,7 +65,7 @@ func finalTransferEvent(res xfer_svc.Result) transferEvent {
 		if len(res.Failed) == 1 {
 			ev.Error = res.Failed[0].Error
 		} else {
-			ev.Error = fmt.Sprintf("%d 项传输失败: %s", len(res.Failed), res.Failed[0].Error)
+			ev.Error = fmt.Sprintf("%d items failed: %s", len(res.Failed), res.Failed[0].Error)
 		}
 	}
 	return ev

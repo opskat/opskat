@@ -136,6 +136,14 @@ function saveFolderTreeLayout(state: FolderTreeLayout) {
 const cancelHandlers = new Map<string, () => void>();
 const finishedHandlers = new Map<string, (transfer: SFTPTransfer) => void>();
 
+/** 重试跨来源传输前解析最新会话 ID（如 SSH 断线重连后刷新 sessionId），避免使用已失效的旧会话。 */
+type XferRetryResolver = (tabId: string, retry: XferRetrySpec) => xfer_svc.StartTransferRequest;
+let xferRetryResolver: XferRetryResolver | null = null;
+
+export function registerXferRetryResolver(resolver: XferRetryResolver | null) {
+  xferRetryResolver = resolver;
+}
+
 export interface StartXferTransferParams {
   tabId: string;
   direction: "upload" | "download" | "relay";
@@ -173,6 +181,7 @@ interface SFTPState extends FolderTreeLayout {
   clearCompletedForSession: (sessionId: string) => void;
   clearCompletedForTab: (tabId: string) => void;
   clearTransfersForTab: (tabId: string) => void;
+  failActiveTransfersForSide: (tabId: string, side: "left" | "right", error: string) => void;
   getSessionTransfers: (sessionId: string) => SFTPTransfer[];
   getTabTransfers: (tabId: string) => SFTPTransfer[];
 
@@ -384,10 +393,11 @@ export const useSFTPStore = create<SFTPState>((set, get) => ({
     if (!old) return null;
     const onFinished = finishedHandlers.get(transferId);
     if (old.xferRetry) {
+      const request = xferRetryResolver ? xferRetryResolver(old.tabId, old.xferRetry) : old.xferRetry.request;
       const newId = await get().startXferTransfer({
         tabId: old.tabId,
         direction: old.xferRetry.direction,
-        request: old.xferRetry.request,
+        request,
         xferMeta: old.xferRetry.xferMeta,
         onFinished,
       });
@@ -472,6 +482,33 @@ export const useSFTPStore = create<SFTPState>((set, get) => ({
       }
       return { transfers: kept };
     });
+  },
+
+  failActiveTransfersForSide: (tabId, side, error) => {
+    const affected: string[] = [];
+    set((state) => {
+      let changed = false;
+      const next: Record<string, SFTPTransfer> = {};
+      for (const [id, t] of Object.entries(state.transfers)) {
+        if (
+          t.tabId === tabId &&
+          t.status === "active" &&
+          (t.xferMeta?.srcSide === side || t.xferMeta?.dstSide === side)
+        ) {
+          affected.push(id);
+          next[id] = { ...t, status: "error", error };
+          changed = true;
+        } else {
+          next[id] = t;
+        }
+      }
+      return changed ? { transfers: next } : state;
+    });
+    for (const id of affected) {
+      cancelHandlers.get(id)?.();
+      cancelHandlers.delete(id);
+      EventsOff("transfer:progress:" + id);
+    }
   },
 
   getSessionTransfers: (sessionId) => {

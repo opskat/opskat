@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { toast } from "sonner";
+import { getExternalEditSettings, openExternalEdit } from "@/lib/externalEditApi";
 import { TransferTabPanel } from "@/components/transfer/TransferTabPanel";
 import { PermissionDialog } from "@/components/terminal/file-manager/PermissionDialog";
 import { PropertiesDialog } from "@/components/terminal/file-manager/PropertiesDialog";
@@ -69,6 +70,7 @@ vi.mock("@/lib/externalEditApi", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/externalEditApi")>();
   return {
     ...actual,
+    getExternalEditSettings: vi.fn(),
     openExternalEdit: vi.fn(),
   };
 });
@@ -531,6 +533,62 @@ describe("TransferTabPanel same-side operations & SSH permissions", () => {
       expect(screen.getByText("0644")).toBeInTheDocument();
     });
     expect(SFTPProperties).not.toHaveBeenCalled();
+  });
+
+  it("SSH source context menu exposes external editor and open-with submenu like FileManagerPanel", async () => {
+    setupBasicLocalAndSSH();
+    vi.mocked(getExternalEditSettings).mockResolvedValue({
+      defaultEditorId: "builtin",
+      editors: [
+        { id: "builtin", name: "Built-in", available: true, default: true },
+        { id: "vscode", name: "VS Code", available: true, default: false },
+        { id: "zed", name: "Zed", available: true, default: false },
+      ],
+    } as Awaited<ReturnType<typeof getExternalEditSettings>>);
+    vi.mocked(openExternalEdit).mockResolvedValue({
+      id: "ext-1",
+      assetName: "prod-ssh",
+    } as Awaited<ReturnType<typeof openExternalEdit>>);
+
+    const tabId = openTransferTab({ assetId: 1, assetName: "prod-ssh", assetType: "ssh" })!;
+    render(<TransferTabPanel tabId={tabId} isActive />);
+
+    const rightPane = screen.getByTestId("transfer-pane-right");
+    await waitFor(() => {
+      expect(within(rightPane).getByText("config.yaml")).toBeInTheDocument();
+    });
+
+    // 右键 SSH 文件 -> 应有内置编辑、默认外部编辑器、打开方式子菜单
+    fireEvent.contextMenu(within(rightPane).getByText("config.yaml").closest("tr")!);
+    expect(screen.getByTestId("transfer-ctx-edit")).toBeInTheDocument();
+    expect(screen.getByTestId("transfer-ctx-externalEdit")).toBeInTheDocument();
+    expect(screen.getByTestId("transfer-ctx-openWith")).toBeInTheDocument();
+
+    // 点击「使用外部编辑器打开」-> 解析默认外部编辑器并调用 openExternalEdit
+    fireEvent.click(screen.getByTestId("transfer-ctx-externalEdit"));
+    await waitFor(() => {
+      expect(openExternalEdit).toHaveBeenCalledWith({
+        assetId: 1,
+        sessionId: "xfer-1",
+        remotePath: "/srv/config.yaml",
+        editorId: "vscode",
+      });
+    });
+
+    // 再次右键 -> 展开「打开方式」子菜单并选择 Zed
+    vi.mocked(openExternalEdit).mockClear();
+    fireEvent.contextMenu(within(rightPane).getByText("config.yaml").closest("tr")!);
+    fireEvent.click(screen.getByTestId("transfer-ctx-openWith"));
+    const zedBtn = await screen.findByTestId("transfer-ctx-openWith-editor-zed");
+    fireEvent.click(zedBtn);
+    await waitFor(() => {
+      expect(openExternalEdit).toHaveBeenCalledWith({
+        assetId: 1,
+        sessionId: "xfer-1",
+        remotePath: "/srv/config.yaml",
+        editorId: "zed",
+      });
+    });
   });
 });
 

@@ -4876,7 +4876,8 @@
       "cancel": "Cancel",
       "retry": "Retry",
       "remove": "Remove",
-      "skippedSymlinks": "Skipped {{count}} symlinks: {{paths}}"
+      "skippedSymlinks": "Skipped {{count}} symlinks: {{paths}}",
+      "partialFailed": "{{count}} items failed: {{detail}}"
     }
   }
 }

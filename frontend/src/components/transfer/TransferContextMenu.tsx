@@ -2,9 +2,11 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "re
 import { useTranslation } from "react-i18next";
 import { createPortal } from "react-dom";
 import {
+  AppWindow,
   ArrowDown,
   ArrowLeftRight,
   ArrowUp,
+  ChevronRight,
   Clipboard,
   Copy,
   Edit3,
@@ -22,6 +24,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { cn, computeContextMenuPosition } from "@opskat/ui";
+import type { ExternalEditEditor } from "@/lib/externalEditApi";
 import type { TransferCapabilities, TransferEntry } from "./providers";
 
 export type TransferMenuAction =
@@ -29,6 +32,7 @@ export type TransferMenuAction =
   | "open"
   | "openDefault"
   | "edit"
+  | "externalEdit"
   | "copy"
   | "cut"
   | "paste"
@@ -61,6 +65,9 @@ export interface TransferContextMenuProps {
   /** 第一项「上传/下载/复制到 〈对侧来源〉:〈对侧目录〉」的文案；对侧未选来源时为空。 */
   transferToOtherLabel?: string;
   transferDirection?: "upload" | "download" | "relay";
+  externalEditors?: ExternalEditEditor[];
+  defaultEditorId?: string;
+  onOpenWithEditor?: (editorId: string) => void;
   onAction: (action: TransferMenuAction) => void;
   onClose: () => void;
 }
@@ -74,13 +81,21 @@ export function TransferContextMenu({
   canShowProperties,
   transferToOtherLabel,
   transferDirection = "relay",
+  externalEditors = [],
+  defaultEditorId,
+  onOpenWithEditor,
   onAction,
   onClose,
 }: TransferContextMenuProps) {
   const { t } = useTranslation();
   const ref = useRef<HTMLDivElement>(null);
+  const openWithTriggerRef = useRef<HTMLButtonElement>(null);
+  const submenuRef = useRef<HTMLDivElement>(null);
+  const closeSubmenuTimerRef = useRef<number | null>(null);
   const [pos, setPos] = useState({ top: ctx.y, left: ctx.x });
   const [visible, setVisible] = useState(false);
+  const [submenuOpen, setSubmenuOpen] = useState(false);
+  const [submenuPos, setSubmenuPos] = useState({ top: ctx.y, left: ctx.x });
 
   useLayoutEffect(() => {
     const el = ref.current;
@@ -103,7 +118,8 @@ export function TransferContextMenu({
       if (e.key === "Escape") onClose();
     };
     const handleOutside = (e: Event) => {
-      if (ref.current?.contains(e.target as Node)) return;
+      const target = e.target as Node;
+      if (ref.current?.contains(target) || submenuRef.current?.contains(target)) return;
       onClose();
     };
     const timer = setTimeout(() => {
@@ -113,11 +129,50 @@ export function TransferContextMenu({
     document.addEventListener("keydown", handleKey);
     return () => {
       clearTimeout(timer);
+      if (closeSubmenuTimerRef.current !== null) {
+        window.clearTimeout(closeSubmenuTimerRef.current);
+      }
       document.removeEventListener("pointerdown", handleOutside, true);
       document.removeEventListener("contextmenu", handleOutside, true);
       document.removeEventListener("keydown", handleKey);
     };
   }, [onClose]);
+
+  const clearSubmenuTimer = () => {
+    if (closeSubmenuTimerRef.current !== null) {
+      window.clearTimeout(closeSubmenuTimerRef.current);
+      closeSubmenuTimerRef.current = null;
+    }
+  };
+
+  const openSubmenu = () => {
+    clearSubmenuTimer();
+    const triggerRect = openWithTriggerRef.current?.getBoundingClientRect();
+    if (triggerRect) {
+      const next = computeContextMenuPosition({
+        anchorX: triggerRect.right + 2,
+        anchorY: triggerRect.top,
+        width: 192,
+        height: 180,
+        viewportWidth: window.innerWidth,
+        viewportHeight: window.innerHeight,
+      });
+      setSubmenuPos({ top: next.top, left: next.left });
+    }
+    setSubmenuOpen(true);
+  };
+
+  const scheduleCloseSubmenu = () => {
+    clearSubmenuTimer();
+    closeSubmenuTimerRef.current = window.setTimeout(() => {
+      setSubmenuOpen(false);
+    }, 120);
+  };
+
+  const closeSubmenu = () => {
+    clearSubmenuTimer();
+    setSubmenuOpen(false);
+  };
 
   const item = (
     action: TransferMenuAction,
@@ -136,6 +191,7 @@ export function TransferContextMenu({
           ? "text-destructive hover:bg-destructive/10 [&_svg]:text-destructive"
           : "hover:bg-accent hover:text-accent-foreground [&_svg:not([class*='text-'])]:text-muted-foreground"
       )}
+      onMouseEnter={closeSubmenu}
       onClick={() => {
         if (!opts.disabled) {
           onAction(action);
@@ -211,6 +267,39 @@ export function TransferContextMenu({
     }
     if (!isMulti && !entry.isDir && capabilities.canEditRemote) {
       openGroup.push(item("edit", <PencilLine />, t("transfer.menu.edit")));
+      openGroup.push(item("externalEdit", <ExternalLink />, t("externalEdit.actions.open")));
+      openGroup.push(
+        <button
+          key="openWith"
+          ref={openWithTriggerRef}
+          type="button"
+          data-testid="transfer-ctx-openWith"
+          aria-haspopup="menu"
+          aria-expanded={submenuOpen}
+          className={cn(
+            "flex w-full items-center justify-between gap-2 rounded-sm px-2 py-1.5 text-left text-xs cursor-default select-none hover:bg-accent hover:text-accent-foreground [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-3.5 [&_svg:not([class*='text-'])]:text-muted-foreground",
+            submenuOpen && "bg-accent text-accent-foreground"
+          )}
+          onMouseEnter={openSubmenu}
+          onMouseLeave={scheduleCloseSubmenu}
+          onClick={openSubmenu}
+          onKeyDown={(event) => {
+            if (event.key === "ArrowRight" || event.key === "Enter" || event.key === " ") {
+              event.preventDefault();
+              openSubmenu();
+            } else if (event.key === "ArrowLeft") {
+              event.preventDefault();
+              closeSubmenu();
+            }
+          }}
+        >
+          <span className="flex min-w-0 items-center gap-2">
+            <AppWindow />
+            <span className="truncate">{t("externalEdit.actions.openWith")}</span>
+          </span>
+          <ChevronRight className="size-3.5 text-muted-foreground" />
+        </button>
+      );
     }
 
     const clipGroup: ReactNode[] = [];
@@ -259,16 +348,76 @@ export function TransferContextMenu({
 
   if (content.length === 0) return null;
 
+  const showOpenWithSubmenu = Boolean(
+    submenuOpen && ctx.entry && !ctx.entry.isDir && ctx.selectedEntries.length <= 1 && capabilities.canEditRemote
+  );
+
   return createPortal(
-    <div
-      ref={ref}
-      role="menu"
-      data-testid="transfer-context-menu"
-      style={{ top: pos.top, left: pos.left, visibility: visible ? "visible" : "hidden" }}
-      className="fixed z-50 min-w-[11rem] rounded-md border border-border bg-popover p-1 text-popover-foreground shadow-md"
-    >
-      {content}
-    </div>,
+    <>
+      <div
+        ref={ref}
+        role="menu"
+        data-testid="transfer-context-menu"
+        style={{ top: pos.top, left: pos.left, visibility: visible ? "visible" : "hidden" }}
+        className="fixed z-50 min-w-[11rem] rounded-md border border-border bg-popover p-1 text-popover-foreground shadow-md"
+      >
+        {content}
+      </div>
+
+      {showOpenWithSubmenu && (
+        <div
+          ref={submenuRef}
+          role="menu"
+          data-testid="transfer-ctx-openWith-submenu"
+          style={{ top: submenuPos.top, left: submenuPos.left }}
+          className="fixed z-50 min-w-[11rem] max-w-[16rem] max-h-[min(18rem,calc(100vh-16px))] overflow-y-auto rounded-md border border-border bg-popover p-1 text-popover-foreground shadow-md"
+          onMouseEnter={openSubmenu}
+          onMouseLeave={scheduleCloseSubmenu}
+          onKeyDown={(event) => {
+            if (event.key === "ArrowLeft") {
+              event.preventDefault();
+              closeSubmenu();
+              openWithTriggerRef.current?.focus();
+            }
+          }}
+        >
+          {externalEditors.length === 0 ? (
+            <button
+              type="button"
+              role="menuitem"
+              disabled
+              data-testid="transfer-ctx-openWith-empty"
+              className="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-xs text-muted-foreground cursor-default select-none disabled:pointer-events-none disabled:opacity-50"
+            >
+              {t("externalEdit.actions.noExternalEditors")}
+            </button>
+          ) : (
+            externalEditors.map((editor) => {
+              const isDefault = defaultEditorId ? editor.id === defaultEditorId : editor.default;
+              return (
+                <button
+                  key={editor.id}
+                  type="button"
+                  role="menuitem"
+                  data-testid={`transfer-ctx-openWith-editor-${editor.id}`}
+                  className="flex w-full items-center justify-between gap-2 rounded-sm px-2 py-1.5 text-left text-xs cursor-default select-none hover:bg-accent hover:text-accent-foreground"
+                  onClick={() => {
+                    onOpenWithEditor?.(editor.id);
+                  }}
+                >
+                  <span className="truncate">{editor.name}</span>
+                  {isDefault && (
+                    <span className="shrink-0 rounded-full border border-border bg-muted px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground">
+                      {t("externalEdit.settings.defaultBadge")}
+                    </span>
+                  )}
+                </button>
+              );
+            })
+          )}
+        </div>
+      )}
+    </>,
     document.body
   );
 }

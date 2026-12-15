@@ -47,7 +47,8 @@ import { useAssetStore } from "@/stores/assetStore";
 import { selectFolderTreeVisible, useSFTPStore } from "@/stores/sftpStore";
 import { openTransferTab } from "@/stores/transferStore";
 import { getAssetType } from "@/lib/assetTypes";
-import { findEditorTabId, openRemoteFileEditorTab, openSettingsTab, useTabStore } from "@/stores/tabStore";
+import { filterAvailableExternalEditors, openRemoteBuiltInEditor } from "@/lib/remoteFileEditor";
+import { findEditorTabId, openSettingsTab, useTabStore } from "@/stores/tabStore";
 import { ExternalEditCompareWorkbench } from "./external-edit/CompareWorkbench";
 import { ExternalEditMergeWorkbench } from "./external-edit/MergeWorkbench";
 import { ExternalEditPendingDialog, type ExternalEditPendingItem } from "./external-edit/PendingDialog";
@@ -613,7 +614,7 @@ export function FileManagerPanel({
   );
 
   const availableExternalEditors = useMemo(
-    () => (externalEditorSettings?.editors || []).filter((editor) => editor.available && editor.id !== builtInEditorID),
+    () => filterAvailableExternalEditors(externalEditorSettings),
     [externalEditorSettings]
   );
 
@@ -625,14 +626,7 @@ export function FileManagerPanel({
         return;
       }
       try {
-        await openRemoteFileEditorTab({
-          assetId,
-          remotePath,
-          createSession: async () => {
-            const session = await openExternalEdit({ assetId, sessionId, remotePath, editorId: builtInEditorID });
-            return { sessionId: session.id, assetName: session.assetName };
-          },
-        });
+        await openRemoteBuiltInEditor({ assetId, sessionId, remotePath });
       } catch (error) {
         setBuiltInBlock({ remotePath, reasonKey: builtInOpenReasonKey(error) });
       }

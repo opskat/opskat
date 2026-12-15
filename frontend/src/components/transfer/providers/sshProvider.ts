@@ -16,8 +16,7 @@ import {
   getPathBaseName,
   normalizeRemotePath,
 } from "@/components/terminal/file-manager/utils";
-import { builtInEditorID, openExternalEdit } from "@/lib/externalEditApi";
-import { openRemoteFileEditorTab } from "@/stores/tabStore";
+import { openRemoteBuiltInEditor, openRemoteWithExternalEditor } from "@/lib/remoteFileEditor";
 import { errorMessage } from "@/lib/errorMessage";
 import type {
   DeleteItemResult,
@@ -215,20 +214,22 @@ export const sshProvider: TransferSourceProvider = {
     if (ctx.source.kind !== "ssh") {
       throw new Error("SSH source is required");
     }
-    const sessionId = requireSession(ctx);
-    const assetId = ctx.source.assetId;
-    await openRemoteFileEditorTab({
-      assetId,
+    await openRemoteBuiltInEditor({
+      assetId: ctx.source.assetId,
+      sessionId: requireSession(ctx),
       remotePath: entry.path,
-      createSession: async () => {
-        const session = await openExternalEdit({
-          assetId,
-          sessionId,
-          remotePath: entry.path,
-          editorId: builtInEditorID,
-        });
-        return { sessionId: session.id, assetName: session.assetName };
-      },
+    });
+  },
+
+  async editRemoteExternal(ctx, entry, editorId) {
+    if (ctx.source.kind !== "ssh") {
+      throw new Error("SSH source is required");
+    }
+    await openRemoteWithExternalEditor({
+      assetId: ctx.source.assetId,
+      sessionId: requireSession(ctx),
+      remotePath: entry.path,
+      editorId,
     });
   },
 

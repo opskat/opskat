@@ -12,6 +12,8 @@ import {
   type PermissionApplyData,
 } from "@/components/terminal/file-manager/PermissionDialog";
 import { PropertiesDialog } from "@/components/terminal/file-manager/PropertiesDialog";
+import { getExternalEditSettings, type ExternalEditSettings } from "@/lib/externalEditApi";
+import { filterAvailableExternalEditors } from "@/lib/remoteFileEditor";
 import { notifyCopied, notifySuccess } from "@/lib/notify";
 import { errorMessage } from "@/lib/errorMessage";
 import { getTransferProvider, type TransferCapabilities, type TransferEntry, type TransferSide } from "./providers";
@@ -115,6 +117,8 @@ export function TransferPane({
   const [pendingSwitchSource, setPendingSwitchSource] = useState<TransferSource | null>(null);
   const [permissionEntry, setPermissionEntry] = useState<TransferEntry | null>(null);
   const [propertiesEntry, setPropertiesEntry] = useState<TransferEntry | null>(null);
+  const [externalEditorSettings, setExternalEditorSettings] = useState<ExternalEditSettings | null>(null);
+  const editorSettingsReqRef = useRef(0);
   const [prevScope, setPrevScope] = useState({ source, dir: runtime.dir });
   if (prevScope.source !== source || prevScope.dir !== runtime.dir) {
     setPrevScope({ source, dir: runtime.dir });
@@ -189,6 +193,22 @@ export function TransferPane({
   }, [provider, providerCtx]);
 
   const activeCtxMenu = isActiveSide ? ctxMenu : null;
+
+  const availableExternalEditors = useMemo(
+    () => filterAvailableExternalEditors(externalEditorSettings),
+    [externalEditorSettings]
+  );
+
+  const loadExternalEditorSettings = useCallback(() => {
+    const reqId = ++editorSettingsReqRef.current;
+    void getExternalEditSettings()
+      .then((data) => {
+        if (reqId === editorSettingsReqRef.current) {
+          setExternalEditorSettings(data);
+        }
+      })
+      .catch(() => undefined);
+  }, []);
 
   const isWideTree = paneWidth >= TREE_WIDE_THRESHOLD_PX;
   const treeVisible = isWideTree ? treeWideVisible : treeNarrowVisible;
@@ -589,8 +609,20 @@ export function TransferPane({
         targets = [entry];
       }
       setCtxMenu({ x: e.clientX, y: e.clientY, entry, selectedEntries: targets });
+      if (capabilities.canEditRemote && !entry.isDir && targets.length === 1) {
+        loadExternalEditorSettings();
+      }
     },
-    [onActivateSide, runtime.selectedKeys, selectEntry, selectedEntries, side, tabId]
+    [
+      capabilities.canEditRemote,
+      loadExternalEditorSettings,
+      onActivateSide,
+      runtime.selectedKeys,
+      selectEntry,
+      selectedEntries,
+      side,
+      tabId,
+    ]
   );
 
   const handleBlankContextMenu = useCallback(
@@ -629,6 +661,11 @@ export function TransferPane({
         case "edit":
           if (entry && provider.editRemote) {
             void provider.editRemote(providerCtx, entry).catch((err) => toast.error(errorMessage(err)));
+          }
+          break;
+        case "externalEdit":
+          if (entry && provider.editRemoteExternal) {
+            void provider.editRemoteExternal(providerCtx, entry).catch((err) => toast.error(errorMessage(err)));
           }
           break;
         case "copy":
@@ -716,6 +753,16 @@ export function TransferPane({
       t,
       tabId,
     ]
+  );
+
+  const handleOpenWithEditor = useCallback(
+    (editorId: string) => {
+      const entry = ctxMenu?.entry;
+      setCtxMenu(null);
+      if (!provider?.editRemoteExternal || !entry) return;
+      void provider.editRemoteExternal(providerCtx, entry, editorId).catch((err) => toast.error(errorMessage(err)));
+    },
+    [ctxMenu, provider, providerCtx]
   );
 
   const loadEntryProperties = useCallback(
@@ -1034,6 +1081,9 @@ export function TransferPane({
           canShowProperties={(entry) => provider.canShowProperties(entry)}
           transferToOtherLabel={transferToOtherLabel}
           transferDirection={transferDirection}
+          externalEditors={availableExternalEditors}
+          defaultEditorId={externalEditorSettings?.defaultEditorId}
+          onOpenWithEditor={handleOpenWithEditor}
           onAction={handleMenuAction}
           onClose={() => setCtxMenu(null)}
         />

@@ -4876,7 +4876,8 @@
       "cancel": "取消",
       "retry": "重试",
       "remove": "移除",
-      "skippedSymlinks": "已跳过 {{count}} 个符号链接：{{paths}}"
+      "skippedSymlinks": "已跳过 {{count}} 个符号链接：{{paths}}",
+      "partialFailed": "{{count}} 项传输失败：{{detail}}"
     }
   }
 }
