@@ -137,3 +137,32 @@ func (l *LocalFS) Properties(path string) (localfs_svc.FileProperties, error) {
 func (l *LocalFS) Capabilities() localfs_svc.Capabilities {
 	return l.service.Capabilities()
 }
+
+// Trash 将一组本机路径移入系统废纸篓/回收站，逐项返回结果；单项失败不中断其它项。
+func (l *LocalFS) Trash(paths []string) []localfs_svc.TrashItemResult {
+	results := make([]localfs_svc.TrashItemResult, 0, len(paths))
+	for _, p := range paths {
+		if err := requireAbsPath(p); err != nil {
+			results = append(results, localfs_svc.TrashItemResult{Path: p, Error: err.Error()})
+			continue
+		}
+		results = append(results, l.service.Trash([]string{p})...)
+	}
+	return results
+}
+
+// OpenDefault 用系统默认程序打开本机路径。
+func (l *LocalFS) OpenDefault(path string) error {
+	if err := requireAbsPath(path); err != nil {
+		return err
+	}
+	return l.service.OpenDefault(path)
+}
+
+// Reveal 在访达/资源管理器中显示本机路径。
+func (l *LocalFS) Reveal(path string) error {
+	if err := requireAbsPath(path); err != nil {
+		return err
+	}
+	return l.service.Reveal(path)
+}

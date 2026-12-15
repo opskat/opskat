@@ -36,6 +36,24 @@ func TestLocalFSRejectsNonAbsolutePathsAtBoundary(t *testing.T) {
 	_, err = b.Properties("relative")
 	require.Error(t, err)
 	require.Error(t, b.ApplyPermissions(localfs_svc.PermissionApplyRequest{Path: "relative"}))
+	require.Error(t, b.OpenDefault("relative"))
+	require.Error(t, b.OpenDefault(""))
+	require.Error(t, b.Reveal("relative"))
+	require.Error(t, b.Reveal(""))
+}
+
+func TestLocalFSTrashReportsPerItemResults(t *testing.T) {
+	b := newTestLocalFS(t)
+	missing := filepath.Join(t.TempDir(), "not-found.txt")
+
+	got := b.Trash([]string{"relative/a", "", missing})
+	require.Len(t, got, 3)
+	assert.Equal(t, "relative/a", got[0].Path)
+	assert.NotEmpty(t, got[0].Error)
+	assert.Equal(t, "", got[1].Path)
+	assert.NotEmpty(t, got[1].Error)
+	assert.Equal(t, missing, got[2].Path)
+	assert.NotEmpty(t, got[2].Error)
 }
 
 func TestLocalFSStatTargetsReportsInvalidPathPerItem(t *testing.T) {
