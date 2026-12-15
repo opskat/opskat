@@ -127,12 +127,10 @@ func TestFreedesktopTrashUnavailableVolumeKeepsOriginalFile(t *testing.T) {
 	require.NoError(t, os.MkdirAll(subDir, 0o755))
 	// 创建一个无 sticky 位的 .Trash，规范要求忽略它。
 	require.NoError(t, os.Mkdir(filepath.Join(roTop, ".Trash"), 0o755))
+	// 以普通文件占位 .Trash-1000，使创建目录必然失败（不受 root 权限影响）。
+	require.NoError(t, os.WriteFile(filepath.Join(roTop, ".Trash-1000"), []byte("blocker"), 0o600))
 	volFile := filepath.Join(subDir, "important.txt")
 	require.NoError(t, os.WriteFile(volFile, []byte("keep-me"), 0o600))
-
-	// 将 topdir 设为只读，使 .Trash-$uid 也无法创建。
-	require.NoError(t, os.Chmod(roTop, 0o555))
-	t.Cleanup(func() { _ = os.Chmod(roTop, 0o755) })
 
 	env := freedesktopEnv{
 		xdgDataHome: filepath.Join(root, "home-xdg"),
