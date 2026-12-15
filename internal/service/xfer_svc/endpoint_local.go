@@ -77,7 +77,8 @@ func (e *localEndpoint) Write(
 		return fmt.Errorf("获取本机目标文件信息失败: %w", err)
 	}
 
-	tempPath := filepath.Join(dir, fmt.Sprintf(".%s.opskat-part-%d", filepath.Base(dstPath), time.Now().UnixNano()))
+	baseName := filepath.Base(dstPath)
+	tempPath := filepath.Join(dir, fmt.Sprintf(".%s%s%d", baseName, partFileMarker, time.Now().UnixNano()))
 	localFile, err := os.OpenFile(tempPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm) //nolint:gosec // 路径已由 IPC 边界校验，权限继承目标
 	if err != nil {
 		return fmt.Errorf("创建本机临时文件失败: %w", err)
@@ -111,7 +112,27 @@ func (e *localEndpoint) Write(
 		return fmt.Errorf("提交本机文件失败: %w", err)
 	}
 	committed = true
+	cleanupStaleLocalPartFiles(ctx, dir, baseName)
 	return nil
+}
+
+// cleanupStaleLocalPartFiles 在同名目标原子提交成功后，清理同目录下该目标名早先断线/异常留下的 part 残留。
+// 目标文件已完整落盘，残留清理属于尽力而为的善后恢复：失败只记日志，不把已完成的传输误标为失败。
+func cleanupStaleLocalPartFiles(ctx context.Context, dir, baseName string) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		logger.Ctx(ctx).Warn("list dir for stale local part cleanup", zap.String("dir", dir), zap.Error(err))
+		return
+	}
+	for _, entry := range entries {
+		if entry.IsDir() || entry.Type()&os.ModeSymlink != 0 || !isStalePartFile(entry.Name(), baseName) {
+			continue
+		}
+		stalePath := filepath.Join(dir, entry.Name())
+		if rmErr := os.Remove(stalePath); rmErr != nil && !os.IsNotExist(rmErr) {
+			logger.Ctx(ctx).Warn("remove stale local part file", zap.String("path", stalePath), zap.Error(rmErr))
+		}
+	}
 }
 
 func (e *localEndpoint) EnsureDir(_ context.Context, dstPath string) error {
@@ -126,13 +147,52 @@ func (e *localEndpoint) JoinPath(dstBase, relPath string) string {
 }
 
 // DeleteSource 本机删源一律走系统废纸篓服务，移入失败直接报错，绝不改为永久删除。
-func (e *localEndpoint) DeleteSource(_ context.Context, srcPath string, _ bool) error {
-	results := e.trash.Trash([]string{srcPath})
-	if len(results) == 0 {
-		return fmt.Errorf("移入废纸篓失败: %s", srcPath)
+// 当目录中存在被跳过的符号链接时，只逐项移入已传成功的文件与因此变空的子目录，保留符号链接及非空祖先目录。
+func (e *localEndpoint) DeleteSource(ctx context.Context, srcPath string, exp expandedItem) error {
+	if !exp.isDir || len(exp.skipped) == 0 {
+		return trashLocalPaths(e.trash, []string{srcPath})
 	}
-	if results[0].Error != "" {
-		return fmt.Errorf("移入废纸篓失败: %s", results[0].Error)
+	if len(exp.entries) > 0 {
+		paths := make([]string, 0, len(exp.entries))
+		for _, entry := range exp.entries {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			paths = append(paths, entry.Path)
+		}
+		if err := trashLocalPaths(e.trash, paths); err != nil {
+			return err
+		}
+	}
+	for _, dir := range ancestorDirsDeepestFirst(srcPath, exp.entries, filepath.Clean, filepath.Dir) {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		entries, err := os.ReadDir(dir)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if len(entries) == 0 {
+			if err := trashLocalPaths(e.trash, []string{dir}); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func trashLocalPaths(trash LocalTrasher, paths []string) error {
+	results := trash.Trash(paths)
+	if len(results) != len(paths) {
+		return fmt.Errorf("移入废纸篓失败: %s", paths[0])
+	}
+	for _, r := range results {
+		if r.Error != "" {
+			return fmt.Errorf("移入废纸篓失败: %s", r.Error)
+		}
 	}
 	return nil
 }

@@ -984,3 +984,237 @@ func TestOSSPrefixRejectsPathTraversalKeys(t *testing.T) {
 	_, err = os.Stat(filepath.Join(parentDir, "win-escape.txt"))
 	assert.True(t, os.IsNotExist(err), "不得在目标目录外写入 win-escape.txt")
 }
+
+func TestMoveSourcePreservesSkippedSymlinksAndNonEmptyDirs(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink creation requires elevated privileges on Windows")
+	}
+
+	sftpProv := newFakeSFTPProvider()
+	rootA := sftpProv.addSession(t, "sess-a")
+	ossProv := newFakeOSSProvider()
+
+	t.Run("ssh_move_dir_with_symlink_preserves_symlink_and_prunes_empty_subdir", func(t *testing.T) {
+		srcDir := filepath.Join(rootA, "remote-dir")
+		require.NoError(t, os.MkdirAll(filepath.Join(srcDir, "deep"), 0o755))
+		require.NoError(t, os.MkdirAll(filepath.Join(srcDir, "keep-sub"), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(srcDir, "deep", "x.txt"), []byte("deep-content"), 0o644))
+		require.NoError(t, os.WriteFile(filepath.Join(srcDir, "keep-sub", "ok.txt"), []byte("ok-content"), 0o644))
+		require.NoError(t, os.Symlink("/etc/passwd", filepath.Join(srcDir, "lnk")))
+		require.NoError(t, os.Symlink("/etc/passwd", filepath.Join(srcDir, "keep-sub", "sub-lnk")))
+
+		dstDir := filepath.Join(t.TempDir(), "remote-dir")
+		svc := New(sftpProv, ossProv, &fakeTrasher{})
+		onProg, _ := collectProgress()
+		res := svc.Run(context.Background(), "mv-ssh-sym", StartTransferRequest{
+			Src:        Source{Kind: SourceKindSSH, SessionID: "sess-a"},
+			Dst:        Source{Kind: SourceKindLocal},
+			Items:      []TransferItem{{SrcPath: sftpiotest.RemotePath(srcDir), DstPath: dstDir}},
+			MoveSource: true,
+		}, onProg)
+
+		require.NoError(t, res.Err)
+		require.Empty(t, res.Failed)
+		require.Len(t, res.Skipped, 2)
+
+		// 目标侧收到真实文件，不含符号链接
+		gotX, err := os.ReadFile(filepath.Clean(filepath.Join(dstDir, "deep", "x.txt")))
+		require.NoError(t, err)
+		assert.Equal(t, "deep-content", string(gotX))
+		gotOK, err := os.ReadFile(filepath.Clean(filepath.Join(dstDir, "keep-sub", "ok.txt")))
+		require.NoError(t, err)
+		assert.Equal(t, "ok-content", string(gotOK))
+		_, err = os.Lstat(filepath.Join(dstDir, "lnk"))
+		assert.True(t, os.IsNotExist(err))
+
+		// 源侧：已传文件与因此变空的子目录被删；被跳过的符号链接及非空父目录保留
+		_, err = os.Lstat(filepath.Join(srcDir, "deep", "x.txt"))
+		assert.True(t, os.IsNotExist(err), "已传文件 deep/x.txt 应被删除")
+		_, err = os.Lstat(filepath.Join(srcDir, "deep"))
+		assert.True(t, os.IsNotExist(err), "变空的子目录 deep 应被删除")
+
+		_, err = os.Lstat(filepath.Join(srcDir, "keep-sub", "ok.txt"))
+		assert.True(t, os.IsNotExist(err), "已传文件 keep-sub/ok.txt 应被删除")
+		_, err = os.Lstat(filepath.Join(srcDir, "keep-sub", "sub-lnk"))
+		require.NoError(t, err, "被跳过的符号链接 keep-sub/sub-lnk 必须保留")
+		_, err = os.Lstat(filepath.Join(srcDir, "keep-sub"))
+		require.NoError(t, err, "含跳过符号链接的目录 keep-sub 必须保留")
+
+		_, err = os.Lstat(filepath.Join(srcDir, "lnk"))
+		require.NoError(t, err, "被跳过的符号链接 lnk 必须保留")
+		_, err = os.Lstat(srcDir)
+		require.NoError(t, err, "非空的源目录 remote-dir 必须保留")
+	})
+
+	t.Run("local_move_dir_with_symlink_uses_trash_and_preserves_symlink", func(t *testing.T) {
+		srcDir := filepath.Join(t.TempDir(), "local-dir")
+		require.NoError(t, os.MkdirAll(filepath.Join(srcDir, "deep"), 0o755))
+		deepFile := filepath.Join(srcDir, "deep", "x.txt")
+		require.NoError(t, os.WriteFile(deepFile, []byte("local-deep"), 0o644))
+		symPath := filepath.Join(srcDir, "lnk")
+		require.NoError(t, os.Symlink("/etc/passwd", symPath))
+
+		dstDir := filepath.Join(rootA, "local-dir-dst")
+		trasher := &fakeTrasher{}
+		svc := New(sftpProv, ossProv, trasher)
+		onProg, _ := collectProgress()
+		res := svc.Run(context.Background(), "mv-local-sym", StartTransferRequest{
+			Src:        Source{Kind: SourceKindLocal},
+			Dst:        Source{Kind: SourceKindSSH, SessionID: "sess-a"},
+			Items:      []TransferItem{{SrcPath: srcDir, DstPath: sftpiotest.RemotePath(dstDir)}},
+			MoveSource: true,
+		}, onProg)
+
+		require.NoError(t, res.Err)
+		require.Empty(t, res.Failed)
+		assert.Equal(t, []string{symPath}, res.Skipped)
+
+		assert.Contains(t, trasher.trashed, deepFile, "已传文件应走废纸篓删除")
+		assert.Contains(t, trasher.trashed, filepath.Join(srcDir, "deep"), "变空的子目录应走废纸篓删除")
+		assert.NotContains(t, trasher.trashed, srcDir, "含跳过符号链接的源目录不得移入废纸篓")
+		assert.NotContains(t, trasher.trashed, symPath, "跳过的符号链接不得移入废纸篓")
+
+		_, err := os.Lstat(symPath)
+		require.NoError(t, err, "本机源的符号链接必须保留")
+		_, err = os.Lstat(srcDir)
+		require.NoError(t, err, "本机源的非空目录必须保留")
+		_, err = os.Lstat(filepath.Join(srcDir, "deep"))
+		assert.True(t, os.IsNotExist(err), "本机源变空的子目录应已删除")
+	})
+
+	t.Run("dir_with_only_symlink_is_preserved", func(t *testing.T) {
+		srcDir := filepath.Join(rootA, "only-sym-dir")
+		require.NoError(t, os.MkdirAll(srcDir, 0o755))
+		require.NoError(t, os.Symlink("/etc/passwd", filepath.Join(srcDir, "lnk")))
+
+		dstDir := filepath.Join(t.TempDir(), "only-sym-dst")
+		svc := New(sftpProv, ossProv, &fakeTrasher{})
+		onProg, _ := collectProgress()
+		res := svc.Run(context.Background(), "mv-only-sym", StartTransferRequest{
+			Src:        Source{Kind: SourceKindSSH, SessionID: "sess-a"},
+			Dst:        Source{Kind: SourceKindLocal},
+			Items:      []TransferItem{{SrcPath: sftpiotest.RemotePath(srcDir), DstPath: dstDir}},
+			MoveSource: true,
+		}, onProg)
+
+		require.NoError(t, res.Err)
+		require.Empty(t, res.Failed)
+		require.Len(t, res.Skipped, 1)
+		_, err := os.Lstat(filepath.Join(srcDir, "lnk"))
+		require.NoError(t, err, "仅含符号链接的目录中符号链接必须保留")
+		_, err = os.Lstat(srcDir)
+		require.NoError(t, err, "仅含符号链接的源目录必须保留")
+	})
+}
+
+func TestStalePartFilesCleanedOnSuccessfulWrite(t *testing.T) {
+	sftpProv := newFakeSFTPProvider()
+	rootA := sftpProv.addSession(t, "sess-a")
+	ossProv := newFakeOSSProvider()
+	svc := New(sftpProv, ossProv, &fakeTrasher{})
+
+	t.Run("ssh_write_cleans_same_target_stale_parts_only", func(t *testing.T) {
+		targetDir := filepath.Join(rootA, "uploads")
+		require.NoError(t, os.MkdirAll(targetDir, 0o755))
+		stale1 := filepath.Join(targetDir, ".huge.bin.opskat-part-1700000000000000001")
+		stale2 := filepath.Join(targetDir, ".huge.bin.opskat-part-1700000000000000002")
+		otherPart := filepath.Join(targetDir, ".other.bin.opskat-part-1700000000000000003")
+		nonNumeric := filepath.Join(targetDir, ".huge.bin.opskat-part-manual")
+		sibling := filepath.Join(targetDir, "keep.txt")
+		for _, p := range []string{stale1, stale2, otherPart, nonNumeric, sibling} {
+			require.NoError(t, os.WriteFile(p, []byte("residue"), 0o644))
+		}
+
+		srcFile := filepath.Join(t.TempDir(), "huge.bin")
+		require.NoError(t, os.WriteFile(srcFile, []byte("fresh-payload"), 0o644))
+		dstFile := filepath.Join(targetDir, "huge.bin")
+
+		onProg, _ := collectProgress()
+		res := svc.Run(context.Background(), "stale-ssh", StartTransferRequest{
+			Src:   Source{Kind: SourceKindLocal},
+			Dst:   Source{Kind: SourceKindSSH, SessionID: "sess-a"},
+			Items: []TransferItem{{SrcPath: srcFile, DstPath: sftpiotest.RemotePath(dstFile)}},
+		}, onProg)
+
+		require.NoError(t, res.Err)
+		require.Empty(t, res.Failed)
+		got, err := os.ReadFile(filepath.Clean(dstFile))
+		require.NoError(t, err)
+		assert.Equal(t, "fresh-payload", string(got))
+
+		_, err = os.Stat(stale1)
+		assert.True(t, os.IsNotExist(err), "同目标名的旧 part 1 应被清理")
+		_, err = os.Stat(stale2)
+		assert.True(t, os.IsNotExist(err), "同目标名的旧 part 2 应被清理")
+		_, err = os.Stat(otherPart)
+		require.NoError(t, err, "其它目标名的 part 不得被误删")
+		_, err = os.Stat(nonNumeric)
+		require.NoError(t, err, "非 unixnano 后缀的隐藏文件不得被误删")
+		_, err = os.Stat(sibling)
+		require.NoError(t, err, "同目录普通文件不得被误删")
+	})
+
+	t.Run("local_write_cleans_same_target_stale_parts_only", func(t *testing.T) {
+		targetDir := t.TempDir()
+		stale1 := filepath.Join(targetDir, ".huge.bin.opskat-part-1700000000000000001")
+		otherPart := filepath.Join(targetDir, ".other.bin.opskat-part-1700000000000000003")
+		sibling := filepath.Join(targetDir, "keep.txt")
+		for _, p := range []string{stale1, otherPart, sibling} {
+			require.NoError(t, os.WriteFile(p, []byte("residue"), 0o644))
+		}
+
+		srcFile := filepath.Join(rootA, "huge-src.bin")
+		require.NoError(t, os.WriteFile(srcFile, []byte("local-fresh"), 0o644))
+		dstFile := filepath.Join(targetDir, "huge.bin")
+
+		onProg, _ := collectProgress()
+		res := svc.Run(context.Background(), "stale-local", StartTransferRequest{
+			Src:   Source{Kind: SourceKindSSH, SessionID: "sess-a"},
+			Dst:   Source{Kind: SourceKindLocal},
+			Items: []TransferItem{{SrcPath: sftpiotest.RemotePath(srcFile), DstPath: dstFile}},
+		}, onProg)
+
+		require.NoError(t, res.Err)
+		require.Empty(t, res.Failed)
+		got, err := os.ReadFile(filepath.Clean(dstFile))
+		require.NoError(t, err)
+		assert.Equal(t, "local-fresh", string(got))
+
+		_, err = os.Stat(stale1)
+		assert.True(t, os.IsNotExist(err), "本机同目标名的旧 part 应被清理")
+		_, err = os.Stat(otherPart)
+		require.NoError(t, err, "本机其它目标名的 part 不得被误删")
+		_, err = os.Stat(sibling)
+		require.NoError(t, err, "本机同目录普通文件不得被误删")
+	})
+}
+
+func TestRunResultReportsFinalByteAndFileTotals(t *testing.T) {
+	sftpProv := newFakeSFTPProvider()
+	rootA := sftpProv.addSession(t, "sess-a")
+	ossProv := newFakeOSSProvider()
+	svc := New(sftpProv, ossProv, &fakeTrasher{})
+
+	srcDir := filepath.Join(t.TempDir(), "website")
+	require.NoError(t, os.MkdirAll(srcDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(srcDir, "index.html"), bytes.Repeat([]byte("a"), 128), 0o644))
+	bigFile := filepath.Join(t.TempDir(), "big.bin")
+	require.NoError(t, os.WriteFile(bigFile, bytes.Repeat([]byte("b"), 4096), 0o644))
+
+	onProg, _ := collectProgress()
+	res := svc.Run(context.Background(), "totals-1", StartTransferRequest{
+		Src: Source{Kind: SourceKindLocal},
+		Dst: Source{Kind: SourceKindSSH, SessionID: "sess-a"},
+		Items: []TransferItem{
+			{SrcPath: srcDir, DstPath: sftpiotest.RemotePath(filepath.Join(rootA, "website"))},
+			{SrcPath: bigFile, DstPath: sftpiotest.RemotePath(filepath.Join(rootA, "big.bin"))},
+		},
+	}, onProg)
+
+	require.NoError(t, res.Err)
+	require.Empty(t, res.Failed)
+	assert.Equal(t, 2, res.FilesTotal)
+	assert.Equal(t, 2, res.FilesCompleted)
+	assert.EqualValues(t, 128+4096, res.BytesTotal)
+	assert.EqualValues(t, 128+4096, res.BytesDone)
+}

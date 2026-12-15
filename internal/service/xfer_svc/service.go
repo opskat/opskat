@@ -8,6 +8,8 @@ import (
 	"io"
 	"path"
 	"path/filepath"
+	"sort"
+	"strings"
 	"sync"
 
 	"github.com/cago-frame/cago/pkg/logger"
@@ -59,10 +61,14 @@ type FailedItem struct {
 
 // Result 是整次传输的终态结果。
 type Result struct {
-	TransferID string       `json:"transferId"`
-	Skipped    []string     `json:"skipped,omitempty"`
-	Failed     []FailedItem `json:"failed,omitempty"`
-	Err        error        `json:"-"`
+	TransferID     string       `json:"transferId"`
+	FilesCompleted int          `json:"filesCompleted"`
+	FilesTotal     int          `json:"filesTotal"`
+	BytesDone      int64        `json:"bytesDone"`
+	BytesTotal     int64        `json:"bytesTotal"`
+	Skipped        []string     `json:"skipped,omitempty"`
+	Failed         []FailedItem `json:"failed,omitempty"`
+	Err            error        `json:"-"`
 }
 
 // SFTPProvider 是跨来源传输对 sftp_svc 的窄依赖：按会话取客户端并支持删源。
@@ -102,7 +108,7 @@ type endpoint interface {
 	Write(ctx context.Context, dstPath string, r io.Reader, size int64, file *transfer.TrackedFile) error
 	EnsureDir(ctx context.Context, dstPath string) error
 	JoinPath(dstBase, relPath string) string
-	DeleteSource(ctx context.Context, srcPath string, isDir bool) error
+	DeleteSource(ctx context.Context, srcPath string, exp expandedItem) error
 }
 
 type endpointFactory func(s *Service, src Source) (endpoint, error)
@@ -185,22 +191,37 @@ func (s *Service) Run(
 	}
 
 	var (
-		planned    []plannedTransfer
-		skipped    []string
-		failed     []FailedItem
-		filesTotal int
-		bytesTotal int64
+		planned        []plannedTransfer
+		skipped        []string
+		failed         []FailedItem
+		filesCompleted int
+		filesTotal     int
+		bytesDone      int64
+		bytesTotal     int64
 	)
+
+	makeResult := func(runErr error) Result {
+		return Result{
+			TransferID:     transferID,
+			FilesCompleted: filesCompleted,
+			FilesTotal:     filesTotal,
+			BytesDone:      bytesDone,
+			BytesTotal:     bytesTotal,
+			Skipped:        skipped,
+			Failed:         failed,
+			Err:            runErr,
+		}
+	}
 
 	// 1. 扫描展开阶段：统计总文件数、总字节数并收集跳过的符号链接。
 	for _, item := range req.Items {
 		if ctx.Err() != nil {
-			return Result{TransferID: transferID, Skipped: skipped, Failed: failed, Err: ctx.Err()}
+			return makeResult(ctx.Err())
 		}
 		exp, expandErr := srcEp.Expand(ctx, item.SrcPath)
 		if expandErr != nil {
 			if errors.Is(expandErr, context.Canceled) || ctx.Err() != nil {
-				return Result{TransferID: transferID, Skipped: skipped, Failed: failed, Err: context.Canceled}
+				return makeResult(context.Canceled)
 			}
 			failed = append(failed, FailedItem{SrcPath: item.SrcPath, DstPath: item.DstPath, Error: expandErr.Error()})
 			continue
@@ -219,16 +240,21 @@ func (s *Service) Run(
 	tracker := transfer.NewTracker(transferID, filesTotal, bytesTotal, onProgress)
 	for _, p := range planned {
 		if ctx.Err() != nil {
-			return Result{TransferID: transferID, Skipped: skipped, Failed: failed, Err: ctx.Err()}
+			return makeResult(ctx.Err())
 		}
 		if p.exp.isSymlink {
 			continue
 		}
 
-		itemErr := transferPlannedItem(ctx, srcEp, dstEp, tracker, p)
+		doneFiles, doneBytes, itemErr := transferPlannedItem(ctx, srcEp, dstEp, tracker, p)
+		filesCompleted += doneFiles
+		bytesDone += doneBytes
+		if bytesDone > bytesTotal {
+			bytesTotal = bytesDone
+		}
 		if itemErr != nil {
 			if errors.Is(itemErr, context.Canceled) || ctx.Err() != nil {
-				return Result{TransferID: transferID, Skipped: skipped, Failed: failed, Err: context.Canceled}
+				return makeResult(context.Canceled)
 			}
 			failed = append(failed, FailedItem{SrcPath: p.item.SrcPath, DstPath: p.item.DstPath, Error: itemErr.Error()})
 			continue
@@ -236,49 +262,58 @@ func (s *Service) Run(
 
 		if req.MoveSource {
 			if ctx.Err() != nil {
-				return Result{TransferID: transferID, Skipped: skipped, Failed: failed, Err: ctx.Err()}
+				return makeResult(ctx.Err())
 			}
-			if delErr := srcEp.DeleteSource(ctx, p.item.SrcPath, p.exp.isDir); delErr != nil {
+			if delErr := srcEp.DeleteSource(ctx, p.item.SrcPath, p.exp); delErr != nil {
 				if errors.Is(delErr, context.Canceled) || ctx.Err() != nil {
-					return Result{TransferID: transferID, Skipped: skipped, Failed: failed, Err: context.Canceled}
+					return makeResult(context.Canceled)
 				}
 				failed = append(failed, FailedItem{SrcPath: p.item.SrcPath, DstPath: p.item.DstPath, Error: delErr.Error()})
 			}
 		}
 	}
 
-	return Result{TransferID: transferID, Skipped: skipped, Failed: failed}
+	return makeResult(nil)
 }
 
 func transferPlannedItem(
 	ctx context.Context, srcEp, dstEp endpoint, tracker *transfer.Tracker, p plannedTransfer,
-) error {
+) (int, int64, error) {
 	if p.exp.isDir && len(p.exp.entries) == 0 {
-		return dstEp.EnsureDir(ctx, p.item.DstPath)
+		return 0, 0, dstEp.EnsureDir(ctx, p.item.DstPath)
 	}
+	var (
+		doneFiles int
+		doneBytes int64
+	)
 	for _, entry := range p.exp.entries {
 		if ctx.Err() != nil {
-			return ctx.Err()
+			return doneFiles, doneBytes, ctx.Err()
 		}
 		dstPath := dstEp.JoinPath(p.item.DstPath, entry.RelPath)
 		currentFile := entry.RelPath
 		if currentFile == "" {
 			currentFile = path.Base(filepath.ToSlash(entry.Path))
 		}
-		if err := transferSingleEntry(ctx, srcEp, dstEp, tracker, entry, dstPath, currentFile); err != nil {
-			return err
+		n, err := transferSingleEntry(ctx, srcEp, dstEp, tracker, entry, dstPath, currentFile)
+		if err != nil {
+			return doneFiles, doneBytes, err
+		}
+		doneFiles++
+		if n > 0 {
+			doneBytes += n
 		}
 	}
-	return nil
+	return doneFiles, doneBytes, nil
 }
 
 func transferSingleEntry(
 	ctx context.Context, srcEp, dstEp endpoint, tracker *transfer.Tracker,
 	entry helper.Entry, dstPath, currentFile string,
-) error {
+) (int64, error) {
 	rc, size, err := srcEp.OpenRead(ctx, entry.Path)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer func() {
 		if closeErr := rc.Close(); closeErr != nil && !helper.IsExpectedCloseErr(closeErr) {
@@ -292,10 +327,60 @@ func transferSingleEntry(
 	file := tracker.File(currentFile, size)
 	if err := dstEp.Write(ctx, dstPath, rc, size, file); err != nil {
 		if ctx.Err() != nil {
-			return ctx.Err()
+			return 0, ctx.Err()
 		}
-		return err
+		return 0, err
 	}
 	file.Done()
-	return nil
+	return size, nil
+}
+
+const partFileMarker = ".opskat-part-"
+
+// isStalePartFile 判断目录项名是否为同一目标名遗留的 .<name>.opskat-part-<unixnano> 临时文件。
+func isStalePartFile(entryName, baseName string) bool {
+	suffix, ok := strings.CutPrefix(entryName, "."+baseName+partFileMarker)
+	if !ok || suffix == "" {
+		return false
+	}
+	for i := 0; i < len(suffix); i++ {
+		if suffix[i] < '0' || suffix[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// ancestorDirsDeepestFirst 收集 entries 在 root 之下的所有祖先目录（不含 root 本身），按深度从深到浅排序。
+// 剪切含符号链接的文件夹时，先删已传文件，再按此顺序仅清理因此变空的子目录。
+func ancestorDirsDeepestFirst(
+	root string, entries []helper.Entry, cleanFn func(string) string, dirFn func(string) string,
+) []string {
+	cleanRoot := cleanFn(root)
+	seen := make(map[string]struct{})
+	for _, entry := range entries {
+		d := cleanFn(dirFn(entry.Path))
+		for d != cleanRoot {
+			if _, ok := seen[d]; ok {
+				break
+			}
+			seen[d] = struct{}{}
+			parent := cleanFn(dirFn(d))
+			if parent == d {
+				break
+			}
+			d = parent
+		}
+	}
+	dirs := make([]string, 0, len(seen))
+	for d := range seen {
+		dirs = append(dirs, d)
+	}
+	sort.Slice(dirs, func(i, j int) bool {
+		if len(dirs[i]) != len(dirs[j]) {
+			return len(dirs[i]) > len(dirs[j])
+		}
+		return dirs[i] > dirs[j]
+	})
+	return dirs
 }

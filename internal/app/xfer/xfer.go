@@ -55,8 +55,12 @@ type transferEvent struct {
 func finalTransferEvent(res xfer_svc.Result) transferEvent {
 	ev := transferEvent{
 		Progress: transfer.Progress{
-			TransferID: res.TransferID,
-			Status:     transfer.StatusDone,
+			TransferID:     res.TransferID,
+			Status:         transfer.StatusDone,
+			FilesCompleted: res.FilesCompleted,
+			FilesTotal:     res.FilesTotal,
+			BytesDone:      res.BytesDone,
+			BytesTotal:     res.BytesTotal,
 		},
 		Skipped: res.Skipped,
 		Failed:  res.Failed,

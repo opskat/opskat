@@ -79,11 +79,19 @@ func TestStartTransferValidation(t *testing.T) {
 
 func TestFinalTransferEventMapping(t *testing.T) {
 	doneEv := finalTransferEvent(xfer_svc.Result{
-		TransferID: "xfer-1",
-		Skipped:    []string{"/tmp/link"},
+		TransferID:     "xfer-1",
+		Skipped:        []string{"/tmp/link"},
+		FilesCompleted: 3,
+		FilesTotal:     3,
+		BytesDone:      20_000_000,
+		BytesTotal:     20_000_000,
 	})
 	assert.Equal(t, transfer.StatusDone, doneEv.Status)
 	assert.Equal(t, []string{"/tmp/link"}, doneEv.Skipped)
+	assert.Equal(t, 3, doneEv.FilesCompleted)
+	assert.Equal(t, 3, doneEv.FilesTotal)
+	assert.EqualValues(t, 20_000_000, doneEv.BytesDone)
+	assert.EqualValues(t, 20_000_000, doneEv.BytesTotal)
 	assert.Empty(t, doneEv.Error)
 
 	cancelEv := finalTransferEvent(xfer_svc.Result{

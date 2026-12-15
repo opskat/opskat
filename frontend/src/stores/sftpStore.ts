@@ -253,6 +253,18 @@ function subscribeProgress(
       const existing = transfers[transferId];
       if (!existing) return;
 
+      // 终态事件由后端回填最终计数时采用（防止末条 progress 与终态在事件通道乱序导致停在旧字节数）；
+      // 侧栏原有 SFTP 终态未填充计数（0/0）时保留之前收到的 progress 计数。
+      const hasFinalTotals = (event.bytesTotal ?? 0) > 0 || (event.filesTotal ?? 0) > 0;
+      const doneCounts = hasFinalTotals
+        ? {
+            filesCompleted: event.filesCompleted ?? existing.filesCompleted,
+            filesTotal: event.filesTotal ?? existing.filesTotal,
+            bytesDone: event.bytesDone ?? existing.bytesDone,
+            bytesTotal: event.bytesTotal ?? existing.bytesTotal,
+          }
+        : {};
+
       switch (event.status) {
         case "progress":
           set((state) => ({
@@ -273,6 +285,7 @@ function subscribeProgress(
         case "done": {
           const updated: SFTPTransfer = {
             ...existing,
+            ...doneCounts,
             status: "done",
             localPath: event.localPath || existing.localPath,
             skipped: event.skipped ?? existing.skipped,

@@ -339,6 +339,61 @@ describe("sftpStore", () => {
       emit("d1", { status: "done", localPath: "/Users/me/a.txt" });
       expect(useSFTPStore.getState().transfers["d1"].localPath).toBe("/Users/me/a.txt");
     });
+
+    it("applies final byte and file counts from the done event when the last progress trailed", async () => {
+      vi.mocked(SFTPUploadFile).mockResolvedValue("u-final");
+      await useSFTPStore.getState().startUploadFile(target, "/l/big.bin", "/r/big.bin");
+      emit("u-final", {
+        status: "progress",
+        currentFile: "big.bin",
+        filesCompleted: 0,
+        filesTotal: 1,
+        bytesDone: 18_700_000,
+        bytesTotal: 20_000_000,
+        speed: 5_000_000,
+      });
+      emit("u-final", {
+        status: "done",
+        filesCompleted: 1,
+        filesTotal: 1,
+        bytesDone: 20_000_000,
+        bytesTotal: 20_000_000,
+      });
+
+      const tr = useSFTPStore.getState().transfers["u-final"];
+      expect(tr.status).toBe("done");
+      expect(tr.bytesDone).toBe(20_000_000);
+      expect(tr.bytesTotal).toBe(20_000_000);
+      expect(tr.filesCompleted).toBe(1);
+      expect(tr.filesTotal).toBe(1);
+    });
+
+    it("preserves prior progress counts when a legacy done event omits totals (0/0)", async () => {
+      vi.mocked(SFTPUploadFile).mockResolvedValue("u-legacy");
+      await useSFTPStore.getState().startUploadFile(target, "/l/a.txt", "/r/a.txt");
+      emit("u-legacy", {
+        status: "progress",
+        currentFile: "a.txt",
+        filesCompleted: 1,
+        filesTotal: 1,
+        bytesDone: 1024,
+        bytesTotal: 1024,
+      });
+      emit("u-legacy", {
+        status: "done",
+        filesCompleted: 0,
+        filesTotal: 0,
+        bytesDone: 0,
+        bytesTotal: 0,
+      });
+
+      const tr = useSFTPStore.getState().transfers["u-legacy"];
+      expect(tr.status).toBe("done");
+      expect(tr.bytesDone).toBe(1024);
+      expect(tr.bytesTotal).toBe(1024);
+      expect(tr.filesCompleted).toBe(1);
+      expect(tr.filesTotal).toBe(1);
+    });
   });
 
   describe("retryTransfer", () => {

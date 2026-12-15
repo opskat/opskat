@@ -102,7 +102,8 @@ func (e *sshEndpoint) Write(
 		perm = info.Mode().Perm()
 	}
 
-	tempPath := path.Join(dir, fmt.Sprintf(".%s.opskat-part-%d", path.Base(dstPath), time.Now().UnixNano()))
+	baseName := path.Base(dstPath)
+	tempPath := path.Join(dir, fmt.Sprintf(".%s%s%d", baseName, partFileMarker, time.Now().UnixNano()))
 	remoteFile, err := e.client.OpenFile(tempPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL)
 	if err != nil {
 		return fmt.Errorf("创建远程临时文件失败: %w", err)
@@ -153,7 +154,27 @@ func (e *sshEndpoint) Write(
 		return err
 	}
 	committed = true
+	cleanupStaleRemotePartFiles(ctx, e.client, dir, baseName)
 	return nil
+}
+
+// cleanupStaleRemotePartFiles 在同名目标原子提交成功后，清理远端同目录下该目标名早先断线留下的 part 残留。
+// 目标文件已完整落盘，残留清理属于尽力而为的善后恢复：失败只记日志，不把已完成的传输误标为失败。
+func cleanupStaleRemotePartFiles(ctx context.Context, client *sftp.Client, dir, baseName string) {
+	infos, err := client.ReadDir(dir)
+	if err != nil {
+		logger.Ctx(ctx).Warn("list remote dir for stale part cleanup", zap.String("dir", dir), zap.Error(err))
+		return
+	}
+	for _, info := range infos {
+		if info.IsDir() || info.Mode()&os.ModeSymlink != 0 || !isStalePartFile(info.Name(), baseName) {
+			continue
+		}
+		stalePath := path.Join(dir, info.Name())
+		if rmErr := client.Remove(stalePath); rmErr != nil && !os.IsNotExist(rmErr) {
+			logger.Ctx(ctx).Warn("remove stale remote part file", zap.String("path", stalePath), zap.Error(rmErr))
+		}
+	}
 }
 
 func commitSFTPTempFile(client *sftp.Client, tempPath, dstPath string) error {
@@ -181,9 +202,37 @@ func (e *sshEndpoint) JoinPath(dstBase, relPath string) string {
 	return path.Join(dstBase, relPath)
 }
 
-func (e *sshEndpoint) DeleteSource(ctx context.Context, srcPath string, isDir bool) error {
-	if isDir {
-		return e.provider.RemoveDir(ctx, e.sessionID, srcPath)
+func (e *sshEndpoint) DeleteSource(ctx context.Context, srcPath string, exp expandedItem) error {
+	if !exp.isDir || len(exp.skipped) == 0 {
+		if exp.isDir {
+			return e.provider.RemoveDir(ctx, e.sessionID, srcPath)
+		}
+		return e.provider.Remove(e.sessionID, srcPath)
 	}
-	return e.provider.Remove(e.sessionID, srcPath)
+	for _, entry := range exp.entries {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := e.provider.Remove(e.sessionID, entry.Path); err != nil {
+			return err
+		}
+	}
+	for _, dir := range ancestorDirsDeepestFirst(srcPath, exp.entries, path.Clean, path.Dir) {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		infos, err := e.client.ReadDir(dir)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if len(infos) == 0 {
+			if err := e.client.RemoveDirectory(dir); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }

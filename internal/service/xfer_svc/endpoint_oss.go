@@ -143,9 +143,9 @@ func (e *ossEndpoint) JoinPath(dstBase, relPath string) string {
 	return strings.TrimSuffix(base, "/") + "/" + rel
 }
 
-func (e *ossEndpoint) DeleteSource(ctx context.Context, srcPath string, isDir bool) error {
+func (e *ossEndpoint) DeleteSource(ctx context.Context, srcPath string, exp expandedItem) error {
 	key := normalizeOSSKey(srcPath)
-	if !isDir {
+	if !exp.isDir {
 		return e.provider.RemoveObject(ctx, &oss_svc.ObjectRequest{
 			AssetID: e.assetID,
 			Bucket:  e.bucket,
