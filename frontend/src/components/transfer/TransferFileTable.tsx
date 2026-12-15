@@ -1,26 +1,34 @@
-import { useMemo } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { AlertTriangle, ArrowDown, ArrowUp, File, Folder, Loader2 } from "lucide-react";
 import { Button, cn } from "@opskat/ui";
 import { formatBytes, formatDate } from "@/components/terminal/file-manager/utils";
 import { sortTransferEntries, type SortDir, type SortField, type TransferEntry } from "./providers";
 
+export type InlineEditState = { mode: "rename"; entry: TransferEntry } | { mode: "newFolder" } | { mode: "newFile" };
+
 export interface TransferFileTableProps {
   entries: TransferEntry[];
   loading: boolean;
   error: string | null;
   selectedKeys: string[];
+  cutKeys?: Set<string>;
   sortField: SortField;
   sortDir: SortDir;
   extraColumnLabelKey: string;
   showExtraColumn: boolean;
   ossTruncated: boolean;
   ossLoadingMore: boolean;
+  inlineEdit: InlineEditState | null;
   onSort: (field: SortField) => void;
   onSelect: (key: string, mode: "single" | "toggle" | "range", orderedKeys: string[]) => void;
   onOpenDir: (path: string) => void;
   onRetry: () => void;
   onLoadMore: () => void;
+  onEntryContextMenu: (e: React.MouseEvent, entry: TransferEntry) => void;
+  onBlankContextMenu: (e: React.MouseEvent) => void;
+  onInlineCommit: (value: string) => void;
+  onInlineCancel: () => void;
 }
 
 function SortIcon({ active, dir }: { active: boolean; dir: SortDir }) {
@@ -32,22 +40,91 @@ function SortIcon({ active, dir }: { active: boolean; dir: SortDir }) {
   );
 }
 
+interface InlineNameInputProps {
+  initialValue: string;
+  isDir: boolean;
+  placeholder?: string;
+  onCommit: (value: string) => void;
+  onCancel: () => void;
+}
+
+function InlineNameInput({ initialValue, isDir, placeholder, onCommit, onCancel }: InlineNameInputProps) {
+  const [value, setValue] = useState(initialValue);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const settledRef = useRef(false);
+
+  useEffect(() => {
+    const el = inputRef.current;
+    if (!el) return;
+    el.focus();
+    if (initialValue) {
+      const dot = isDir ? -1 : initialValue.lastIndexOf(".");
+      el.setSelectionRange(0, dot > 0 ? dot : initialValue.length);
+    }
+  }, [initialValue, isDir]);
+
+  const commit = () => {
+    if (settledRef.current) return;
+    settledRef.current = true;
+    onCommit(value);
+  };
+
+  const cancel = () => {
+    if (settledRef.current) return;
+    settledRef.current = true;
+    onCancel();
+  };
+
+  return (
+    <input
+      ref={inputRef}
+      data-testid="transfer-inline-name-input"
+      value={value}
+      placeholder={placeholder}
+      onChange={(e) => setValue(e.target.value)}
+      onClick={(e) => e.stopPropagation()}
+      onDoubleClick={(e) => e.stopPropagation()}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          e.stopPropagation();
+          commit();
+        } else if (e.key === "Escape") {
+          e.preventDefault();
+          e.stopPropagation();
+          cancel();
+        }
+      }}
+      onBlur={() => {
+        cancel();
+      }}
+      className="h-6 w-full min-w-0 rounded border border-primary bg-background px-1.5 text-xs text-foreground outline-none"
+    />
+  );
+}
+
 export function TransferFileTable({
   entries,
   loading,
   error,
   selectedKeys,
+  cutKeys,
   sortField,
   sortDir,
   extraColumnLabelKey,
   showExtraColumn,
   ossTruncated,
   ossLoadingMore,
+  inlineEdit,
   onSort,
   onSelect,
   onOpenDir,
   onRetry,
   onLoadMore,
+  onEntryContextMenu,
+  onBlankContextMenu,
+  onInlineCommit,
+  onInlineCancel,
 }: TransferFileTableProps) {
   const { t } = useTranslation();
 
@@ -77,8 +154,17 @@ export function TransferFileTable({
     );
   }
 
+  const isCreating = inlineEdit?.mode === "newFolder" || inlineEdit?.mode === "newFile";
+
   return (
-    <div className="flex flex-1 flex-col min-h-0 min-w-0 overflow-auto">
+    <div
+      data-testid="transfer-file-table-area"
+      className="flex flex-1 flex-col min-h-0 min-w-0 overflow-auto"
+      onContextMenu={(e) => {
+        e.preventDefault();
+        onBlankContextMenu(e);
+      }}
+    >
       <table className="w-full border-collapse text-xs">
         <thead className="sticky top-0 z-10 bg-muted/60 text-muted-foreground border-b border-border">
           <tr>
@@ -131,7 +217,35 @@ export function TransferFileTable({
           </tr>
         </thead>
         <tbody>
-          {sortedEntries.length === 0 ? (
+          {isCreating && (
+            <tr className="border-b border-border/40 bg-primary/10">
+              <td className="px-2.5 py-1">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  {inlineEdit.mode === "newFolder" ? (
+                    <Folder className="h-3.5 w-3.5 shrink-0 text-primary" />
+                  ) : (
+                    <File className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                  )}
+                  <InlineNameInput
+                    initialValue=""
+                    isDir={inlineEdit.mode === "newFolder"}
+                    placeholder={
+                      inlineEdit.mode === "newFolder"
+                        ? t("transfer.inline.folderPlaceholder")
+                        : t("transfer.inline.filePlaceholder")
+                    }
+                    onCommit={onInlineCommit}
+                    onCancel={onInlineCancel}
+                  />
+                </div>
+              </td>
+              <td className="px-2.5 py-1 text-right text-muted-foreground">—</td>
+              <td className="px-2.5 py-1 text-right text-muted-foreground">—</td>
+              {showExtraColumn && <td className="px-2.5 py-1 text-muted-foreground">—</td>}
+            </tr>
+          )}
+
+          {sortedEntries.length === 0 && !isCreating ? (
             <tr>
               <td colSpan={showExtraColumn ? 4 : 3} className="px-4 py-8 text-center text-xs text-muted-foreground">
                 {t("transfer.status.emptyDir")}
@@ -140,6 +254,8 @@ export function TransferFileTable({
           ) : (
             sortedEntries.map((entry) => {
               const selected = selectedSet.has(entry.path);
+              const isRenaming = inlineEdit?.mode === "rename" && inlineEdit.entry.path === entry.path;
+              const isCut = cutKeys?.has(entry.path) ?? false;
               const extraText = entry.extra || (entry.isDir ? t("transfer.columns.folderType") : "—");
               return (
                 <tr
@@ -149,17 +265,25 @@ export function TransferFileTable({
                   data-entry-name={entry.name}
                   data-selected={selected ? "true" : "false"}
                   onClick={(e) => {
+                    if (isRenaming) return;
                     const mode = e.shiftKey ? "range" : e.metaKey || e.ctrlKey ? "toggle" : "single";
                     onSelect(entry.path, mode, orderedKeys);
                   }}
                   onDoubleClick={() => {
+                    if (isRenaming) return;
                     if (entry.isDir) {
                       onOpenDir(entry.path);
                     }
                   }}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    onEntryContextMenu(e, entry);
+                  }}
                   className={cn(
                     "cursor-pointer select-none border-b border-border/40",
-                    selected ? "bg-primary/15 text-foreground" : "hover:bg-accent/40"
+                    selected ? "bg-primary/15 text-foreground" : "hover:bg-accent/40",
+                    isCut && "opacity-50"
                   )}
                 >
                   <td className="px-2.5 py-1.5">
@@ -169,7 +293,16 @@ export function TransferFileTable({
                       ) : (
                         <File className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
                       )}
-                      <span className="truncate">{entry.name}</span>
+                      {isRenaming ? (
+                        <InlineNameInput
+                          initialValue={entry.name}
+                          isDir={entry.isDir}
+                          onCommit={onInlineCommit}
+                          onCancel={onInlineCancel}
+                        />
+                      ) : (
+                        <span className="truncate">{entry.name}</span>
+                      )}
                     </div>
                   </td>
                   <td className="px-2.5 py-1.5 text-right tabular-nums text-muted-foreground">

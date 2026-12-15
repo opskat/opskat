@@ -14,9 +14,13 @@ export function getTransferProvider(kind: "local" | "ssh" | "oss"): TransferSour
 }
 
 export type {
+  DeleteItemResult,
   ListDirResult,
+  PasteResolvedItem,
   SortDir,
   SortField,
+  TargetStatResult,
+  TransferCapabilities,
   TransferEntry,
   TransferProviderContext,
   TransferSide,

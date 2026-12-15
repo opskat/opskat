@@ -1,18 +1,59 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from "react";
 import { useTranslation } from "react-i18next";
-import { AlertTriangle, ArrowUp, FolderTree, Home, Loader2, RefreshCw, Unplug } from "lucide-react";
-import { Button, Input, cn } from "@opskat/ui";
+import { toast } from "sonner";
+import { AlertTriangle, ArrowUp, FolderPlus, FolderTree, Home, Loader2, RefreshCw, Unplug } from "lucide-react";
+import { Button, ConfirmDialog, Input, cn } from "@opskat/ui";
 import type { TransferSource } from "@/stores/tabStore";
-import { useTransferStore, type TransferSideRuntime } from "@/stores/transferStore";
-import { getTransferProvider, type TransferSide } from "./providers";
+import { sameTransferSource, useTransferStore, type TransferSideRuntime } from "@/stores/transferStore";
+import { useWriteTargetSettler, type PendingWriteConflict } from "@/components/common/useWriteTargetSettler";
+import {
+  PermissionDialog,
+  type FilePropertiesData,
+  type PermissionApplyData,
+} from "@/components/terminal/file-manager/PermissionDialog";
+import { PropertiesDialog } from "@/components/terminal/file-manager/PropertiesDialog";
+import { notifyCopied, notifySuccess } from "@/lib/notify";
+import { errorMessage } from "@/lib/errorMessage";
+import {
+  getTransferProvider,
+  type PasteResolvedItem,
+  type TransferCapabilities,
+  type TransferEntry,
+  type TransferSide,
+} from "./providers";
 import { SourceSwitcher } from "./SourceSwitcher";
 import { TransferFolderTree } from "./TransferFolderTree";
-import { TransferFileTable } from "./TransferFileTable";
+import { TransferFileTable, type InlineEditState } from "./TransferFileTable";
+import { TransferContextMenu, type TransferContextMenuState, type TransferMenuAction } from "./TransferContextMenu";
 
 const TREE_WIDE_THRESHOLD_PX = 440;
 const EXTRA_COLUMN_THRESHOLD_PX = 680;
 
+const EMPTY_CAPABILITIES: TransferCapabilities = {
+  canCreateFile: false,
+  canCreateFolder: false,
+  canRename: false,
+  canDelete: false,
+  deleteIsTrash: false,
+  canCopyPaste: false,
+  canOpenDefault: false,
+  canReveal: false,
+  canEditRemote: false,
+  canCopyLink: false,
+  canPermissions: false,
+  canProperties: false,
+};
+
+export interface TransferPaneHandle {
+  triggerCopy: () => void;
+  triggerCut: () => void;
+  triggerPaste: () => void;
+  triggerRename: () => void;
+  triggerDelete: () => void;
+}
+
 export interface TransferPaneProps {
+  ref?: Ref<TransferPaneHandle>;
   tabId: string;
   side: TransferSide;
   source: TransferSource;
@@ -25,6 +66,7 @@ export interface TransferPaneProps {
 }
 
 export function TransferPane({
+  ref,
   tabId,
   side,
   source,
@@ -41,10 +83,26 @@ export function TransferPane({
   const [pathDraft, setPathDraft] = useState(runtime.dir);
   const [editingPath, setEditingPath] = useState(false);
 
+  const [loadedCapabilities, setLoadedCapabilities] = useState<TransferCapabilities>(EMPTY_CAPABILITIES);
+  const [ctxMenu, setCtxMenu] = useState<TransferContextMenuState | null>(null);
+  const [inlineEdit, setInlineEdit] = useState<InlineEditState | null>(null);
+  const [deleteTargets, setDeleteTargets] = useState<TransferEntry[]>([]);
+  const [permissionEntry, setPermissionEntry] = useState<TransferEntry | null>(null);
+  const [propertiesEntry, setPropertiesEntry] = useState<TransferEntry | null>(null);
+  const [prevScope, setPrevScope] = useState({ source, dir: runtime.dir });
+  if (prevScope.source !== source || prevScope.dir !== runtime.dir) {
+    setPrevScope({ source, dir: runtime.dir });
+    setInlineEdit(null);
+    setCtxMenu(null);
+  }
+
+  const { settle, conflictDialog } = useWriteTargetSettler();
+
   const treeWideVisible = useTransferStore((s) => s.treeWideVisible);
   const treeNarrowVisible = useTransferStore((s) => s.treeNarrowVisible);
   const treeWidth = useTransferStore((s) => s.treeWidth);
   const treeHeight = useTransferStore((s) => s.treeHeight);
+  const clipboard = useTransferStore((s) => s.clipboard);
   const toggleTreeVisible = useTransferStore((s) => s.toggleTreeVisible);
   const switchSource = useTransferStore((s) => s.switchSource);
   const reconnectSide = useTransferStore((s) => s.reconnectSide);
@@ -52,9 +110,13 @@ export function TransferPane({
   const goHomeSide = useTransferStore((s) => s.goHomeSide);
   const goParentSide = useTransferStore((s) => s.goParentSide);
   const refreshSide = useTransferStore((s) => s.refreshSide);
+  const refreshAfterMutation = useTransferStore((s) => s.refreshAfterMutation);
   const loadMoreSide = useTransferStore((s) => s.loadMoreSide);
   const setSort = useTransferStore((s) => s.setSort);
   const selectEntry = useTransferStore((s) => s.selectEntry);
+  const clearSelection = useTransferStore((s) => s.clearSelection);
+  const setClipboard = useTransferStore((s) => s.setClipboard);
+  const clearClipboard = useTransferStore((s) => s.clearClipboard);
 
   useEffect(() => {
     const el = paneRef.current;
@@ -76,12 +138,272 @@ export function TransferPane({
     };
   }, []);
 
+  const provider = source.kind === "empty" ? null : getTransferProvider(source.kind);
+  const providerCtx = useMemo(() => ({ source, sessionId: runtime.sessionId }), [source, runtime.sessionId]);
+  const capabilities = provider ? loadedCapabilities : EMPTY_CAPABILITIES;
+
+  useEffect(() => {
+    if (!provider) return;
+    let cancelled = false;
+    provider
+      .getCapabilities(providerCtx)
+      .then((caps) => {
+        if (!cancelled) setLoadedCapabilities(caps);
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setLoadedCapabilities(EMPTY_CAPABILITIES);
+          toast.error(errorMessage(err));
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [provider, providerCtx]);
+
+  const activeCtxMenu = isActiveSide ? ctxMenu : null;
+
   const isWideTree = paneWidth >= TREE_WIDE_THRESHOLD_PX;
   const treeVisible = isWideTree ? treeWideVisible : treeNarrowVisible;
   const showExtraColumn = paneWidth >= EXTRA_COLUMN_THRESHOLD_PX;
 
-  const provider = source.kind === "empty" ? null : getTransferProvider(source.kind);
   const canGoParent = provider ? provider.getParentPath(runtime.dir) !== null : false;
+  const canWriteInDir = provider ? provider.canWriteInDir(runtime.dir) : false;
+
+  // 任务 8 仅允许同侧粘贴（剪贴板必须来自本侧同一来源）
+  const canPasteHere = Boolean(
+    provider &&
+    capabilities.canCopyPaste &&
+    canWriteInDir &&
+    clipboard &&
+    clipboard.tabId === tabId &&
+    clipboard.side === side &&
+    sameTransferSource(clipboard.source, source) &&
+    clipboard.items.length > 0
+  );
+
+  const selectedEntries = useMemo(() => {
+    if (runtime.selectedKeys.length === 0) return [];
+    const byPath = new Map(runtime.entries.map((e) => [e.path, e]));
+    return runtime.selectedKeys.map((k) => byPath.get(k)).filter((item): item is TransferEntry => Boolean(item));
+  }, [runtime.entries, runtime.selectedKeys]);
+
+  const cutKeys = useMemo(() => {
+    if (
+      !clipboard ||
+      clipboard.mode !== "cut" ||
+      clipboard.tabId !== tabId ||
+      clipboard.side !== side ||
+      !sameTransferSource(clipboard.source, source)
+    ) {
+      return undefined;
+    }
+    return new Set(clipboard.items.map((item) => item.path));
+  }, [clipboard, side, source, tabId]);
+
+  const handleCopyOrCut = useCallback(
+    (mode: "copy" | "cut", entriesOverride?: TransferEntry[]) => {
+      if (!provider || !capabilities.canCopyPaste) return;
+      const targets = (entriesOverride ?? selectedEntries).filter((e) => provider.isEntryMutable(e));
+      if (targets.length === 0) return;
+      setClipboard(tabId, side, mode, targets);
+    },
+    [capabilities.canCopyPaste, provider, selectedEntries, setClipboard, side, tabId]
+  );
+
+  const handlePaste = useCallback(async () => {
+    if (!provider || !canPasteHere || !clipboard) return;
+    const desiredPaths = clipboard.items.map((item) => provider.joinPath(runtime.dir, item.name));
+
+    let stats;
+    try {
+      stats = await provider.statTargets(providerCtx, desiredPaths);
+    } catch (err) {
+      toast.error(errorMessage(err));
+      return;
+    }
+
+    const free: (string | null)[] = desiredPaths.map(() => null);
+    const conflicts: PendingWriteConflict[] = [];
+    stats.forEach((stat, index) => {
+      const targetPath = desiredPaths[index];
+      if (stat.error) {
+        toast.error(t("fileConflict.checkFailed", { path: stat.path || targetPath, error: stat.error }));
+        return;
+      }
+      if (!stat.exists) {
+        free[index] = targetPath;
+        return;
+      }
+      const srcItem = clipboard.items[index];
+      const duplicateInPlace = srcItem.path === targetPath;
+      conflicts.push({
+        index,
+        keepBoth: stat.keepBothPath || undefined,
+        item: {
+          targetPath: stat.path || targetPath,
+          existing: { isDir: stat.isDir, size: stat.size, modTime: stat.modTime * 1000 },
+          incoming: { isDir: srcItem.isDir, size: srcItem.size, modTime: srcItem.modTime * 1000 },
+          keepBothName: stat.keepBothPath ? stat.keepBothPath.split(/[\\/]/).pop() : undefined,
+          noOverwrite: duplicateInPlace,
+        },
+      });
+    });
+
+    const resolved = await settle(desiredPaths, free, conflicts, "transfer");
+    const accepted: PasteResolvedItem[] = [];
+    resolved.forEach((targetPath, idx) => {
+      if (!targetPath) return;
+      const srcItem = clipboard.items[idx];
+      if (clipboard.mode === "cut" && srcItem.path === targetPath) return;
+      accepted.push({ source: srcItem, targetPath });
+    });
+
+    if (accepted.length === 0) return;
+
+    try {
+      await provider.pasteItems(providerCtx, runtime.dir, clipboard.mode, accepted);
+      if (clipboard.mode === "cut") {
+        clearClipboard();
+      }
+      notifySuccess(t("transfer.toast.pasted"));
+      await refreshAfterMutation(tabId, side);
+    } catch (err) {
+      toast.error(errorMessage(err));
+    }
+  }, [
+    canPasteHere,
+    clearClipboard,
+    clipboard,
+    provider,
+    providerCtx,
+    refreshAfterMutation,
+    runtime.dir,
+    settle,
+    side,
+    t,
+    tabId,
+  ]);
+
+  const handleStartRename = useCallback(
+    (entryOverride?: TransferEntry) => {
+      if (!provider || !capabilities.canRename) return;
+      const target = entryOverride ?? (selectedEntries.length === 1 ? selectedEntries[0] : undefined);
+      if (!target || !provider.isEntryMutable(target)) return;
+      setInlineEdit({ mode: "rename", entry: target });
+    },
+    [capabilities.canRename, provider, selectedEntries]
+  );
+
+  const handleRequestDelete = useCallback(
+    (entriesOverride?: TransferEntry[]) => {
+      if (!provider || !capabilities.canDelete) return;
+      const targets = (entriesOverride ?? selectedEntries).filter((e) => provider.isEntryMutable(e));
+      if (targets.length === 0) return;
+      setDeleteTargets(targets);
+    },
+    [capabilities.canDelete, provider, selectedEntries]
+  );
+
+  const handleConfirmDelete = useCallback(async () => {
+    if (!provider || deleteTargets.length === 0) return;
+    const targets = deleteTargets;
+    setDeleteTargets([]);
+    try {
+      const results = await provider.deleteItems(providerCtx, targets);
+      let failCount = 0;
+      for (const res of results) {
+        if (res.error) {
+          failCount += 1;
+          toast.error(
+            t(capabilities.deleteIsTrash ? "transfer.error.trashItemFailed" : "transfer.error.deleteItemFailed", {
+              name: res.name,
+              error: res.error,
+            })
+          );
+        }
+      }
+      if (failCount === 0) {
+        notifySuccess(t(capabilities.deleteIsTrash ? "transfer.toast.trashed" : "transfer.toast.deleted"));
+      }
+      clearSelection(tabId, side);
+      await refreshAfterMutation(tabId, side);
+    } catch (err) {
+      toast.error(errorMessage(err));
+    }
+  }, [
+    capabilities.deleteIsTrash,
+    clearSelection,
+    deleteTargets,
+    provider,
+    providerCtx,
+    refreshAfterMutation,
+    side,
+    t,
+    tabId,
+  ]);
+
+  const handleInlineCommit = useCallback(
+    async (rawValue: string) => {
+      const current = inlineEdit;
+      setInlineEdit(null);
+      if (!current || !provider) return;
+
+      const trimmed = rawValue.trim();
+      if (!trimmed) return;
+
+      if (current.mode === "rename") {
+        if (trimmed === current.entry.name) return;
+        const duplicate = runtime.entries.some((e) => e.path !== current.entry.path && e.name === trimmed);
+        if (duplicate) {
+          toast.error(t("transfer.error.nameExists", { name: trimmed }));
+          return;
+        }
+        try {
+          await provider.rename(providerCtx, current.entry, trimmed);
+          notifySuccess(t("transfer.toast.renamed"));
+          await refreshAfterMutation(tabId, side);
+        } catch (err) {
+          toast.error(errorMessage(err));
+        }
+        return;
+      }
+
+      // 新建文件夹或新建文件
+      const duplicate = runtime.entries.some((e) => e.name === trimmed);
+      if (duplicate) {
+        toast.error(t("transfer.error.nameExists", { name: trimmed }));
+        return;
+      }
+
+      try {
+        if (current.mode === "newFolder") {
+          await provider.mkdir(providerCtx, runtime.dir, trimmed);
+        } else if (provider.createFile) {
+          await provider.createFile(providerCtx, runtime.dir, trimmed);
+        }
+        notifySuccess(t("transfer.toast.created"));
+        await refreshAfterMutation(tabId, side);
+      } catch (err) {
+        toast.error(errorMessage(err));
+      }
+    },
+    [inlineEdit, provider, providerCtx, refreshAfterMutation, runtime.dir, runtime.entries, side, t, tabId]
+  );
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      triggerCopy: () => handleCopyOrCut("copy"),
+      triggerCut: () => handleCopyOrCut("cut"),
+      triggerPaste: () => {
+        void handlePaste();
+      },
+      triggerRename: () => handleStartRename(),
+      triggerDelete: () => handleRequestDelete(),
+    }),
+    [handleCopyOrCut, handlePaste, handleRequestDelete, handleStartRename]
+  );
 
   const handleSelectSource = useCallback(
     (next: TransferSource) => {
@@ -106,6 +428,169 @@ export function TransferPane({
     }
   };
 
+  const handleEntryContextMenu = useCallback(
+    (e: React.MouseEvent, entry: TransferEntry) => {
+      onActivateSide();
+      let targets: TransferEntry[];
+      if (runtime.selectedKeys.includes(entry.path)) {
+        targets = selectedEntries.length > 0 ? selectedEntries : [entry];
+      } else {
+        selectEntry(tabId, side, entry.path, "single");
+        targets = [entry];
+      }
+      setCtxMenu({ x: e.clientX, y: e.clientY, entry, selectedEntries: targets });
+    },
+    [onActivateSide, runtime.selectedKeys, selectEntry, selectedEntries, side, tabId]
+  );
+
+  const handleBlankContextMenu = useCallback(
+    (e: React.MouseEvent) => {
+      onActivateSide();
+      setCtxMenu({ x: e.clientX, y: e.clientY, entry: null, selectedEntries: [] });
+    },
+    [onActivateSide]
+  );
+
+  const handleMenuAction = useCallback(
+    (action: TransferMenuAction) => {
+      const currentMenu = ctxMenu;
+      setCtxMenu(null);
+      if (!provider || !currentMenu) return;
+
+      const entry = currentMenu.entry;
+      const targets = currentMenu.selectedEntries;
+
+      switch (action) {
+        case "open":
+          if (entry?.isDir) {
+            void navigateSide(tabId, side, entry.path);
+          }
+          break;
+        case "openDefault":
+          if (entry && provider.openDefault) {
+            void provider.openDefault(providerCtx, entry).catch((err) => toast.error(errorMessage(err)));
+          }
+          break;
+        case "edit":
+          if (entry && provider.editRemote) {
+            void provider.editRemote(providerCtx, entry).catch((err) => toast.error(errorMessage(err)));
+          }
+          break;
+        case "copy":
+          handleCopyOrCut("copy", targets);
+          break;
+        case "cut":
+          handleCopyOrCut("cut", targets);
+          break;
+        case "paste":
+          void handlePaste();
+          break;
+        case "rename":
+          if (entry) handleStartRename(entry);
+          break;
+        case "newFolder":
+          if (canWriteInDir && capabilities.canCreateFolder) {
+            setInlineEdit({ mode: "newFolder" });
+          }
+          break;
+        case "newFile":
+          if (canWriteInDir && capabilities.canCreateFile) {
+            setInlineEdit({ mode: "newFile" });
+          }
+          break;
+        case "reveal":
+          if (entry && provider.reveal) {
+            void provider.reveal(providerCtx, entry).catch((err) => toast.error(errorMessage(err)));
+          }
+          break;
+        case "copyPath": {
+          const text = entry ? targets.map((item) => item.path).join("\n") : runtime.dir;
+          if (!text) break;
+          void navigator.clipboard
+            ?.writeText(text)
+            .then(() => notifyCopied(t("transfer.toast.pathCopied")))
+            .catch((err) => toast.error(errorMessage(err)));
+          break;
+        }
+        case "copyLink":
+          if (entry && provider.copyLink) {
+            void provider
+              .copyLink(providerCtx, entry)
+              .then((url) => navigator.clipboard?.writeText(url))
+              .then(() => notifyCopied(t("transfer.toast.linkCopied")))
+              .catch((err) => toast.error(errorMessage(err)));
+          }
+          break;
+        case "permission":
+          if (entry && capabilities.canPermissions) {
+            setPermissionEntry(entry);
+          }
+          break;
+        case "properties":
+          if (entry && capabilities.canProperties && provider.canShowProperties(entry)) {
+            setPropertiesEntry(entry);
+          }
+          break;
+        case "delete":
+          handleRequestDelete(targets);
+          break;
+        case "refresh":
+          void refreshSide(tabId, side);
+          break;
+      }
+    },
+    [
+      canWriteInDir,
+      capabilities.canCreateFile,
+      capabilities.canCreateFolder,
+      capabilities.canPermissions,
+      capabilities.canProperties,
+      ctxMenu,
+      handleCopyOrCut,
+      handlePaste,
+      handleRequestDelete,
+      handleStartRename,
+      navigateSide,
+      provider,
+      providerCtx,
+      refreshSide,
+      runtime.dir,
+      side,
+      t,
+      tabId,
+    ]
+  );
+
+  const loadEntryProperties = useCallback(
+    async (targetPath: string): Promise<FilePropertiesData> => {
+      if (!provider?.getProperties) {
+        throw new Error("Properties not supported");
+      }
+      const entry = (permissionEntry?.path === targetPath ? permissionEntry : null) ??
+        (propertiesEntry?.path === targetPath ? propertiesEntry : null) ??
+        runtime.entries.find((e) => e.path === targetPath) ?? {
+          path: targetPath,
+          name: targetPath.split(/[\\/]/).pop() ?? targetPath,
+          isDir: false,
+          size: 0,
+          modTime: 0,
+          extra: "",
+        };
+      return provider.getProperties(providerCtx, entry);
+    },
+    [permissionEntry, propertiesEntry, provider, providerCtx, runtime.entries]
+  );
+
+  const applyEntryPermissions = useCallback(
+    async (req: PermissionApplyData): Promise<void> => {
+      if (!provider?.applyPermissions) {
+        throw new Error("Permissions not supported");
+      }
+      await provider.applyPermissions(providerCtx, req);
+    },
+    [provider, providerCtx]
+  );
+
   // 连接状态标签文案：SSH 复用/独立，OSS 对象存储，本机/空不显示
   let connectionBadge: string | null = null;
   if (source.kind === "ssh" && runtime.connectionStatus === "connected") {
@@ -119,6 +604,25 @@ export function TransferPane({
     (runtime.connectionStatus === "connecting" ||
       runtime.connectionStatus === "error" ||
       runtime.connectionStatus === "disconnected");
+
+  const deleteConfirmDescription = useMemo(() => {
+    if (deleteTargets.length === 0) return "";
+    const single = deleteTargets.length === 1;
+    if (capabilities.deleteIsTrash) {
+      return single
+        ? t("transfer.confirm.trashSingle", { name: deleteTargets[0].name })
+        : t("transfer.confirm.trashMultiple", { count: deleteTargets.length });
+    }
+    const singleKey = capabilities.permanentDeleteSingleKey ?? "transfer.confirm.deleteSSHSingle";
+    const multiKey = capabilities.permanentDeleteMultiKey ?? "transfer.confirm.deleteSSHDesc";
+    return single ? t(singleKey, { name: deleteTargets[0].name }) : t(multiKey, { count: deleteTargets.length });
+  }, [
+    capabilities.deleteIsTrash,
+    capabilities.permanentDeleteMultiKey,
+    capabilities.permanentDeleteSingleKey,
+    deleteTargets,
+    t,
+  ]);
 
   return (
     <div
@@ -226,6 +730,19 @@ export function TransferPane({
               size="icon"
               variant="ghost"
               className="h-7 w-7 shrink-0"
+              disabled={!canWriteInDir || !capabilities.canCreateFolder}
+              title={t("transfer.toolbar.newFolder")}
+              aria-label={t("transfer.toolbar.newFolder")}
+              data-testid="transfer-new-folder-btn"
+              onClick={() => setInlineEdit({ mode: "newFolder" })}
+            >
+              <FolderPlus className="h-3.5 w-3.5" />
+            </Button>
+            <Button
+              type="button"
+              size="icon"
+              variant="ghost"
+              className="h-7 w-7 shrink-0"
               title={t("transfer.toolbar.refresh")}
               aria-label={t("transfer.toolbar.refresh")}
               data-testid="transfer-refresh-btn"
@@ -263,17 +780,23 @@ export function TransferPane({
               loading={runtime.loading}
               error={runtime.error}
               selectedKeys={runtime.selectedKeys}
+              cutKeys={cutKeys}
               sortField={runtime.sortField}
               sortDir={runtime.sortDir}
               extraColumnLabelKey={provider?.extraColumnLabelKey ?? "transfer.columns.localType"}
               showExtraColumn={showExtraColumn}
               ossTruncated={runtime.ossTruncated}
               ossLoadingMore={runtime.ossLoadingMore}
+              inlineEdit={inlineEdit}
               onSort={(field) => setSort(tabId, side, field)}
               onSelect={(key, mode, orderedKeys) => selectEntry(tabId, side, key, mode, orderedKeys)}
               onOpenDir={(path) => void navigateSide(tabId, side, path)}
               onRetry={() => void refreshSide(tabId, side)}
               onLoadMore={() => void loadMoreSide(tabId, side)}
+              onEntryContextMenu={handleEntryContextMenu}
+              onBlankContextMenu={handleBlankContextMenu}
+              onInlineCommit={(value) => void handleInlineCommit(value)}
+              onInlineCancel={() => setInlineEdit(null)}
             />
           </div>
 
@@ -325,6 +848,55 @@ export function TransferPane({
           )}
         </div>
       )}
+
+      {activeCtxMenu && provider && (
+        <TransferContextMenu
+          ctx={activeCtxMenu}
+          capabilities={capabilities}
+          canWriteInDir={canWriteInDir}
+          canPasteHere={canPasteHere}
+          isEntryMutable={(entry) => provider.isEntryMutable(entry)}
+          canShowProperties={(entry) => provider.canShowProperties(entry)}
+          onAction={handleMenuAction}
+          onClose={() => setCtxMenu(null)}
+        />
+      )}
+
+      {conflictDialog}
+
+      <ConfirmDialog
+        open={deleteTargets.length > 0}
+        onOpenChange={(open) => {
+          if (!open) setDeleteTargets([]);
+        }}
+        title={t(capabilities.deleteIsTrash ? "transfer.confirm.trashTitle" : "transfer.confirm.deleteTitle")}
+        description={deleteConfirmDescription}
+        cancelText={t("action.cancel")}
+        confirmText={t(capabilities.deleteIsTrash ? "transfer.confirm.trashConfirm" : "transfer.confirm.deleteConfirm")}
+        onConfirm={() => void handleConfirmDelete()}
+      />
+
+      <PermissionDialog
+        target={
+          permissionEntry
+            ? { path: permissionEntry.path, entry: { name: permissionEntry.name, isDir: permissionEntry.isDir } }
+            : null
+        }
+        onClose={() => setPermissionEntry(null)}
+        onSaved={() => void refreshAfterMutation(tabId, side)}
+        loadProperties={loadEntryProperties}
+        applyPermissions={applyEntryPermissions}
+      />
+
+      <PropertiesDialog
+        target={
+          propertiesEntry
+            ? { path: propertiesEntry.path, entry: { name: propertiesEntry.name, isDir: propertiesEntry.isDir } }
+            : null
+        }
+        onClose={() => setPropertiesEntry(null)}
+        loadProperties={loadEntryProperties}
+      />
     </div>
   );
 }

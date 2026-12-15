@@ -61,6 +61,14 @@ export interface TransferTreePrefs {
   treeHeight: number | null;
 }
 
+export interface TransferClipboard {
+  tabId: string;
+  side: TransferSide;
+  source: TransferSource;
+  mode: "copy" | "cut";
+  items: TransferEntry[];
+}
+
 export interface OpenTransferTabParams {
   assetId: number;
   assetName: string;
@@ -243,6 +251,7 @@ function findAssetAnchorTabId(tabs: Tab[], assetId: number): string | undefined 
 
 interface TransferStoreState extends TransferTreePrefs {
   tabs: Record<string, TransferTabRuntime>;
+  clipboard: TransferClipboard | null;
 
   /** 首次激活传输标签页时连接远程来源并加载两侧目录。 */
   activateTab: (tabId: string) => Promise<void>;
@@ -258,6 +267,8 @@ interface TransferStoreState extends TransferTreePrefs {
   goParentSide: (tabId: string, side: TransferSide) => Promise<void>;
   /** 刷新某一侧当前目录。 */
   refreshSide: (tabId: string, side: TransferSide) => Promise<void>;
+  /** 操作完成后刷新当前侧；若其它侧显示同一来源同一目录也一并刷新。 */
+  refreshAfterMutation: (tabId: string, side: TransferSide) => Promise<void>;
   /** 对象存储加载下一页。 */
   loadMoreSide: (tabId: string, side: TransferSide) => Promise<void>;
   /** 设置当前侧。 */
@@ -276,7 +287,11 @@ interface TransferStoreState extends TransferTreePrefs {
     mode: "single" | "toggle" | "range",
     orderedKeys?: string[]
   ) => void;
+  selectAll: (tabId: string, side: TransferSide) => void;
   clearSelection: (tabId: string, side: TransferSide) => void;
+  /** 复制/剪切剪贴板（按侧+来源记录）。 */
+  setClipboard: (tabId: string, side: TransferSide, mode: "copy" | "cut", items: TransferEntry[]) => void;
+  clearClipboard: () => void;
   /** 目录树宽/窄开合与尺寸偏好。 */
   toggleTreeVisible: (isWide: boolean) => void;
   setTreeWidth: (width: number) => void;
@@ -531,6 +546,7 @@ export const useTransferStore = create<TransferStoreState>((set, get) => {
   return {
     ...initialTreePrefs,
     tabs: {},
+    clipboard: null,
 
     activateTab: async (tabId) => {
       const meta = getTransferTabMeta(tabId);
@@ -562,6 +578,12 @@ export const useTransferStore = create<TransferStoreState>((set, get) => {
 
       releaseSideSession(tabId, side);
       const startDir = nextSource.kind === "oss" ? "/" : "";
+
+      // 切换来源时清空该侧的剪贴板标记
+      const clip = get().clipboard;
+      if (clip && clip.tabId === tabId && clip.side === side) {
+        set({ clipboard: null });
+      }
 
       patchSide(tabId, side, () => ({
         ...createSideRuntime(startDir),
@@ -660,6 +682,31 @@ export const useTransferStore = create<TransferStoreState>((set, get) => {
       await loadSideDirectory(tabId, side, runtime.dir, token, false);
     },
 
+    refreshAfterMutation: async (tabId, side) => {
+      const meta = getTransferTabMeta(tabId);
+      const runtime = get().tabs[tabId]?.[side];
+      if (!meta || !runtime) return;
+      const source = meta[side].source;
+      const dir = runtime.dir;
+
+      const refreshes: Promise<void>[] = [get().refreshSide(tabId, side)];
+      // 若同标签页另一侧或其它传输标签页的某一侧显示同一来源同一目录，一并刷新
+      const allTabs = useTabStore.getState().tabs;
+      for (const tab of allTabs) {
+        if (tab.type !== "transfer") continue;
+        const otherMeta = tab.meta as TransferTabMeta;
+        const otherRuntime = get().tabs[tab.id];
+        if (!otherRuntime?.activated) continue;
+        for (const s of ["left", "right"] as const) {
+          if (tab.id === tabId && s === side) continue;
+          if (sameTransferSource(otherMeta[s].source, source) && otherRuntime[s].dir === dir) {
+            refreshes.push(get().refreshSide(tab.id, s));
+          }
+        }
+      }
+      await Promise.all(refreshes);
+    },
+
     loadMoreSide: async (tabId, side) => {
       const meta = getTransferTabMeta(tabId);
       const runtime = get().tabs[tabId]?.[side];
@@ -740,8 +787,33 @@ export const useTransferStore = create<TransferStoreState>((set, get) => {
       });
     },
 
+    selectAll: (tabId, side) => {
+      patchSide(tabId, side, (s) => ({
+        selectedKeys: s.entries.map((e) => e.path),
+        selectionAnchor: s.entries[0]?.path ?? null,
+      }));
+    },
+
     clearSelection: (tabId, side) => {
       patchSide(tabId, side, () => ({ selectedKeys: [], selectionAnchor: null }));
+    },
+
+    setClipboard: (tabId, side, mode, items) => {
+      const meta = getTransferTabMeta(tabId);
+      if (!meta || items.length === 0) return;
+      set({
+        clipboard: {
+          tabId,
+          side,
+          source: meta[side].source,
+          mode,
+          items,
+        },
+      });
+    },
+
+    clearClipboard: () => {
+      set({ clipboard: null });
     },
 
     toggleTreeVisible: (isWide) => {
@@ -968,7 +1040,8 @@ registerTabCloseHook((tab) => {
   useTransferStore.setState((state) => {
     const next = { ...state.tabs };
     delete next[tab.id];
-    return { tabs: next };
+    const nextClipboard = state.clipboard?.tabId === tab.id ? null : state.clipboard;
+    return { tabs: next, clipboard: nextClipboard };
   });
 });
 
@@ -978,5 +1051,6 @@ export function __resetTransferStoreForTest() {
   useTransferStore.setState({
     ...loadTreePrefs(),
     tabs: {},
+    clipboard: null,
   });
 }

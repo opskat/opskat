@@ -4770,6 +4770,7 @@
       "toggleTree": "Toggle folder tree",
       "parentDir": "Up",
       "homeDir": "Home",
+      "newFolder": "New folder",
       "refresh": "Refresh",
       "pathPlaceholder": "Enter path and press Enter"
     },
@@ -4800,6 +4801,55 @@
       "drives": "Drives",
       "empty": "No subfolders",
       "loadFailed": "Load failed"
+    },
+    "menu": {
+      "open": "Open",
+      "openDefault": "Open with Default App",
+      "edit": "Edit",
+      "copy": "Copy",
+      "cut": "Cut",
+      "paste": "Paste",
+      "rename": "Rename",
+      "newFolder": "New Folder",
+      "newFile": "New File",
+      "reveal": "Reveal in Finder / Explorer",
+      "copyPath": "Copy Path",
+      "copyLink": "Copy Link",
+      "permission": "Permissions",
+      "properties": "Properties",
+      "moveToTrash": "Move to Trash",
+      "delete": "Delete",
+      "refresh": "Refresh"
+    },
+    "confirm": {
+      "trashTitle": "Move to Trash",
+      "trashSingle": "Move \"{{name}}\" to Trash? You can restore it from Trash.",
+      "trashMultiple": "Move {{count}} items to Trash? You can restore them from Trash.",
+      "trashConfirm": "Move to Trash",
+      "deleteTitle": "Delete Permanently",
+      "deleteSSHDesc": "Permanently delete {{count}} items? Remote servers have no recycle bin and this cannot be undone.",
+      "deleteSSHSingle": "Permanently delete \"{{name}}\"? Remote servers have no recycle bin and this cannot be undone.",
+      "deleteOSSDesc": "Permanently delete {{count}} items? Object storage has no recycle bin and this cannot be undone.",
+      "deleteOSSSingle": "Permanently delete \"{{name}}\"? Object storage has no recycle bin and this cannot be undone.",
+      "deleteConfirm": "Delete"
+    },
+    "inline": {
+      "folderPlaceholder": "Enter folder name",
+      "filePlaceholder": "Enter file name"
+    },
+    "toast": {
+      "pathCopied": "Path copied",
+      "linkCopied": "Link copied",
+      "trashed": "Moved to Trash",
+      "deleted": "Deleted",
+      "pasted": "Pasted",
+      "renamed": "Renamed",
+      "created": "Created"
+    },
+    "error": {
+      "nameExists": "\"{{name}}\" already exists",
+      "trashItemFailed": "Failed to move \"{{name}}\" to Trash: {{error}}",
+      "deleteItemFailed": "Failed to delete \"{{name}}\": {{error}}"
     }
   }
 }

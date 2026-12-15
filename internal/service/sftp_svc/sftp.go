@@ -166,6 +166,7 @@ type FileEntry struct {
 	Size    int64  `json:"size"`
 	IsDir   bool   `json:"isDir"`
 	ModTime int64  `json:"modTime"` // Unix timestamp
+	Mode    uint32 `json:"mode,omitempty"`
 }
 
 // RemoteFileInfo 是远程文件的基础元信息。
@@ -303,6 +304,7 @@ func (s *Service) ListDir(sessionID, dirPath string) ([]FileEntry, error) {
 			Size:    info.Size(),
 			IsDir:   isDir,
 			ModTime: info.ModTime().Unix(),
+			Mode:    uint32(info.Mode()),
 		}
 		if isDir {
 			dirs = append(dirs, entry)

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { cn } from "@opskat/ui";
 import { useTabStore, type TransferTabMeta } from "@/stores/tabStore";
 import { useTransferStore } from "@/stores/transferStore";
-import { TransferPane } from "./TransferPane";
+import { TransferPane, type TransferPaneHandle } from "./TransferPane";
 
 const HORIZONTAL_THRESHOLD_PX = 800;
 
@@ -21,6 +21,8 @@ function isEditableTarget(target: EventTarget | null): boolean {
 
 export function TransferTabPanel({ tabId, isActive }: TransferTabPanelProps) {
   const rootRef = useRef<HTMLDivElement>(null);
+  const leftPaneRef = useRef<TransferPaneHandle>(null);
+  const rightPaneRef = useRef<TransferPaneHandle>(null);
   const [containerWidth, setContainerWidth] = useState<number>(1200);
   const openSwitcherCountRef = useRef(0);
 
@@ -32,6 +34,7 @@ export function TransferTabPanel({ tabId, isActive }: TransferTabPanelProps) {
   const setSplitRatio = useTransferStore((s) => s.setSplitRatio);
   const navigateSide = useTransferStore((s) => s.navigateSide);
   const goParentSide = useTransferStore((s) => s.goParentSide);
+  const selectAll = useTransferStore((s) => s.selectAll);
 
   // 首次激活时才连接远程来源并加载目录（满足重启恢复延迟建连约定）
   useEffect(() => {
@@ -109,6 +112,47 @@ export function TransferTabPanel({ tabId, isActive }: TransferTabPanelProps) {
 
       const activeSide = runtime.activeSide;
       const sideRuntime = runtime[activeSide];
+      const paneHandle = activeSide === "left" ? leftPaneRef.current : rightPaneRef.current;
+      const key = e.key.toLowerCase();
+      const mod = e.metaKey || e.ctrlKey;
+
+      if (mod && key === "c") {
+        e.preventDefault();
+        paneHandle?.triggerCopy();
+        return;
+      }
+
+      if (mod && key === "x") {
+        e.preventDefault();
+        paneHandle?.triggerCut();
+        return;
+      }
+
+      if (mod && key === "v") {
+        e.preventDefault();
+        paneHandle?.triggerPaste();
+        return;
+      }
+
+      if (mod && key === "a") {
+        e.preventDefault();
+        selectAll(tabId, activeSide);
+        return;
+      }
+
+      if (e.key === "F2") {
+        e.preventDefault();
+        paneHandle?.triggerRename();
+        return;
+      }
+
+      if (e.key === "Delete" || (e.metaKey && e.key === "Backspace")) {
+        if (sideRuntime.selectedKeys.length > 0) {
+          e.preventDefault();
+          paneHandle?.triggerDelete();
+        }
+        return;
+      }
 
       if (e.key === "Enter") {
         if (sideRuntime.selectedKeys.length === 1) {
@@ -117,6 +161,9 @@ export function TransferTabPanel({ tabId, isActive }: TransferTabPanelProps) {
           if (entry?.isDir) {
             e.preventDefault();
             void navigateSide(tabId, activeSide, entry.path);
+          } else if (entry) {
+            e.preventDefault();
+            paneHandle?.triggerRename();
           }
         }
         return;
@@ -127,7 +174,7 @@ export function TransferTabPanel({ tabId, isActive }: TransferTabPanelProps) {
         void goParentSide(tabId, activeSide);
       }
     },
-    [isActive, runtime, toggleActiveSide, tabId, navigateSide, goParentSide]
+    [isActive, runtime, toggleActiveSide, tabId, selectAll, navigateSide, goParentSide]
   );
 
   if (!tab || tab.type !== "transfer" || !runtime) {
@@ -151,6 +198,7 @@ export function TransferTabPanel({ tabId, isActive }: TransferTabPanelProps) {
       )}
     >
       <TransferPane
+        ref={leftPaneRef}
         tabId={tabId}
         side="left"
         source={meta.left.source}
@@ -175,6 +223,7 @@ export function TransferTabPanel({ tabId, isActive }: TransferTabPanelProps) {
       />
 
       <TransferPane
+        ref={rightPaneRef}
         tabId={tabId}
         side="right"
         source={meta.right.source}

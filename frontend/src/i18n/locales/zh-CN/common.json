@@ -4770,6 +4770,7 @@
       "toggleTree": "切换目录树",
       "parentDir": "上一级",
       "homeDir": "主目录",
+      "newFolder": "新建文件夹",
       "refresh": "刷新",
       "pathPlaceholder": "输入路径后回车跳转"
     },
@@ -4800,6 +4801,55 @@
       "drives": "磁盘",
       "empty": "无子目录",
       "loadFailed": "加载失败"
+    },
+    "menu": {
+      "open": "打开",
+      "openDefault": "用默认程序打开",
+      "edit": "编辑",
+      "copy": "复制",
+      "cut": "剪切",
+      "paste": "粘贴",
+      "rename": "重命名",
+      "newFolder": "新建文件夹",
+      "newFile": "新建文件",
+      "reveal": "在访达/资源管理器中显示",
+      "copyPath": "复制路径",
+      "copyLink": "复制链接",
+      "permission": "权限",
+      "properties": "属性",
+      "moveToTrash": "移到废纸篓",
+      "delete": "删除",
+      "refresh": "刷新"
+    },
+    "confirm": {
+      "trashTitle": "移到废纸篓",
+      "trashSingle": "将「{{name}}」移到废纸篓？可以在废纸篓中找回。",
+      "trashMultiple": "将 {{count}} 项移到废纸篓？可以在废纸篓中找回。",
+      "trashConfirm": "移到废纸篓",
+      "deleteTitle": "永久删除",
+      "deleteSSHDesc": "将永久删除 {{count}} 项。服务器没有回收站，此操作无法恢复。",
+      "deleteSSHSingle": "将永久删除「{{name}}」。服务器没有回收站，此操作无法恢复。",
+      "deleteOSSDesc": "将永久删除 {{count}} 项。对象存储没有回收站，此操作无法恢复。",
+      "deleteOSSSingle": "将永久删除「{{name}}」。对象存储没有回收站，此操作无法恢复。",
+      "deleteConfirm": "删除"
+    },
+    "inline": {
+      "folderPlaceholder": "输入文件夹名称",
+      "filePlaceholder": "输入文件名称"
+    },
+    "toast": {
+      "pathCopied": "已复制路径",
+      "linkCopied": "已复制链接",
+      "trashed": "已移到废纸篓",
+      "deleted": "已删除",
+      "pasted": "粘贴完成",
+      "renamed": "已重命名",
+      "created": "已创建"
+    },
+    "error": {
+      "nameExists": "「{{name}}」已存在",
+      "trashItemFailed": "无法移到废纸篓「{{name}}」：{{error}}",
+      "deleteItemFailed": "删除失败「{{name}}」：{{error}}"
     }
   }
 }

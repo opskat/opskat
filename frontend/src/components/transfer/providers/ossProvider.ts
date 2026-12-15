@@ -1,8 +1,31 @@
-import { OSSListBuckets, OSSListObjects } from "../../../../wailsjs/go/oss/OSS";
+import {
+  OSSCopyObject,
+  OSSCreateFolder,
+  OSSListBuckets,
+  OSSListObjects,
+  OSSMoveObject,
+  OSSPresignGet,
+  OSSRemoveObject,
+  OSSRemoveObjects,
+  OSSStatObject,
+} from "../../../../wailsjs/go/oss/OSS";
 import { oss_svc } from "../../../../wailsjs/go/models";
-import type { ListDirResult, TransferEntry, TransferProviderContext, TransferSourceProvider } from "./types";
+import { keepBothKey } from "@/components/oss/useOssTargetResolver";
+import { errorMessage } from "@/lib/errorMessage";
+import type {
+  DeleteItemResult,
+  ListDirResult,
+  PasteResolvedItem,
+  TargetStatResult,
+  TransferCapabilities,
+  TransferEntry,
+  TransferProviderContext,
+  TransferSourceProvider,
+} from "./types";
 
 const OSS_PAGE_SIZE = 200;
+const MAX_KEEP_BOTH_ATTEMPTS = 1000;
+const DEFAULT_PRESIGN_EXPIRY_SECS = 3600;
 
 /**
  * 解析对象存储路径：
@@ -27,6 +50,65 @@ export function formatOssTransferPath(bucket: string, prefix: string): string {
   const cleanPrefix = prefix.replace(/^\/+/, "").replace(/\/+$/, "");
   return cleanPrefix ? `/${bucket}/${cleanPrefix}` : `/${bucket}`;
 }
+
+function parseOssEntryPath(entryPath: string): { bucket: string; key: string } {
+  const trimmed = entryPath.replace(/^\/+/, "");
+  const slashIdx = trimmed.indexOf("/");
+  if (slashIdx === -1) return { bucket: trimmed, key: "" };
+  return {
+    bucket: trimmed.slice(0, slashIdx),
+    key: trimmed.slice(slashIdx + 1),
+  };
+}
+
+function requireOssAssetId(ctx: TransferProviderContext): number {
+  if (ctx.source.kind !== "oss") {
+    throw new Error("OSS provider requires an OSS source");
+  }
+  return ctx.source.assetId;
+}
+
+async function listAllKeysUnderPrefix(assetId: number, bucket: string, prefix: string): Promise<string[]> {
+  const keys: string[] = [];
+  const visit = async (currentPrefix: string): Promise<void> => {
+    let cursor = "";
+    do {
+      const result = await OSSListObjects(
+        oss_svc.ListObjectsRequest.createFrom({
+          assetId,
+          bucket,
+          prefix: currentPrefix,
+          maxKeys: OSS_PAGE_SIZE,
+          continuationToken: cursor,
+        })
+      );
+      keys.push(...(result.objects ?? []).map((o) => o.key));
+      for (const child of result.prefixes ?? []) {
+        await visit(child);
+      }
+      cursor = result.isTruncated ? (result.nextContinuationToken ?? "") : "";
+    } while (cursor);
+  };
+  await visit(prefix);
+  return keys;
+}
+
+const OSS_CAPABILITIES: TransferCapabilities = {
+  canCreateFile: false,
+  canCreateFolder: true,
+  canRename: true,
+  canDelete: true,
+  deleteIsTrash: false,
+  permanentDeleteSingleKey: "transfer.confirm.deleteOSSSingle",
+  permanentDeleteMultiKey: "transfer.confirm.deleteOSSDesc",
+  canCopyPaste: true,
+  canOpenDefault: false,
+  canReveal: false,
+  canEditRemote: false,
+  canCopyLink: true,
+  canPermissions: false,
+  canProperties: true,
+};
 
 export const ossProvider: TransferSourceProvider = {
   kind: "oss",
@@ -58,6 +140,12 @@ export const ossProvider: TransferSourceProvider = {
     return stack.length === 0 ? "/" : `/${stack.join("/")}`;
   },
 
+  joinPath(dir: string, name: string): string {
+    const { bucket, prefix } = parseOssTransferPath(dir);
+    if (!bucket) return `/${name}`;
+    return formatOssTransferPath(bucket, `${prefix}${name}`);
+  },
+
   getParentPath(dir: string): string | null {
     const { bucket, prefix } = parseOssTransferPath(dir);
     if (!bucket) return null;
@@ -68,10 +156,7 @@ export const ossProvider: TransferSourceProvider = {
   },
 
   async listDir(ctx: TransferProviderContext, dir: string, cursor?: string): Promise<ListDirResult> {
-    if (ctx.source.kind !== "oss") {
-      throw new Error("OSS provider requires an OSS source");
-    }
-    const { assetId } = ctx.source;
+    const assetId = requireOssAssetId(ctx);
     const { bucket, prefix } = parseOssTransferPath(dir);
 
     if (!bucket) {
@@ -136,5 +221,227 @@ export const ossProvider: TransferSourceProvider = {
   async listSubdirs(ctx: TransferProviderContext, dir: string): Promise<TransferEntry[]> {
     const { entries } = await this.listDir(ctx, dir);
     return entries.filter((e) => e.isDir);
+  },
+
+  async getCapabilities(): Promise<TransferCapabilities> {
+    return OSS_CAPABILITIES;
+  },
+
+  canWriteInDir(dir: string): boolean {
+    return parseOssTransferPath(dir).bucket !== "";
+  },
+
+  isEntryMutable(entry: TransferEntry): boolean {
+    return !entry.isBucket;
+  },
+
+  canShowProperties(entry: TransferEntry): boolean {
+    return !entry.isBucket && !entry.isDir;
+  },
+
+  async mkdir(ctx, dir, name) {
+    const assetId = requireOssAssetId(ctx);
+    const { bucket, prefix } = parseOssTransferPath(dir);
+    const leaf = name.trim().replace(/^\/+|\/+$/g, "");
+    if (!bucket || !leaf) {
+      throw new Error("bucket and folder name are required");
+    }
+    await OSSCreateFolder({ assetId, bucket, prefix: `${prefix}${leaf}/` });
+    return formatOssTransferPath(bucket, `${prefix}${leaf}`);
+  },
+
+  async rename(ctx, entry, newName) {
+    const assetId = requireOssAssetId(ctx);
+    const { bucket, key } = parseOssEntryPath(entry.path);
+    const cleanKey = key.replace(/\/+$/, "");
+    const slash = cleanKey.lastIndexOf("/");
+    const parentPrefix = slash === -1 ? "" : cleanKey.slice(0, slash + 1);
+    const dstKey = `${parentPrefix}${newName}`;
+
+    if (!entry.isDir) {
+      await OSSMoveObject({
+        assetId,
+        srcBucket: bucket,
+        srcKey: cleanKey,
+        dstBucket: bucket,
+        dstKey,
+      });
+      return `/${bucket}/${dstKey}`;
+    }
+
+    // 前缀重命名：遍历旧前缀下所有对象并移动到新前缀
+    const srcPrefix = `${cleanKey}/`;
+    const dstPrefix = `${dstKey}/`;
+    const keys = await listAllKeysUnderPrefix(assetId, bucket, srcPrefix);
+    for (const k of keys) {
+      const suffix = k.slice(srcPrefix.length);
+      await OSSMoveObject({
+        assetId,
+        srcBucket: bucket,
+        srcKey: k,
+        dstBucket: bucket,
+        dstKey: `${dstPrefix}${suffix}`,
+      });
+    }
+    return formatOssTransferPath(bucket, dstKey);
+  },
+
+  async deleteItems(ctx, entries): Promise<DeleteItemResult[]> {
+    const assetId = requireOssAssetId(ctx);
+    const results: DeleteItemResult[] = [];
+
+    const fileEntries = entries.filter((e) => !e.isDir && !e.isBucket);
+    const dirEntries = entries.filter((e) => e.isDir && !e.isBucket);
+
+    // 删除文件对象：按 bucket 分组，单项走 OSSRemoveObject、多项走 OSSRemoveObjects
+    const filesByBucket = new Map<string, Array<{ entry: TransferEntry; key: string }>>();
+    for (const entry of fileEntries) {
+      const { bucket, key } = parseOssEntryPath(entry.path);
+      const list = filesByBucket.get(bucket) ?? [];
+      list.push({ entry, key });
+      filesByBucket.set(bucket, list);
+    }
+
+    for (const [bucket, items] of filesByBucket.entries()) {
+      try {
+        if (items.length === 1) {
+          await OSSRemoveObject({ assetId, bucket, key: items[0].key });
+        } else {
+          await OSSRemoveObjects({ assetId, bucket, keys: items.map((i) => i.key) });
+        }
+        for (const item of items) {
+          results.push({ path: item.entry.path, name: item.entry.name });
+        }
+      } catch (err) {
+        const msg = errorMessage(err);
+        for (const item of items) {
+          results.push({ path: item.entry.path, name: item.entry.name, error: msg });
+        }
+      }
+    }
+
+    // 删除前缀：收集前缀下全部对象后批量删除
+    for (const entry of dirEntries) {
+      const { bucket, key } = parseOssEntryPath(entry.path);
+      const prefix = `${key.replace(/\/+$/, "")}/`;
+      try {
+        const keys = await listAllKeysUnderPrefix(assetId, bucket, prefix);
+        if (!keys.includes(prefix)) keys.push(prefix);
+        await OSSRemoveObjects({ assetId, bucket, keys });
+        results.push({ path: entry.path, name: entry.name });
+      } catch (err) {
+        results.push({ path: entry.path, name: entry.name, error: errorMessage(err) });
+      }
+    }
+
+    return results;
+  },
+
+  async statTargets(ctx, targetPaths): Promise<TargetStatResult[]> {
+    const assetId = requireOssAssetId(ctx);
+    const findObject = async (bucket: string, key: string): Promise<oss_svc.ObjectItem | undefined> => {
+      const page = await OSSListObjects(
+        oss_svc.ListObjectsRequest.createFrom({
+          assetId,
+          bucket,
+          prefix: key,
+          maxKeys: 1,
+          continuationToken: "",
+        })
+      );
+      return page.objects?.find((o) => o.key === key);
+    };
+
+    const results: TargetStatResult[] = [];
+    for (const targetPath of targetPaths) {
+      const { bucket, key } = parseOssEntryPath(targetPath);
+      try {
+        const existing = await findObject(bucket, key);
+        if (!existing) {
+          results.push({ path: targetPath, exists: false, isDir: false, size: 0, modTime: 0 });
+          continue;
+        }
+        let keepBothPath: string | undefined;
+        for (let attempt = 0; attempt < MAX_KEEP_BOTH_ATTEMPTS; attempt++) {
+          const candidateKey = keepBothKey(key, attempt);
+          if (!(await findObject(bucket, candidateKey))) {
+            keepBothPath = `/${bucket}/${candidateKey}`;
+            break;
+          }
+        }
+        results.push({
+          path: targetPath,
+          exists: true,
+          isDir: false,
+          size: existing.size,
+          modTime: existing.lastModified,
+          keepBothPath,
+        });
+      } catch (err) {
+        results.push({
+          path: targetPath,
+          exists: false,
+          isDir: false,
+          size: 0,
+          modTime: 0,
+          error: errorMessage(err),
+        });
+      }
+    }
+    return results;
+  },
+
+  async pasteItems(ctx, _targetDir, mode, items: PasteResolvedItem[]) {
+    const assetId = requireOssAssetId(ctx);
+    const op = mode === "copy" ? OSSCopyObject : OSSMoveObject;
+    for (const { source, targetPath } of items) {
+      const src = parseOssEntryPath(source.path);
+      const dst = parseOssEntryPath(targetPath);
+      if (!source.isDir) {
+        await op({
+          assetId,
+          srcBucket: src.bucket,
+          srcKey: src.key,
+          dstBucket: dst.bucket,
+          dstKey: dst.key,
+        });
+      } else {
+        const srcPrefix = `${src.key.replace(/\/+$/, "")}/`;
+        const dstPrefix = `${dst.key.replace(/\/+$/, "")}/`;
+        const keys = await listAllKeysUnderPrefix(assetId, src.bucket, srcPrefix);
+        for (const k of keys) {
+          const suffix = k.slice(srcPrefix.length);
+          await op({
+            assetId,
+            srcBucket: src.bucket,
+            srcKey: k,
+            dstBucket: dst.bucket,
+            dstKey: `${dstPrefix}${suffix}`,
+          });
+        }
+      }
+    }
+  },
+
+  async copyLink(ctx, entry) {
+    const assetId = requireOssAssetId(ctx);
+    const { bucket, key } = parseOssEntryPath(entry.path);
+    return OSSPresignGet({ assetId, bucket, key, expirySecs: DEFAULT_PRESIGN_EXPIRY_SECS });
+  },
+
+  async getProperties(ctx, entry) {
+    const assetId = requireOssAssetId(ctx);
+    const { bucket, key } = parseOssEntryPath(entry.path);
+    const obj = await OSSStatObject({ assetId, bucket, key });
+    return {
+      path: entry.path,
+      name: entry.name,
+      size: obj.size,
+      isDir: false,
+      modTime: obj.lastModified,
+      storageClass: obj.storageClass,
+      contentType: obj.contentType,
+      etag: obj.etag,
+    };
   },
 };

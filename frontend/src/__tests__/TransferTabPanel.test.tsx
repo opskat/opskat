@@ -24,6 +24,7 @@ vi.mock("../../wailsjs/go/ssh/SSH", async (importOriginal) => {
 vi.mock("../../wailsjs/go/localfs/LocalFS", () => ({
   HomeDir: vi.fn(),
   ListDir: vi.fn(),
+  Capabilities: vi.fn().mockResolvedValue({ permissions: true }),
 }));
 
 vi.mock("../../wailsjs/go/oss/OSS", () => ({
