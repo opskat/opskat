@@ -387,12 +387,12 @@ describe("TransferTabPanel same-side operations & SSH permissions", () => {
     fireEvent.contextMenu(row);
     fireEvent.click(within(await screen.findByTestId("transfer-context-menu")).getByTestId("transfer-ctx-copy"));
 
-    // 跨侧粘贴（右侧）应保持禁用
+    // 跨侧粘贴（右侧）现已支持，粘贴菜单项应可用
     const rightPane = screen.getByTestId("transfer-pane-right");
     const rightRow = await within(rightPane).findByText("config.yaml");
     fireEvent.contextMenu(rightRow);
     const rightMenu = await screen.findByTestId("transfer-context-menu");
-    expect(within(rightMenu).getByTestId("transfer-ctx-paste")).toBeDisabled();
+    expect(within(rightMenu).getByTestId("transfer-ctx-paste")).not.toBeDisabled();
 
     // 同侧粘贴（左侧）触发冲突对话框并选择「保留两者」
     fireEvent.contextMenu(row);

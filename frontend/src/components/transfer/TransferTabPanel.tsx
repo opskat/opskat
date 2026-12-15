@@ -1,8 +1,23 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
+import { toast } from "sonner";
 import { cn } from "@opskat/ui";
 import { useTabStore, type TransferTabMeta } from "@/stores/tabStore";
-import { useTransferStore } from "@/stores/transferStore";
-import { TransferPane, type TransferPaneHandle } from "./TransferPane";
+import { formatTransferSourceLabel, useTransferStore } from "@/stores/transferStore";
+import { useSFTPStore, type XferTransferMeta } from "@/stores/sftpStore";
+import { useWriteTargetSettler } from "@/components/common/useWriteTargetSettler";
+import { errorMessage } from "@/lib/errorMessage";
+import { getTransferProvider, type TransferEntry, type TransferSide } from "./providers";
+import { resolveWriteTargets } from "./resolveWriteTargets";
+import {
+  buildStartTransferRequest,
+  formatSourceLocation,
+  formatTransferDisplayName,
+  getCrossTransferDirection,
+  isSideConnectedForTransfer,
+} from "./xferRequest";
+import { TransferPane, type TransferDragPayload, type TransferPaneHandle } from "./TransferPane";
+import { TransferQueueBar } from "./TransferQueueBar";
 
 const HORIZONTAL_THRESHOLD_PX = 800;
 
@@ -20,13 +35,21 @@ function isEditableTarget(target: EventTarget | null): boolean {
 }
 
 export function TransferTabPanel({ tabId, isActive }: TransferTabPanelProps) {
+  const { t } = useTranslation();
   const rootRef = useRef<HTMLDivElement>(null);
+  const panesRef = useRef<HTMLDivElement>(null);
   const leftPaneRef = useRef<TransferPaneHandle>(null);
   const rightPaneRef = useRef<TransferPaneHandle>(null);
   const [containerWidth, setContainerWidth] = useState<number>(1200);
   const openSwitcherCountRef = useRef(0);
 
-  const tab = useTabStore((s) => s.tabs.find((t) => t.id === tabId));
+  const dragPayloadRef = useRef<TransferDragPayload | null>(null);
+  const [dragPayload, setDragPayload] = useState<TransferDragPayload | null>(null);
+  const [dropHover, setDropHover] = useState<{ side: TransferSide; dir: string } | null>(null);
+
+  const { settle, conflictDialog } = useWriteTargetSettler();
+
+  const tab = useTabStore((s) => s.tabs.find((item) => item.id === tabId));
   const runtime = useTransferStore((s) => s.tabs[tabId]);
   const activateTab = useTransferStore((s) => s.activateTab);
   const setActiveSide = useTransferStore((s) => s.setActiveSide);
@@ -35,6 +58,7 @@ export function TransferTabPanel({ tabId, isActive }: TransferTabPanelProps) {
   const navigateSide = useTransferStore((s) => s.navigateSide);
   const goParentSide = useTransferStore((s) => s.goParentSide);
   const selectAll = useTransferStore((s) => s.selectAll);
+  const clearClipboard = useTransferStore((s) => s.clearClipboard);
 
   // 首次激活时才连接远程来源并加载目录（满足重启恢复延迟建连约定）
   useEffect(() => {
@@ -71,7 +95,7 @@ export function TransferTabPanel({ tabId, isActive }: TransferTabPanelProps) {
   const handleDividerMouseDown = useCallback(
     (e: React.MouseEvent) => {
       e.preventDefault();
-      const el = rootRef.current;
+      const el = panesRef.current ?? rootRef.current;
       if (!el) return;
       const rect = el.getBoundingClientRect();
 
@@ -96,6 +120,133 @@ export function TransferTabPanel({ tabId, isActive }: TransferTabPanelProps) {
       document.addEventListener("mouseup", handleMouseUp);
     },
     [isHorizontal, setSplitRatio, tabId]
+  );
+
+  const getDragPayload = useCallback(() => dragPayloadRef.current, []);
+
+  const handleDragStart = useCallback((side: TransferSide, entries: TransferEntry[]) => {
+    const payload: TransferDragPayload = { side, entries };
+    dragPayloadRef.current = payload;
+    setDragPayload(payload);
+    setDropHover(null);
+  }, []);
+
+  const handleDragEnd = useCallback(() => {
+    dragPayloadRef.current = null;
+    setDragPayload(null);
+    setDropHover(null);
+  }, []);
+
+  const handleDragHover = useCallback((side: TransferSide, dir: string) => {
+    setDropHover((prev) => (prev && prev.side === side && prev.dir === dir ? prev : { side, dir }));
+  }, []);
+
+  const handleDragLeavePane = useCallback((side: TransferSide) => {
+    setDropHover((prev) => (prev?.side === side ? null : prev));
+  }, []);
+
+  const handleCrossSideTransfer = useCallback(
+    async (
+      srcSide: TransferSide,
+      entries: TransferEntry[],
+      targetDir: string,
+      moveSource: boolean,
+      clearClipboardOnStart = false
+    ) => {
+      const currentTab = useTabStore.getState().tabs.find((item) => item.id === tabId);
+      const currentRuntime = useTransferStore.getState().tabs[tabId];
+      if (!currentTab || currentTab.type !== "transfer" || !currentRuntime) return;
+
+      const meta = currentTab.meta as TransferTabMeta;
+      const dstSide: TransferSide = srcSide === "left" ? "right" : "left";
+      const srcSource = meta[srcSide].source;
+      const dstSource = meta[dstSide].source;
+      const srcRuntime = currentRuntime[srcSide];
+      const dstRuntime = currentRuntime[dstSide];
+
+      if (srcSource.kind === "empty" || dstSource.kind === "empty") return;
+
+      if (!isSideConnectedForTransfer(srcSource, srcRuntime) || !isSideConnectedForTransfer(dstSource, dstRuntime)) {
+        toast.error(t("transfer.error.sideNotConnected"));
+        return;
+      }
+
+      const srcProvider = getTransferProvider(srcSource.kind);
+      const dstProvider = getTransferProvider(dstSource.kind);
+
+      if (!dstProvider.canWriteInDir(targetDir)) {
+        toast.error(t("transfer.error.targetNotWritable"));
+        return;
+      }
+
+      const validEntries = entries.filter((item) => srcProvider.isEntryMutable(item));
+      if (validEntries.length === 0) return;
+
+      const accepted = await resolveWriteTargets({
+        entries: validEntries,
+        targetDir,
+        dstProvider,
+        dstCtx: { source: dstSource, sessionId: dstRuntime.sessionId },
+        settle,
+        t,
+        isSameSide: false,
+      });
+
+      if (accepted.length === 0) return;
+
+      const request = buildStartTransferRequest({
+        srcSource,
+        srcSessionId: srcRuntime.sessionId,
+        srcDir: srcRuntime.dir,
+        dstSource,
+        dstSessionId: dstRuntime.sessionId,
+        dstDir: targetDir,
+        accepted,
+        moveSource,
+      });
+
+      const direction = getCrossTransferDirection(srcSource, dstSource);
+      const xferMeta: XferTransferMeta = {
+        srcSide,
+        dstSide,
+        srcSource,
+        dstSource,
+        srcLabel: formatTransferSourceLabel(srcSource),
+        dstLabel: formatTransferSourceLabel(dstSource),
+        srcDir: srcRuntime.dir,
+        dstDir: targetDir,
+        displayName: formatTransferDisplayName(accepted.map((item) => item.source)),
+        itemCount: accepted.length,
+        isRelay: direction === "relay",
+        moveSource,
+      };
+
+      try {
+        const transferId = await useSFTPStore.getState().startXferTransfer({
+          tabId,
+          direction,
+          request,
+          xferMeta,
+          onFinished: (finished) => {
+            const hadAnySuccess =
+              finished.status === "done" ||
+              (finished.status === "error" && (finished.failed?.length ?? 0) < accepted.length);
+            if (!hadAnySuccess) return;
+            const store = useTransferStore.getState();
+            void store.refreshMatchingLocation(dstSource, targetDir);
+            if (moveSource) {
+              void store.refreshMatchingLocation(srcSource, srcRuntime.dir);
+            }
+          },
+        });
+        if (transferId && clearClipboardOnStart) {
+          clearClipboard();
+        }
+      } catch (err) {
+        toast.error(errorMessage(err));
+      }
+    },
+    [clearClipboard, settle, t, tabId]
   );
 
   const handleKeyDown = useCallback(
@@ -185,6 +336,21 @@ export function TransferTabPanel({ tabId, isActive }: TransferTabPanelProps) {
   const leftPercent = `${runtime.splitRatio * 100}%`;
   const rightPercent = `${(1 - runtime.splitRatio) * 100}%`;
 
+  const computeDragStatusText = (targetSide: TransferSide): string | null => {
+    if (!dragPayload || !dropHover || dropHover.side !== targetSide) return null;
+    const count = dragPayload.entries.length;
+    const dstSource = meta[targetSide].source;
+    const target = formatSourceLocation(dstSource, dropHover.dir);
+    if (dragPayload.side === targetSide) {
+      return t("transfer.drag.move", { count, target });
+    }
+    const srcSource = meta[dragPayload.side].source;
+    const dir = getCrossTransferDirection(srcSource, dstSource);
+    if (dir === "upload") return t("transfer.drag.upload", { count, target });
+    if (dir === "download") return t("transfer.drag.download", { count, target });
+    return t("transfer.drag.copy", { count, target });
+  };
+
   return (
     <div
       ref={rootRef}
@@ -192,48 +358,72 @@ export function TransferTabPanel({ tabId, isActive }: TransferTabPanelProps) {
       data-testid="transfer-tab-root"
       data-layout={isHorizontal ? "horizontal" : "vertical"}
       onKeyDown={handleKeyDown}
-      className={cn(
-        "flex h-full w-full min-h-0 min-w-0 outline-none bg-background",
-        isHorizontal ? "flex-row" : "flex-col"
-      )}
+      className="flex h-full w-full min-h-0 min-w-0 flex-col outline-none bg-background"
     >
-      <TransferPane
-        ref={leftPaneRef}
-        tabId={tabId}
-        side="left"
-        source={meta.left.source}
-        otherSource={meta.right.source}
-        runtime={runtime.left}
-        isActiveSide={runtime.activeSide === "left"}
-        onActivateSide={() => setActiveSide(tabId, "left")}
-        onSwitcherOpenChange={handleSwitcherOpenChange}
-        style={isHorizontal ? { width: leftPercent } : { height: leftPercent }}
-      />
+      <div ref={panesRef} className={cn("flex flex-1 min-h-0 min-w-0", isHorizontal ? "flex-row" : "flex-col")}>
+        <TransferPane
+          ref={leftPaneRef}
+          tabId={tabId}
+          side="left"
+          source={meta.left.source}
+          otherSource={meta.right.source}
+          otherDir={runtime.right.dir}
+          runtime={runtime.left}
+          isActiveSide={runtime.activeSide === "left"}
+          onActivateSide={() => setActiveSide(tabId, "left")}
+          onSwitcherOpenChange={handleSwitcherOpenChange}
+          getDragPayload={getDragPayload}
+          dropHighlightDir={dropHover?.side === "left" ? dropHover.dir : null}
+          dragStatusText={computeDragStatusText("left")}
+          onDragStartEntries={(entries) => handleDragStart("left", entries)}
+          onDragEndEntries={handleDragEnd}
+          onDragHoverTarget={(dir) => handleDragHover("left", dir)}
+          onDragLeavePane={() => handleDragLeavePane("left")}
+          onCrossSideTransfer={(srcSide, entries, targetDir, moveSource, clearClip) => {
+            void handleCrossSideTransfer(srcSide, entries, targetDir, moveSource, clearClip);
+          }}
+          style={isHorizontal ? { width: leftPercent } : { height: leftPercent }}
+        />
 
-      {/* 可拖动分隔条（比例限制 25%–75%） */}
-      <div
-        role="separator"
-        aria-orientation={isHorizontal ? "vertical" : "horizontal"}
-        data-testid="transfer-split-divider"
-        onMouseDown={handleDividerMouseDown}
-        className={cn(
-          "shrink-0 bg-border hover:bg-primary/50 transition-colors",
-          isHorizontal ? "w-1 cursor-col-resize" : "h-1 cursor-row-resize"
-        )}
-      />
+        {/* 可拖动分隔条（比例限制 25%–75%） */}
+        <div
+          role="separator"
+          aria-orientation={isHorizontal ? "vertical" : "horizontal"}
+          data-testid="transfer-split-divider"
+          onMouseDown={handleDividerMouseDown}
+          className={cn(
+            "shrink-0 bg-border hover:bg-primary/50 transition-colors",
+            isHorizontal ? "w-1 cursor-col-resize" : "h-1 cursor-row-resize"
+          )}
+        />
 
-      <TransferPane
-        ref={rightPaneRef}
-        tabId={tabId}
-        side="right"
-        source={meta.right.source}
-        otherSource={meta.left.source}
-        runtime={runtime.right}
-        isActiveSide={runtime.activeSide === "right"}
-        onActivateSide={() => setActiveSide(tabId, "right")}
-        onSwitcherOpenChange={handleSwitcherOpenChange}
-        style={isHorizontal ? { width: rightPercent } : { height: rightPercent }}
-      />
+        <TransferPane
+          ref={rightPaneRef}
+          tabId={tabId}
+          side="right"
+          source={meta.right.source}
+          otherSource={meta.left.source}
+          otherDir={runtime.left.dir}
+          runtime={runtime.right}
+          isActiveSide={runtime.activeSide === "right"}
+          onActivateSide={() => setActiveSide(tabId, "right")}
+          onSwitcherOpenChange={handleSwitcherOpenChange}
+          getDragPayload={getDragPayload}
+          dropHighlightDir={dropHover?.side === "right" ? dropHover.dir : null}
+          dragStatusText={computeDragStatusText("right")}
+          onDragStartEntries={(entries) => handleDragStart("right", entries)}
+          onDragEndEntries={handleDragEnd}
+          onDragHoverTarget={(dir) => handleDragHover("right", dir)}
+          onDragLeavePane={() => handleDragLeavePane("right")}
+          onCrossSideTransfer={(srcSide, entries, targetDir, moveSource, clearClip) => {
+            void handleCrossSideTransfer(srcSide, entries, targetDir, moveSource, clearClip);
+          }}
+          style={isHorizontal ? { width: rightPercent } : { height: rightPercent }}
+        />
+      </div>
+
+      <TransferQueueBar tabId={tabId} />
+      {conflictDialog}
     </div>
   );
 }

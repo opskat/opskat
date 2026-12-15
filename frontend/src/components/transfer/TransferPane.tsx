@@ -5,7 +5,7 @@ import { AlertTriangle, ArrowUp, FolderPlus, FolderTree, Home, Loader2, RefreshC
 import { Button, ConfirmDialog, Input, cn } from "@opskat/ui";
 import type { TransferSource } from "@/stores/tabStore";
 import { sameTransferSource, useTransferStore, type TransferSideRuntime } from "@/stores/transferStore";
-import { useWriteTargetSettler, type PendingWriteConflict } from "@/components/common/useWriteTargetSettler";
+import { useWriteTargetSettler } from "@/components/common/useWriteTargetSettler";
 import {
   PermissionDialog,
   type FilePropertiesData,
@@ -14,13 +14,9 @@ import {
 import { PropertiesDialog } from "@/components/terminal/file-manager/PropertiesDialog";
 import { notifyCopied, notifySuccess } from "@/lib/notify";
 import { errorMessage } from "@/lib/errorMessage";
-import {
-  getTransferProvider,
-  type PasteResolvedItem,
-  type TransferCapabilities,
-  type TransferEntry,
-  type TransferSide,
-} from "./providers";
+import { getTransferProvider, type TransferCapabilities, type TransferEntry, type TransferSide } from "./providers";
+import { resolveWriteTargets } from "./resolveWriteTargets";
+import { formatSourceLocation, getCrossTransferDirection } from "./xferRequest";
 import { SourceSwitcher } from "./SourceSwitcher";
 import { TransferFolderTree } from "./TransferFolderTree";
 import { TransferFileTable, type InlineEditState } from "./TransferFileTable";
@@ -52,16 +48,36 @@ export interface TransferPaneHandle {
   triggerDelete: () => void;
 }
 
+export interface TransferDragPayload {
+  side: TransferSide;
+  entries: TransferEntry[];
+}
+
 export interface TransferPaneProps {
   ref?: Ref<TransferPaneHandle>;
   tabId: string;
   side: TransferSide;
   source: TransferSource;
   otherSource: TransferSource;
+  otherDir: string;
   runtime: TransferSideRuntime;
   isActiveSide: boolean;
   onActivateSide: () => void;
   onSwitcherOpenChange: (open: boolean) => void;
+  getDragPayload: () => TransferDragPayload | null;
+  dropHighlightDir: string | null;
+  dragStatusText: string | null;
+  onDragStartEntries: (entries: TransferEntry[]) => void;
+  onDragEndEntries: () => void;
+  onDragHoverTarget: (targetDir: string) => void;
+  onDragLeavePane: () => void;
+  onCrossSideTransfer: (
+    srcSide: TransferSide,
+    entries: TransferEntry[],
+    targetDir: string,
+    moveSource: boolean,
+    clearClipboardOnStart?: boolean
+  ) => void;
   style?: React.CSSProperties;
 }
 
@@ -71,10 +87,19 @@ export function TransferPane({
   side,
   source,
   otherSource,
+  otherDir,
   runtime,
   isActiveSide,
   onActivateSide,
   onSwitcherOpenChange,
+  getDragPayload,
+  dropHighlightDir,
+  dragStatusText,
+  onDragStartEntries,
+  onDragEndEntries,
+  onDragHoverTarget,
+  onDragLeavePane,
+  onCrossSideTransfer,
   style,
 }: TransferPaneProps) {
   const { t } = useTranslation();
@@ -87,6 +112,7 @@ export function TransferPane({
   const [ctxMenu, setCtxMenu] = useState<TransferContextMenuState | null>(null);
   const [inlineEdit, setInlineEdit] = useState<InlineEditState | null>(null);
   const [deleteTargets, setDeleteTargets] = useState<TransferEntry[]>([]);
+  const [pendingSwitchSource, setPendingSwitchSource] = useState<TransferSource | null>(null);
   const [permissionEntry, setPermissionEntry] = useState<TransferEntry | null>(null);
   const [propertiesEntry, setPropertiesEntry] = useState<TransferEntry | null>(null);
   const [prevScope, setPrevScope] = useState({ source, dir: runtime.dir });
@@ -105,6 +131,7 @@ export function TransferPane({
   const clipboard = useTransferStore((s) => s.clipboard);
   const toggleTreeVisible = useTransferStore((s) => s.toggleTreeVisible);
   const switchSource = useTransferStore((s) => s.switchSource);
+  const cancelActiveTransfersForSide = useTransferStore((s) => s.cancelActiveTransfersForSide);
   const reconnectSide = useTransferStore((s) => s.reconnectSide);
   const navigateSide = useTransferStore((s) => s.navigateSide);
   const goHomeSide = useTransferStore((s) => s.goHomeSide);
@@ -170,17 +197,32 @@ export function TransferPane({
   const canGoParent = provider ? provider.getParentPath(runtime.dir) !== null : false;
   const canWriteInDir = provider ? provider.canWriteInDir(runtime.dir) : false;
 
-  // 任务 8 仅允许同侧粘贴（剪贴板必须来自本侧同一来源）
-  const canPasteHere = Boolean(
-    provider &&
-    capabilities.canCopyPaste &&
-    canWriteInDir &&
+  const isSameSideClipboard = Boolean(
     clipboard &&
     clipboard.tabId === tabId &&
     clipboard.side === side &&
     sameTransferSource(clipboard.source, source) &&
     clipboard.items.length > 0
   );
+  const isCrossSideClipboard = Boolean(
+    clipboard && clipboard.tabId === tabId && clipboard.side !== side && clipboard.items.length > 0
+  );
+  const canPasteHere = Boolean(
+    provider && capabilities.canCopyPaste && canWriteInDir && (isSameSideClipboard || isCrossSideClipboard)
+  );
+
+  const transferDirection = useMemo(
+    () => (otherSource.kind === "empty" ? undefined : getCrossTransferDirection(source, otherSource)),
+    [otherSource, source]
+  );
+
+  const transferToOtherLabel = useMemo(() => {
+    if (otherSource.kind === "empty" || !transferDirection) return undefined;
+    const target = formatSourceLocation(otherSource, otherDir);
+    if (transferDirection === "upload") return t("transfer.menu.uploadTo", { target });
+    if (transferDirection === "download") return t("transfer.menu.downloadTo", { target });
+    return t("transfer.menu.copyTo", { target });
+  }, [otherDir, otherSource, t, transferDirection]);
 
   const selectedEntries = useMemo(() => {
     if (runtime.selectedKeys.length === 0) return [];
@@ -211,52 +253,56 @@ export function TransferPane({
     [capabilities.canCopyPaste, provider, selectedEntries, setClipboard, side, tabId]
   );
 
-  const handlePaste = useCallback(async () => {
-    if (!provider || !canPasteHere || !clipboard) return;
-    const desiredPaths = clipboard.items.map((item) => provider.joinPath(runtime.dir, item.name));
+  const handleSameSideMove = useCallback(
+    async (entries: TransferEntry[], targetDir: string) => {
+      if (!provider || entries.length === 0) return;
+      const accepted = await resolveWriteTargets({
+        entries,
+        targetDir,
+        dstProvider: provider,
+        dstCtx: providerCtx,
+        settle,
+        t,
+        isSameSide: true,
+        skipUnchangedPath: true,
+      });
+      if (accepted.length === 0) return;
+      try {
+        await provider.pasteItems(providerCtx, targetDir, "cut", accepted);
+        notifySuccess(t("transfer.toast.pasted"));
+        await refreshAfterMutation(tabId, side);
+      } catch (err) {
+        toast.error(errorMessage(err));
+      }
+    },
+    [provider, providerCtx, refreshAfterMutation, settle, side, t, tabId]
+  );
 
-    let stats;
-    try {
-      stats = await provider.statTargets(providerCtx, desiredPaths);
-    } catch (err) {
-      toast.error(errorMessage(err));
+  const handlePaste = useCallback(async () => {
+    if (!provider || !clipboard || clipboard.tabId !== tabId || clipboard.items.length === 0) return;
+
+    if (isCrossSideClipboard) {
+      onCrossSideTransfer(
+        clipboard.side,
+        clipboard.items,
+        runtime.dir,
+        clipboard.mode === "cut",
+        clipboard.mode === "cut"
+      );
       return;
     }
 
-    const free: (string | null)[] = desiredPaths.map(() => null);
-    const conflicts: PendingWriteConflict[] = [];
-    stats.forEach((stat, index) => {
-      const targetPath = desiredPaths[index];
-      if (stat.error) {
-        toast.error(t("fileConflict.checkFailed", { path: stat.path || targetPath, error: stat.error }));
-        return;
-      }
-      if (!stat.exists) {
-        free[index] = targetPath;
-        return;
-      }
-      const srcItem = clipboard.items[index];
-      const duplicateInPlace = srcItem.path === targetPath;
-      conflicts.push({
-        index,
-        keepBoth: stat.keepBothPath || undefined,
-        item: {
-          targetPath: stat.path || targetPath,
-          existing: { isDir: stat.isDir, size: stat.size, modTime: stat.modTime * 1000 },
-          incoming: { isDir: srcItem.isDir, size: srcItem.size, modTime: srcItem.modTime * 1000 },
-          keepBothName: stat.keepBothPath ? stat.keepBothPath.split(/[\\/]/).pop() : undefined,
-          noOverwrite: duplicateInPlace,
-        },
-      });
-    });
+    if (!canPasteHere || !isSameSideClipboard) return;
 
-    const resolved = await settle(desiredPaths, free, conflicts, "transfer");
-    const accepted: PasteResolvedItem[] = [];
-    resolved.forEach((targetPath, idx) => {
-      if (!targetPath) return;
-      const srcItem = clipboard.items[idx];
-      if (clipboard.mode === "cut" && srcItem.path === targetPath) return;
-      accepted.push({ source: srcItem, targetPath });
+    const accepted = await resolveWriteTargets({
+      entries: clipboard.items,
+      targetDir: runtime.dir,
+      dstProvider: provider,
+      dstCtx: providerCtx,
+      settle,
+      t,
+      isSameSide: true,
+      skipUnchangedPath: clipboard.mode === "cut",
     });
 
     if (accepted.length === 0) return;
@@ -275,6 +321,9 @@ export function TransferPane({
     canPasteHere,
     clearClipboard,
     clipboard,
+    isCrossSideClipboard,
+    isSameSideClipboard,
+    onCrossSideTransfer,
     provider,
     providerCtx,
     refreshAfterMutation,
@@ -407,9 +456,110 @@ export function TransferPane({
 
   const handleSelectSource = useCallback(
     (next: TransferSource) => {
+      if (useTransferStore.getState().hasActiveTransfersForSide(tabId, side)) {
+        setPendingSwitchSource(next);
+        return;
+      }
       void switchSource(tabId, side, next);
     },
     [switchSource, tabId, side]
+  );
+
+  const handleConfirmSwitchSource = useCallback(() => {
+    const next = pendingSwitchSource;
+    setPendingSwitchSource(null);
+    if (!next) return;
+    cancelActiveTransfersForSide(tabId, side);
+    void switchSource(tabId, side, next);
+  }, [cancelActiveTransfersForSide, pendingSwitchSource, side, switchSource, tabId]);
+
+  const handleDragStartEntry = useCallback(
+    (e: React.DragEvent, entry: TransferEntry) => {
+      if (!provider || !provider.isEntryMutable(entry)) {
+        e.preventDefault();
+        return;
+      }
+      let dragged: TransferEntry[];
+      if (runtime.selectedKeys.includes(entry.path) && selectedEntries.length > 0) {
+        dragged = selectedEntries.filter((item) => provider.isEntryMutable(item));
+      } else {
+        selectEntry(tabId, side, entry.path, "single");
+        dragged = [entry];
+      }
+      if (dragged.length === 0) {
+        e.preventDefault();
+        return;
+      }
+      e.dataTransfer?.setData("text/plain", dragged.map((item) => item.path).join("\n"));
+      onDragStartEntries(dragged);
+    },
+    [onDragStartEntries, provider, runtime.selectedKeys, selectEntry, selectedEntries, side, tabId]
+  );
+
+  const isSameSideDropBlocked = useCallback(
+    (entries: TransferEntry[], targetDir: string): boolean => {
+      if (targetDir === runtime.dir) return true;
+      return entries.some(
+        (item) =>
+          item.path === targetDir ||
+          (item.isDir && (targetDir.startsWith(`${item.path}/`) || targetDir.startsWith(`${item.path}\\`)))
+      );
+    },
+    [runtime.dir]
+  );
+
+  const handleDragOverDir = useCallback(
+    (e: React.DragEvent, targetDir: string, targetEntry?: TransferEntry) => {
+      const payload = getDragPayload();
+      if (!payload || !provider) return;
+      if (targetEntry?.isBucket) return;
+      if (!provider.canWriteInDir(targetDir)) return;
+      if (payload.side === side && isSameSideDropBlocked(payload.entries, targetDir)) return;
+      e.preventDefault();
+      onDragHoverTarget(targetDir);
+    },
+    [getDragPayload, isSameSideDropBlocked, onDragHoverTarget, provider, side]
+  );
+
+  const handleDragLeaveArea = useCallback(
+    (e: React.DragEvent) => {
+      if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+      onDragLeavePane();
+    },
+    [onDragLeavePane]
+  );
+
+  const handleDropOnDir = useCallback(
+    (e: React.DragEvent, targetDir: string, targetEntry?: TransferEntry) => {
+      const payload = getDragPayload();
+      onDragEndEntries();
+      if (!payload || !provider) return;
+      e.preventDefault();
+
+      if (payload.side === side) {
+        if (targetEntry?.isBucket || !provider.canWriteInDir(targetDir)) return;
+        if (isSameSideDropBlocked(payload.entries, targetDir)) return;
+        void handleSameSideMove(payload.entries, targetDir);
+        return;
+      }
+
+      if (targetEntry?.isBucket) {
+        toast.error(t("transfer.error.targetNotWritable"));
+        return;
+      }
+
+      onCrossSideTransfer(payload.side, payload.entries, targetDir, false, false);
+    },
+    [
+      getDragPayload,
+      handleSameSideMove,
+      isSameSideDropBlocked,
+      onCrossSideTransfer,
+      onDragEndEntries,
+      provider,
+      side,
+      t,
+    ]
   );
 
   const handlePathKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
@@ -461,6 +611,11 @@ export function TransferPane({
       const targets = currentMenu.selectedEntries;
 
       switch (action) {
+        case "transferToOther":
+          if (targets.length > 0) {
+            onCrossSideTransfer(side, targets, otherDir, false, false);
+          }
+          break;
         case "open":
           if (entry?.isDir) {
             void navigateSide(tabId, side, entry.path);
@@ -551,6 +706,8 @@ export function TransferPane({
       handleRequestDelete,
       handleStartRename,
       navigateSide,
+      onCrossSideTransfer,
+      otherDir,
       provider,
       providerCtx,
       refreshSide,
@@ -770,12 +927,17 @@ export function TransferPane({
                   sessionId={runtime.sessionId}
                   currentDir={runtime.dir}
                   onNavigate={(dir) => void navigateSide(tabId, side, dir)}
+                  dropHighlightDir={dropHighlightDir}
+                  onDragOverDir={handleDragOverDir}
+                  onDragLeaveArea={handleDragLeaveArea}
+                  onDropOnDir={handleDropOnDir}
                   className="h-full w-full"
                 />
               </div>
             )}
 
             <TransferFileTable
+              currentDir={runtime.dir}
               entries={runtime.entries}
               loading={runtime.loading}
               error={runtime.error}
@@ -788,6 +950,8 @@ export function TransferPane({
               ossTruncated={runtime.ossTruncated}
               ossLoadingMore={runtime.ossLoadingMore}
               inlineEdit={inlineEdit}
+              dropHighlightDir={dropHighlightDir}
+              isEntryMutable={provider ? (entry) => provider.isEntryMutable(entry) : undefined}
               onSort={(field) => setSort(tabId, side, field)}
               onSelect={(key, mode, orderedKeys) => selectEntry(tabId, side, key, mode, orderedKeys)}
               onOpenDir={(path) => void navigateSide(tabId, side, path)}
@@ -797,6 +961,11 @@ export function TransferPane({
               onBlankContextMenu={handleBlankContextMenu}
               onInlineCommit={(value) => void handleInlineCommit(value)}
               onInlineCancel={() => setInlineEdit(null)}
+              onDragStartEntry={handleDragStartEntry}
+              onDragEndEntry={onDragEndEntries}
+              onDragOverDir={handleDragOverDir}
+              onDragLeaveArea={handleDragLeaveArea}
+              onDropOnDir={handleDropOnDir}
             />
           </div>
 
@@ -805,9 +974,15 @@ export function TransferPane({
             data-testid="transfer-status-bar"
             className="flex items-center justify-between border-t border-border bg-muted/20 px-2.5 py-1 text-[11px] text-muted-foreground"
           >
-            <span>{t("transfer.status.itemCount", { count: runtime.entries.length })}</span>
-            {runtime.selectedKeys.length > 0 && (
-              <span>{t("transfer.status.selectedCount", { count: runtime.selectedKeys.length })}</span>
+            {dragStatusText ? (
+              <span className="truncate font-medium text-primary">{dragStatusText}</span>
+            ) : (
+              <>
+                <span>{t("transfer.status.itemCount", { count: runtime.entries.length })}</span>
+                {runtime.selectedKeys.length > 0 && (
+                  <span>{t("transfer.status.selectedCount", { count: runtime.selectedKeys.length })}</span>
+                )}
+              </>
             )}
           </div>
 
@@ -857,12 +1032,26 @@ export function TransferPane({
           canPasteHere={canPasteHere}
           isEntryMutable={(entry) => provider.isEntryMutable(entry)}
           canShowProperties={(entry) => provider.canShowProperties(entry)}
+          transferToOtherLabel={transferToOtherLabel}
+          transferDirection={transferDirection}
           onAction={handleMenuAction}
           onClose={() => setCtxMenu(null)}
         />
       )}
 
       {conflictDialog}
+
+      <ConfirmDialog
+        open={pendingSwitchSource !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingSwitchSource(null);
+        }}
+        title={t("transfer.confirm.switchSourceTitle")}
+        description={t("transfer.confirm.switchSourceDesc")}
+        cancelText={t("action.cancel")}
+        confirmText={t("transfer.confirm.switchSourceConfirm")}
+        onConfirm={handleConfirmSwitchSource}
+      />
 
       <ConfirmDialog
         open={deleteTargets.length > 0}

@@ -8,6 +8,7 @@ import { sortTransferEntries, type SortDir, type SortField, type TransferEntry }
 export type InlineEditState = { mode: "rename"; entry: TransferEntry } | { mode: "newFolder" } | { mode: "newFile" };
 
 export interface TransferFileTableProps {
+  currentDir: string;
   entries: TransferEntry[];
   loading: boolean;
   error: string | null;
@@ -20,6 +21,8 @@ export interface TransferFileTableProps {
   ossTruncated: boolean;
   ossLoadingMore: boolean;
   inlineEdit: InlineEditState | null;
+  dropHighlightDir?: string | null;
+  isEntryMutable?: (entry: TransferEntry) => boolean;
   onSort: (field: SortField) => void;
   onSelect: (key: string, mode: "single" | "toggle" | "range", orderedKeys: string[]) => void;
   onOpenDir: (path: string) => void;
@@ -29,6 +32,11 @@ export interface TransferFileTableProps {
   onBlankContextMenu: (e: React.MouseEvent) => void;
   onInlineCommit: (value: string) => void;
   onInlineCancel: () => void;
+  onDragStartEntry?: (e: React.DragEvent, entry: TransferEntry) => void;
+  onDragEndEntry?: () => void;
+  onDragOverDir?: (e: React.DragEvent, targetDir: string, targetEntry?: TransferEntry) => void;
+  onDragLeaveArea?: (e: React.DragEvent) => void;
+  onDropOnDir?: (e: React.DragEvent, targetDir: string, targetEntry?: TransferEntry) => void;
 }
 
 function SortIcon({ active, dir }: { active: boolean; dir: SortDir }) {
@@ -104,6 +112,7 @@ function InlineNameInput({ initialValue, isDir, placeholder, onCommit, onCancel 
 }
 
 export function TransferFileTable({
+  currentDir,
   entries,
   loading,
   error,
@@ -116,6 +125,8 @@ export function TransferFileTable({
   ossTruncated,
   ossLoadingMore,
   inlineEdit,
+  dropHighlightDir,
+  isEntryMutable,
   onSort,
   onSelect,
   onOpenDir,
@@ -125,6 +136,11 @@ export function TransferFileTable({
   onBlankContextMenu,
   onInlineCommit,
   onInlineCancel,
+  onDragStartEntry,
+  onDragEndEntry,
+  onDragOverDir,
+  onDragLeaveArea,
+  onDropOnDir,
 }: TransferFileTableProps) {
   const { t } = useTranslation();
 
@@ -155,14 +171,27 @@ export function TransferFileTable({
   }
 
   const isCreating = inlineEdit?.mode === "newFolder" || inlineEdit?.mode === "newFile";
+  const isAreaHighlighted = dropHighlightDir !== null && dropHighlightDir === currentDir;
 
   return (
     <div
       data-testid="transfer-file-table-area"
-      className="flex flex-1 flex-col min-h-0 min-w-0 overflow-auto"
+      className={cn(
+        "flex flex-1 flex-col min-h-0 min-w-0 overflow-auto",
+        isAreaHighlighted && "ring-1 ring-inset ring-primary/60 bg-primary/5"
+      )}
       onContextMenu={(e) => {
         e.preventDefault();
         onBlankContextMenu(e);
+      }}
+      onDragOver={(e) => {
+        onDragOverDir?.(e, currentDir);
+      }}
+      onDragLeave={(e) => {
+        onDragLeaveArea?.(e);
+      }}
+      onDrop={(e) => {
+        onDropOnDir?.(e, currentDir);
       }}
     >
       <table className="w-full border-collapse text-xs">
@@ -256,6 +285,8 @@ export function TransferFileTable({
               const selected = selectedSet.has(entry.path);
               const isRenaming = inlineEdit?.mode === "rename" && inlineEdit.entry.path === entry.path;
               const isCut = cutKeys?.has(entry.path) ?? false;
+              const canDrag = !isRenaming && (isEntryMutable ? isEntryMutable(entry) : !entry.isBucket);
+              const isRowDropHighlighted = entry.isDir && dropHighlightDir === entry.path;
               const extraText = entry.extra || (entry.isDir ? t("transfer.columns.folderType") : "—");
               return (
                 <tr
@@ -264,6 +295,29 @@ export function TransferFileTable({
                   data-entry-path={entry.path}
                   data-entry-name={entry.name}
                   data-selected={selected ? "true" : "false"}
+                  draggable={canDrag}
+                  onDragStart={(e) => {
+                    if (!canDrag) {
+                      e.preventDefault();
+                      return;
+                    }
+                    onDragStartEntry?.(e, entry);
+                  }}
+                  onDragEnd={() => {
+                    onDragEndEntry?.();
+                  }}
+                  onDragOver={(e) => {
+                    if (entry.isDir) {
+                      e.stopPropagation();
+                      onDragOverDir?.(e, entry.path, entry);
+                    }
+                  }}
+                  onDrop={(e) => {
+                    if (entry.isDir) {
+                      e.stopPropagation();
+                      onDropOnDir?.(e, entry.path, entry);
+                    }
+                  }}
                   onClick={(e) => {
                     if (isRenaming) return;
                     const mode = e.shiftKey ? "range" : e.metaKey || e.ctrlKey ? "toggle" : "single";
@@ -283,7 +337,8 @@ export function TransferFileTable({
                   className={cn(
                     "cursor-pointer select-none border-b border-border/40",
                     selected ? "bg-primary/15 text-foreground" : "hover:bg-accent/40",
-                    isCut && "opacity-50"
+                    isCut && "opacity-50",
+                    isRowDropHighlighted && "ring-1 ring-inset ring-primary bg-primary/20"
                   )}
                 >
                   <td className="px-2.5 py-1.5">

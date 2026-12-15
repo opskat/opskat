@@ -4803,6 +4803,9 @@
       "loadFailed": "加载失败"
     },
     "menu": {
+      "uploadTo": "上传到 {{target}}",
+      "downloadTo": "下载到 {{target}}",
+      "copyTo": "复制到 {{target}}",
       "open": "打开",
       "openDefault": "用默认程序打开",
       "edit": "编辑",
@@ -4822,6 +4825,9 @@
       "refresh": "刷新"
     },
     "confirm": {
+      "switchSourceTitle": "切换来源",
+      "switchSourceDesc": "当前侧有正在进行的传输，切换来源将取消这些传输。确定继续吗？",
+      "switchSourceConfirm": "取消传输并切换",
       "trashTitle": "移到废纸篓",
       "trashSingle": "将「{{name}}」移到废纸篓？可以在废纸篓中找回。",
       "trashMultiple": "将 {{count}} 项移到废纸篓？可以在废纸篓中找回。",
@@ -4849,7 +4855,28 @@
     "error": {
       "nameExists": "「{{name}}」已存在",
       "trashItemFailed": "无法移到废纸篓「{{name}}」：{{error}}",
-      "deleteItemFailed": "删除失败「{{name}}」：{{error}}"
+      "deleteItemFailed": "删除失败「{{name}}」：{{error}}",
+      "sideNotConnected": "来源未连接或已断开，请先重新连接后再传输",
+      "targetNotWritable": "当前位置不能作为传输目标（对象存储请先进入一个存储桶）"
+    },
+    "drag": {
+      "upload": "上传 {{count}} 项到 {{target}}",
+      "download": "下载 {{count}} 项到 {{target}}",
+      "copy": "复制 {{count}} 项到 {{target}}",
+      "move": "移动 {{count}} 项到 {{target}}"
+    },
+    "queue": {
+      "title": "传输队列",
+      "summary": "进行中 {{active}} · 已完成 {{done}}",
+      "errorCount": "失败 {{count}}",
+      "clearCompleted": "清除已结束",
+      "empty": "把文件拖到另一侧、右键「上传/下载/复制到…」或跨侧粘贴，传输进度会显示在这里。",
+      "viaLocal": "经本机中转",
+      "moveTag": "移动",
+      "cancel": "取消",
+      "retry": "重试",
+      "remove": "移除",
+      "skippedSymlinks": "已跳过 {{count}} 个符号链接：{{paths}}"
     }
   }
 }

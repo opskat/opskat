@@ -18,6 +18,10 @@ export interface TransferFolderTreeProps {
   sessionId: string | null;
   currentDir: string;
   onNavigate: (dir: string) => void;
+  dropHighlightDir?: string | null;
+  onDragOverDir?: (e: React.DragEvent, targetDir: string, targetEntry?: TransferEntry) => void;
+  onDragLeaveArea?: (e: React.DragEvent) => void;
+  onDropOnDir?: (e: React.DragEvent, targetDir: string, targetEntry?: TransferEntry) => void;
   className?: string;
 }
 
@@ -28,7 +32,17 @@ function sourceIdentity(source: TransferSource, sessionId: string | null): strin
   return `oss:${source.assetId}`;
 }
 
-export function TransferFolderTree({ source, sessionId, currentDir, onNavigate, className }: TransferFolderTreeProps) {
+export function TransferFolderTree({
+  source,
+  sessionId,
+  currentDir,
+  onNavigate,
+  dropHighlightDir,
+  onDragOverDir,
+  onDragLeaveArea,
+  onDropOnDir,
+  className,
+}: TransferFolderTreeProps) {
   const { t } = useTranslation();
   const [nodes, setNodes] = useState<Record<string, TreeNodeState>>({});
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
@@ -158,6 +172,7 @@ export function TransferFolderTree({ source, sessionId, currentDir, onNavigate, 
     return children.map((child) => {
       const isExpanded = expanded.has(child.path);
       const isCurrent = currentDir === child.path;
+      const isDropHighlighted = dropHighlightDir === child.path;
       return (
         <div key={child.path}>
           <div
@@ -165,10 +180,19 @@ export function TransferFolderTree({ source, sessionId, currentDir, onNavigate, 
             data-tree-path={child.path}
             className={cn(
               "flex items-center gap-1 py-1 pr-2 text-xs cursor-pointer select-none rounded-sm",
-              isCurrent ? "bg-accent text-accent-foreground font-medium" : "hover:bg-accent/50"
+              isCurrent ? "bg-accent text-accent-foreground font-medium" : "hover:bg-accent/50",
+              isDropHighlighted && "ring-1 ring-inset ring-primary bg-primary/20"
             )}
             style={{ paddingLeft: `${6 + depth * 12}px` }}
             onClick={() => onNavigate(child.path)}
+            onDragOver={(e) => {
+              e.stopPropagation();
+              onDragOverDir?.(e, child.path, child);
+            }}
+            onDrop={(e) => {
+              e.stopPropagation();
+              onDropOnDir?.(e, child.path, child);
+            }}
           >
             <button
               type="button"
@@ -196,16 +220,30 @@ export function TransferFolderTree({ source, sessionId, currentDir, onNavigate, 
 
   const rootExpanded = expanded.has(rootPath);
   const rootLabel = rootPath === "" ? t("transfer.tree.drives") : t(provider.treeRootLabelKey);
+  const isRootDropHighlighted = dropHighlightDir === rootPath && rootPath !== "";
 
   return (
-    <div data-testid="transfer-folder-tree" className={cn("overflow-auto bg-muted/20 p-1 text-xs", className)}>
+    <div
+      data-testid="transfer-folder-tree"
+      className={cn("overflow-auto bg-muted/20 p-1 text-xs", className)}
+      onDragLeave={(e) => onDragLeaveArea?.(e)}
+    >
       <div
         data-testid="transfer-tree-root"
         className={cn(
           "flex items-center gap-1 rounded-sm px-1.5 py-1 cursor-pointer select-none",
-          currentDir === rootPath ? "bg-accent text-accent-foreground font-medium" : "hover:bg-accent/50"
+          currentDir === rootPath ? "bg-accent text-accent-foreground font-medium" : "hover:bg-accent/50",
+          isRootDropHighlighted && "ring-1 ring-inset ring-primary bg-primary/20"
         )}
         onClick={() => onNavigate(rootPath)}
+        onDragOver={(e) => {
+          e.stopPropagation();
+          onDragOverDir?.(e, rootPath);
+        }}
+        onDrop={(e) => {
+          e.stopPropagation();
+          onDropOnDir?.(e, rootPath);
+        }}
       >
         <button
           type="button"

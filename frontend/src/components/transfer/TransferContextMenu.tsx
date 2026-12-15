@@ -2,6 +2,9 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "re
 import { useTranslation } from "react-i18next";
 import { createPortal } from "react-dom";
 import {
+  ArrowDown,
+  ArrowLeftRight,
+  ArrowUp,
   Clipboard,
   Copy,
   Edit3,
@@ -22,6 +25,7 @@ import { cn, computeContextMenuPosition } from "@opskat/ui";
 import type { TransferCapabilities, TransferEntry } from "./providers";
 
 export type TransferMenuAction =
+  | "transferToOther"
   | "open"
   | "openDefault"
   | "edit"
@@ -54,6 +58,9 @@ export interface TransferContextMenuProps {
   canPasteHere: boolean;
   isEntryMutable: (entry: TransferEntry) => boolean;
   canShowProperties: (entry: TransferEntry) => boolean;
+  /** 第一项「上传/下载/复制到 〈对侧来源〉:〈对侧目录〉」的文案；对侧未选来源时为空。 */
+  transferToOtherLabel?: string;
+  transferDirection?: "upload" | "download" | "relay";
   onAction: (action: TransferMenuAction) => void;
   onClose: () => void;
 }
@@ -65,6 +72,8 @@ export function TransferContextMenu({
   canPasteHere,
   isEntryMutable,
   canShowProperties,
+  transferToOtherLabel,
+  transferDirection = "relay",
   onAction,
   onClose,
 }: TransferContextMenuProps) {
@@ -180,6 +189,19 @@ export function TransferContextMenu({
     const entry = ctx.entry;
     const isMulti = ctx.selectedEntries.length > 1;
 
+    const transferGroup: ReactNode[] = [];
+    if (transferToOtherLabel) {
+      const dirIcon =
+        transferDirection === "upload" ? (
+          <ArrowUp />
+        ) : transferDirection === "download" ? (
+          <ArrowDown />
+        ) : (
+          <ArrowLeftRight />
+        );
+      transferGroup.push(item("transferToOther", dirIcon, transferToOtherLabel));
+    }
+
     const openGroup: ReactNode[] = [];
     if (!isMulti && entry.isDir) {
       openGroup.push(item("open", <FolderOpen />, t("transfer.menu.open")));
@@ -232,7 +254,7 @@ export function TransferContextMenu({
       deleteGroup.push(item("delete", <Trash2 />, deleteLabel, { destructive: true }));
     }
 
-    content = renderGroups([openGroup, clipGroup, editGroup, metaGroup, deleteGroup]);
+    content = renderGroups([transferGroup, openGroup, clipGroup, editGroup, metaGroup, deleteGroup]);
   }
 
   if (content.length === 0) return null;

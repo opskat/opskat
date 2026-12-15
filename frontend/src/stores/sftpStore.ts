@@ -1,13 +1,37 @@
 import { create } from "zustand";
 import { SFTPUploadFile, SFTPDownload, SFTPDownloadDir, SFTPCancelTransfer } from "../../wailsjs/go/ssh/SSH";
+import { StartTransfer, CancelTransfer } from "../../wailsjs/go/xfer/Xfer";
+import type { xfer_svc } from "../../wailsjs/go/models";
 import { EventsOn, EventsOff } from "../../wailsjs/runtime/runtime";
-import { registerTabCloseHook, registerTabReplaceHook } from "./tabStore";
+import { registerTabCloseHook, registerTabReplaceHook, type TransferSource } from "./tabStore";
+
+export interface XferFailedItem {
+  srcPath: string;
+  dstPath: string;
+  error: string;
+}
+
+export interface XferTransferMeta {
+  srcSide: "left" | "right";
+  dstSide: "left" | "right";
+  srcSource: TransferSource;
+  dstSource: TransferSource;
+  srcLabel: string;
+  dstLabel: string;
+  srcDir: string;
+  dstDir: string;
+  displayName: string;
+  itemCount: number;
+  /** 远程到远程传输经本机流式中转。 */
+  isRelay: boolean;
+  moveSource: boolean;
+}
 
 export interface SFTPTransfer {
   transferId: string;
   tabId: string;
   sessionId: string;
-  direction: "upload" | "download";
+  direction: "upload" | "download" | "relay";
   currentFile: string;
   filesCompleted: number;
   filesTotal: number;
@@ -18,8 +42,22 @@ export interface SFTPTransfer {
   error?: string;
   /** 下载落地的本地路径（文件或目录），由后端在终态事件里给出；上传无此值。 */
   localPath?: string;
+  /** 跨来源传输跳过的符号链接路径列表。 */
+  skipped?: string[];
+  /** 跨来源传输逐项失败详情。 */
+  failed?: XferFailedItem[];
+  /** 跨来源传输上下文（仅文件传输标签页发起的传输携带）。 */
+  xferMeta?: XferTransferMeta;
   /** 重试所需参数；ZMODEM 这类前端驱动的传输没有，不可重试。 */
   retry?: SFTPRetrySpec;
+  /** 跨来源传输的重试规格（与 SFTPRetrySpec 隔离，避免影响侧栏面板消费者）。 */
+  xferRetry?: XferRetrySpec;
+}
+
+export interface XferRetrySpec {
+  direction: "upload" | "download" | "relay";
+  request: xfer_svc.StartTransferRequest;
+  xferMeta: XferTransferMeta;
 }
 
 export type SFTPRetrySpec =
@@ -96,6 +134,15 @@ function saveFolderTreeLayout(state: FolderTreeLayout) {
 // 回调，cancelTransfer 查表分派、查不到再回落 SFTP 默认取消。extend-by-registration，
 // 避免在共享的 cancelTransfer 里按传输类型字符串分支。
 const cancelHandlers = new Map<string, () => void>();
+const finishedHandlers = new Map<string, (transfer: SFTPTransfer) => void>();
+
+export interface StartXferTransferParams {
+  tabId: string;
+  direction: "upload" | "download" | "relay";
+  request: xfer_svc.StartTransferRequest;
+  xferMeta: XferTransferMeta;
+  onFinished?: (transfer: SFTPTransfer) => void;
+}
 
 interface SFTPState extends FolderTreeLayout {
   transfers: Record<string, SFTPTransfer>;
@@ -109,6 +156,8 @@ interface SFTPState extends FolderTreeLayout {
   startUploadFile: (target: SFTPTransferTarget, localPath: string, remotePath: string) => Promise<string | null>;
   startDownload: (target: SFTPTransferTarget, remotePath: string) => Promise<string | null>;
   startDownloadDir: (target: SFTPTransferTarget, remotePath: string) => Promise<string | null>;
+  /** 发起跨来源传输并复用统一的 transfer:progress 订阅、取消与重试机制。 */
+  startXferTransfer: (params: StartXferTransferParams) => Promise<string | null>;
   /** 登记一个外部驱动（如 ZMODEM）的传输：复用进度订阅 + 注册其专属取消回调。 */
   subscribeExternalTransfer: (
     transferId: string,
@@ -123,6 +172,7 @@ interface SFTPState extends FolderTreeLayout {
   clearCompleted: () => void;
   clearCompletedForSession: (sessionId: string) => void;
   clearCompletedForTab: (tabId: string) => void;
+  clearTransfersForTab: (tabId: string) => void;
   getSessionTransfers: (sessionId: string) => SFTPTransfer[];
   getTabTransfers: (tabId: string) => SFTPTransfer[];
 
@@ -139,11 +189,17 @@ interface SFTPState extends FolderTreeLayout {
 function subscribeProgress(
   transferId: string,
   target: SFTPTransferTarget,
-  direction: "upload" | "download",
+  direction: "upload" | "download" | "relay",
   set: (fn: (state: SFTPState) => Partial<SFTPState>) => void,
   get: () => SFTPState,
-  retry?: SFTPRetrySpec
+  retry?: SFTPRetrySpec,
+  xferMeta?: XferTransferMeta,
+  onFinished?: (transfer: SFTPTransfer) => void,
+  xferRetry?: XferRetrySpec
 ) {
+  if (onFinished) {
+    finishedHandlers.set(transferId, onFinished);
+  }
   // Initialize transfer in store
   set((state) => ({
     transfers: {
@@ -160,7 +216,9 @@ function subscribeProgress(
         bytesTotal: 0,
         speed: 0,
         status: "active",
+        xferMeta,
         retry,
+        xferRetry,
       },
     },
   }));
@@ -179,6 +237,8 @@ function subscribeProgress(
       speed?: number;
       error?: string;
       localPath?: string;
+      skipped?: string[];
+      failed?: XferFailedItem[];
     }) => {
       const transfers = get().transfers;
       const existing = transfers[transferId];
@@ -201,41 +261,63 @@ function subscribeProgress(
             },
           }));
           break;
-        case "done":
+        case "done": {
+          const updated: SFTPTransfer = {
+            ...existing,
+            status: "done",
+            localPath: event.localPath || existing.localPath,
+            skipped: event.skipped ?? existing.skipped,
+            failed: event.failed ?? existing.failed,
+          };
           set((state) => ({
             transfers: {
               ...state.transfers,
-              [transferId]: { ...existing, status: "done", localPath: event.localPath || existing.localPath },
+              [transferId]: updated,
             },
           }));
           cancelHandlers.delete(transferId);
           EventsOff(eventName);
+          finishedHandlers.get(transferId)?.(updated);
           break;
-        case "cancelled":
+        }
+        case "cancelled": {
           // 后端显式发 "cancelled"（SFTP 在 internal/app/ssh/sftp.go 里按 context.Canceled 映射）。
+          const updated: SFTPTransfer = {
+            ...existing,
+            status: "cancelled",
+            skipped: event.skipped ?? existing.skipped,
+            failed: event.failed ?? existing.failed,
+          };
           set((state) => ({
             transfers: {
               ...state.transfers,
-              [transferId]: { ...existing, status: "cancelled" },
+              [transferId]: updated,
             },
           }));
           cancelHandlers.delete(transferId);
           EventsOff(eventName);
+          finishedHandlers.get(transferId)?.(updated);
           break;
-        case "error":
+        }
+        case "error": {
+          const updated: SFTPTransfer = {
+            ...existing,
+            status: "error",
+            error: event.error,
+            skipped: event.skipped ?? existing.skipped,
+            failed: event.failed ?? existing.failed,
+          };
           set((state) => ({
             transfers: {
               ...state.transfers,
-              [transferId]: {
-                ...existing,
-                status: "error",
-                error: event.error,
-              },
+              [transferId]: updated,
             },
           }));
           cancelHandlers.delete(transferId);
           EventsOff(eventName);
+          finishedHandlers.get(transferId)?.(updated);
           break;
+        }
       }
     }
   );
@@ -269,6 +351,20 @@ export const useSFTPStore = create<SFTPState>((set, get) => ({
     return transferId;
   },
 
+  startXferTransfer: async ({ tabId, direction, request, xferMeta, onFinished }) => {
+    const transferId = await StartTransfer(request);
+    if (!transferId) return null;
+    cancelHandlers.set(transferId, () => {
+      void CancelTransfer(transferId);
+    });
+    subscribeProgress(transferId, { tabId, sessionId: "" }, direction, set, get, undefined, xferMeta, onFinished, {
+      direction,
+      request,
+      xferMeta,
+    });
+    return transferId;
+  },
+
   subscribeExternalTransfer: (transferId, target, direction, onCancel) => {
     cancelHandlers.set(transferId, onCancel);
     subscribeProgress(transferId, target, direction, set, get);
@@ -285,7 +381,20 @@ export const useSFTPStore = create<SFTPState>((set, get) => ({
 
   retryTransfer: async (transferId) => {
     const old = get().transfers[transferId];
-    if (!old?.retry) return null;
+    if (!old) return null;
+    const onFinished = finishedHandlers.get(transferId);
+    if (old.xferRetry) {
+      const newId = await get().startXferTransfer({
+        tabId: old.tabId,
+        direction: old.xferRetry.direction,
+        request: old.xferRetry.request,
+        xferMeta: old.xferRetry.xferMeta,
+        onFinished,
+      });
+      if (newId) get().clearTransfer(transferId);
+      return newId;
+    }
+    if (!old.retry) return null;
     const target = { tabId: old.tabId, sessionId: old.sessionId };
     const spec = old.retry;
     const { startUploadFile, startDownload, startDownloadDir } = get();
@@ -301,6 +410,7 @@ export const useSFTPStore = create<SFTPState>((set, get) => ({
 
   clearTransfer: (transferId) => {
     cancelHandlers.delete(transferId);
+    finishedHandlers.delete(transferId);
     set((state) => {
       const { [transferId]: _, ...rest } = state.transfers;
       return { transfers: rest };
@@ -313,6 +423,8 @@ export const useSFTPStore = create<SFTPState>((set, get) => ({
       for (const [id, t] of Object.entries(state.transfers)) {
         if (t.status === "active") {
           active[id] = t;
+        } else {
+          finishedHandlers.delete(id);
         }
       }
       return { transfers: active };
@@ -325,6 +437,8 @@ export const useSFTPStore = create<SFTPState>((set, get) => ({
       for (const [id, t] of Object.entries(state.transfers)) {
         if (t.sessionId !== sessionId || t.status === "active") {
           kept[id] = t;
+        } else {
+          finishedHandlers.delete(id);
         }
       }
       return { transfers: kept };
@@ -337,6 +451,23 @@ export const useSFTPStore = create<SFTPState>((set, get) => ({
       for (const [id, t] of Object.entries(state.transfers)) {
         if (t.tabId !== tabId || t.status === "active") {
           kept[id] = t;
+        } else {
+          finishedHandlers.delete(id);
+        }
+      }
+      return { transfers: kept };
+    });
+  },
+
+  clearTransfersForTab: (tabId) => {
+    set((state) => {
+      const kept: Record<string, SFTPTransfer> = {};
+      for (const [id, t] of Object.entries(state.transfers)) {
+        if (t.tabId !== tabId) {
+          kept[id] = t;
+        } else {
+          cancelHandlers.delete(id);
+          finishedHandlers.delete(id);
         }
       }
       return { transfers: kept };

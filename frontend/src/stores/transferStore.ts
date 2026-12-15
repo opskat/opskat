@@ -13,6 +13,7 @@ import {
   type TransferTabMeta,
 } from "./tabStore";
 import { useAssetStore } from "./assetStore";
+import { useSFTPStore } from "./sftpStore";
 import { DisconnectSSH, OpenTransferSession } from "../../wailsjs/go/ssh/SSH";
 import { EventsOff, EventsOn } from "../../wailsjs/runtime/runtime";
 import {
@@ -269,6 +270,8 @@ interface TransferStoreState extends TransferTreePrefs {
   refreshSide: (tabId: string, side: TransferSide) => Promise<void>;
   /** 操作完成后刷新当前侧；若其它侧显示同一来源同一目录也一并刷新。 */
   refreshAfterMutation: (tabId: string, side: TransferSide) => Promise<void>;
+  /** 刷新所有已激活传输标签页中正在显示 (source, dir) 的侧（跨侧传输完成后调用）。 */
+  refreshMatchingLocation: (source: TransferSource, dir: string) => Promise<void>;
   /** 对象存储加载下一页。 */
   loadMoreSide: (tabId: string, side: TransferSide) => Promise<void>;
   /** 设置当前侧。 */
@@ -296,8 +299,10 @@ interface TransferStoreState extends TransferTreePrefs {
   toggleTreeVisible: (isWide: boolean) => void;
   setTreeWidth: (width: number) => void;
   setTreeHeight: (height: number) => void;
-  /** 判断该侧当前是否有进行中的传输（任务 9 接入队列，默认 false）。 */
+  /** 判断该侧当前是否有进行中的传输。 */
   hasActiveTransfersForSide: (tabId: string, side: TransferSide) => boolean;
+  /** 取消涉及该侧的所有进行中传输（切换来源前调用）。 */
+  cancelActiveTransfersForSide: (tabId: string, side: TransferSide) => void;
 }
 
 export const useTransferStore = create<TransferStoreState>((set, get) => {
@@ -707,6 +712,24 @@ export const useTransferStore = create<TransferStoreState>((set, get) => {
       await Promise.all(refreshes);
     },
 
+    refreshMatchingLocation: async (source, dir) => {
+      if (source.kind === "empty") return;
+      const refreshes: Promise<void>[] = [];
+      const allTabs = useTabStore.getState().tabs;
+      for (const tab of allTabs) {
+        if (tab.type !== "transfer") continue;
+        const otherMeta = tab.meta as TransferTabMeta;
+        const otherRuntime = get().tabs[tab.id];
+        if (!otherRuntime?.activated) continue;
+        for (const s of ["left", "right"] as const) {
+          if (sameTransferSource(otherMeta[s].source, source) && otherRuntime[s].dir === dir) {
+            refreshes.push(get().refreshSide(tab.id, s));
+          }
+        }
+      }
+      await Promise.all(refreshes);
+    },
+
     loadMoreSide: async (tabId, side) => {
       const meta = getTransferTabMeta(tabId);
       const runtime = get().tabs[tabId]?.[side];
@@ -856,7 +879,21 @@ export const useTransferStore = create<TransferStoreState>((set, get) => {
     },
 
     hasActiveTransfersForSide: (tabId, side) => {
-      return activeTransferProbe ? activeTransferProbe(tabId, side) : false;
+      if (activeTransferProbe) return activeTransferProbe(tabId, side);
+      const transfers = useSFTPStore.getState().getTabTransfers(tabId);
+      return transfers.some(
+        (tr) => tr.status === "active" && (tr.xferMeta?.srcSide === side || tr.xferMeta?.dstSide === side)
+      );
+    },
+
+    cancelActiveTransfersForSide: (tabId, side) => {
+      const sftp = useSFTPStore.getState();
+      const transfers = sftp.getTabTransfers(tabId);
+      for (const tr of transfers) {
+        if (tr.status === "active" && (tr.xferMeta?.srcSide === side || tr.xferMeta?.dstSide === side)) {
+          sftp.cancelTransfer(tr.transferId);
+        }
+      }
     },
   };
 });
@@ -1023,6 +1060,16 @@ registerTabRestoreHook("transfer", restoreTransferTabs);
 registerTabCloseHook((tab) => {
   if (tab.type !== "transfer") return;
   const runtime = useTransferStore.getState().tabs[tab.id];
+
+  // 取消该传输标签页所有进行中的跨来源传输并清理队列记录
+  const sftp = useSFTPStore.getState();
+  for (const tr of sftp.getTabTransfers(tab.id)) {
+    if (tr.status === "active") {
+      sftp.cancelTransfer(tr.transferId);
+    }
+  }
+  sftp.clearTransfersForTab(tab.id);
+
   if (!runtime) return;
 
   // 使在途异步请求全部失效并释放该 tab 持有的全部 SSH 会话
