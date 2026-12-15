@@ -153,16 +153,20 @@ func (e *ossEndpoint) DeleteSource(ctx context.Context, srcPath string, exp expa
 		})
 	}
 
-	var keys []string
-	err := oss_svc.WalkObjects(ctx, e.listPage(), key, func(item oss_svc.ObjectItem) error {
-		keys = append(keys, item.Key)
-		return nil
-	})
-	if err != nil {
-		return err
+	// 仅删除本次 Expand 展开并已传输的对象键（以及空目录占位键），避免误删传输期间并发新增的未传输对象。
+	keys := make([]string, 0, len(exp.entries)+1)
+	seen := make(map[string]struct{}, len(exp.entries)+1)
+	for _, entry := range exp.entries {
+		if _, ok := seen[entry.Path]; ok {
+			continue
+		}
+		seen[entry.Path] = struct{}{}
+		keys = append(keys, entry.Path)
 	}
 	if key != "" {
-		keys = append(keys, key)
+		if _, ok := seen[key]; !ok {
+			keys = append(keys, key)
+		}
 	}
 	if len(keys) == 0 {
 		return nil

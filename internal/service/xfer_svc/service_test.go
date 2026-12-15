@@ -1218,3 +1218,24 @@ func TestRunResultReportsFinalByteAndFileTotals(t *testing.T) {
 	assert.EqualValues(t, 128+4096, res.BytesTotal)
 	assert.EqualValues(t, 128+4096, res.BytesDone)
 }
+
+func TestOSSMoveSourceDoesNotDeleteConcurrentlyAddedUntransferredObject(t *testing.T) {
+	ossProv := newFakeOSSProvider()
+	ossProv.seed(2, "bk", "dir/existing.txt", []byte("old"))
+	svc := New(newFakeSFTPProvider(), ossProv, &fakeTrasher{})
+
+	// 模拟在 Expand 之后、DeleteSource 之前有新对象写入 dir/
+	ep, err := newOSSEndpoint(svc, Source{Kind: SourceKindOSS, AssetID: 2, Bucket: "bk"})
+	require.NoError(t, err)
+	exp, err := ep.Expand(context.Background(), "dir/")
+	require.NoError(t, err)
+	require.Len(t, exp.entries, 1)
+
+	ossProv.seed(2, "bk", "dir/concurrent-new.txt", []byte("new-untransferred"))
+	require.NoError(t, ep.DeleteSource(context.Background(), "dir/", exp))
+
+	_, existingStill := ossProv.getBytes(2, "bk", "dir/existing.txt")
+	assert.False(t, existingStill, "已传输的旧对象应被删除")
+	_, concurrentStill := ossProv.getBytes(2, "bk", "dir/concurrent-new.txt")
+	assert.True(t, concurrentStill, "Expand 后并发新增的未传输对象不得被误删")
+}

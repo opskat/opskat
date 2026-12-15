@@ -394,6 +394,50 @@ describe("sftpStore", () => {
       expect(tr.filesCompleted).toBe(1);
       expect(tr.filesTotal).toBe(1);
     });
+
+    it("applies final counts on error and cancelled terminal events when backend reports totals", async () => {
+      vi.mocked(SFTPUploadFile).mockResolvedValueOnce("u-err").mockResolvedValueOnce("u-cancel");
+      await useSFTPStore.getState().startUploadFile(target, "/l/a.bin", "/r/a.bin");
+      emit("u-err", {
+        status: "progress",
+        currentFile: "a.bin",
+        filesCompleted: 1,
+        filesTotal: 3,
+        bytesDone: 1000,
+        bytesTotal: 3000,
+      });
+      emit("u-err", {
+        status: "error",
+        error: "permission denied",
+        filesCompleted: 2,
+        filesTotal: 3,
+        bytesDone: 2000,
+        bytesTotal: 3000,
+      });
+      expect(useSFTPStore.getState().transfers["u-err"]).toMatchObject({
+        status: "error",
+        filesCompleted: 2,
+        filesTotal: 3,
+        bytesDone: 2000,
+        bytesTotal: 3000,
+      });
+
+      await useSFTPStore.getState().startUploadFile(target, "/l/b.bin", "/r/b.bin");
+      emit("u-cancel", {
+        status: "cancelled",
+        filesCompleted: 1,
+        filesTotal: 2,
+        bytesDone: 512,
+        bytesTotal: 1024,
+      });
+      expect(useSFTPStore.getState().transfers["u-cancel"]).toMatchObject({
+        status: "cancelled",
+        filesCompleted: 1,
+        filesTotal: 2,
+        bytesDone: 512,
+        bytesTotal: 1024,
+      });
+    });
   });
 
   describe("retryTransfer", () => {

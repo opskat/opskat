@@ -259,6 +259,9 @@ export const ossProvider: TransferSourceProvider = {
     const dstKey = `${parentPrefix}${newName}`;
 
     if (!entry.isDir) {
+      if (cleanKey === dstKey) {
+        return `/${bucket}/${dstKey}`;
+      }
       await OSSMoveObject({
         assetId,
         srcBucket: bucket,
@@ -272,6 +275,9 @@ export const ossProvider: TransferSourceProvider = {
     // 前缀重命名：遍历旧前缀下所有对象并移动到新前缀；空目录则直接创建新前缀，最后清理旧占位对象
     const srcPrefix = `${cleanKey}/`;
     const dstPrefix = `${dstKey}/`;
+    if (srcPrefix === dstPrefix) {
+      return formatOssTransferPath(bucket, dstKey);
+    }
     const keys = await listAllKeysUnderPrefix(assetId, bucket, srcPrefix);
     if (keys.length === 0) {
       await OSSCreateFolder({ assetId, bucket, prefix: dstPrefix });
@@ -367,6 +373,27 @@ export const ossProvider: TransferSourceProvider = {
       if (page.prefixes?.includes(dirPrefix)) {
         return { isDir: true, size: 0, modTime: 0 };
       }
+      // 当同前缀存在字典序小于 '/' 的兄弟键（如 "report-old.txt"）时，maxKeys=1 会截断在它前面，需按 dirPrefix 复核。
+      const hasSiblingWithKeyPrefix =
+        (page.objects?.some((o) => o.key.startsWith(key)) ?? false) ||
+        (page.prefixes?.some((p) => p.startsWith(key)) ?? false);
+      if (dirPrefix !== key && hasSiblingWithKeyPrefix) {
+        const dirPage = await OSSListObjects(
+          oss_svc.ListObjectsRequest.createFrom({
+            assetId,
+            bucket,
+            prefix: dirPrefix,
+            maxKeys: 1,
+            continuationToken: "",
+          })
+        );
+        if (
+          dirPage.objects?.some((o) => o.key.startsWith(dirPrefix)) ||
+          dirPage.prefixes?.some((p) => p.startsWith(dirPrefix))
+        ) {
+          return { isDir: true, size: 0, modTime: 0 };
+        }
+      }
       return undefined;
     };
 
@@ -416,6 +443,10 @@ export const ossProvider: TransferSourceProvider = {
       const src = parseOssEntryPath(source.path);
       const dst = parseOssEntryPath(targetPath);
       if (!source.isDir) {
+        // 同桶同键直接跳过：OSSMoveObject 先 copy 再 remove，对自身执行会永久删除源对象。
+        if (src.bucket === dst.bucket && src.key === dst.key) {
+          continue;
+        }
         await op({
           assetId,
           srcBucket: src.bucket,
@@ -426,6 +457,11 @@ export const ossProvider: TransferSourceProvider = {
       } else {
         const srcPrefix = `${src.key.replace(/\/+$/, "")}/`;
         const dstPrefix = `${dst.key.replace(/\/+$/, "")}/`;
+        if (src.bucket === dst.bucket && (dstPrefix === srcPrefix || dstPrefix.startsWith(srcPrefix))) {
+          throw new Error(
+            `Cannot ${mode === "copy" ? "copy" : "move"} folder into itself or its subfolder: ${targetPath}`
+          );
+        }
         const keys = await listAllKeysUnderPrefix(assetId, src.bucket, srcPrefix);
         if (keys.length === 0) {
           await OSSCreateFolder({ assetId, bucket: dst.bucket, prefix: dstPrefix });

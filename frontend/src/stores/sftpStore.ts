@@ -306,6 +306,7 @@ function subscribeProgress(
           // 后端显式发 "cancelled"（SFTP 在 internal/app/ssh/sftp.go 里按 context.Canceled 映射）。
           const updated: SFTPTransfer = {
             ...existing,
+            ...doneCounts,
             status: "cancelled",
             skipped: event.skipped ?? existing.skipped,
             failed: event.failed ?? existing.failed,
@@ -324,6 +325,7 @@ function subscribeProgress(
         case "error": {
           const updated: SFTPTransfer = {
             ...existing,
+            ...doneCounts,
             status: "error",
             error: event.error,
             skipped: event.skipped ?? existing.skipped,

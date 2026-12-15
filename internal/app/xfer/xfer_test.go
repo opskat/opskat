@@ -66,6 +66,22 @@ func TestStartTransferValidation(t *testing.T) {
 				Items: []xfer_svc.TransferItem{{SrcPath: "/a", DstPath: ""}},
 			},
 		},
+		{
+			name: "relative local srcPath rejected",
+			req: xfer_svc.StartTransferRequest{
+				Src:   xfer_svc.Source{Kind: xfer_svc.SourceKindLocal},
+				Dst:   xfer_svc.Source{Kind: xfer_svc.SourceKindSSH, SessionID: "s1"},
+				Items: []xfer_svc.TransferItem{{SrcPath: "../secret.txt", DstPath: "/tmp/secret.txt"}},
+			},
+		},
+		{
+			name: "relative local dstPath rejected",
+			req: xfer_svc.StartTransferRequest{
+				Src:   xfer_svc.Source{Kind: xfer_svc.SourceKindSSH, SessionID: "s1"},
+				Dst:   xfer_svc.Source{Kind: xfer_svc.SourceKindLocal},
+				Items: []xfer_svc.TransferItem{{SrcPath: "/tmp/a.txt", DstPath: "relative/a.txt"}},
+			},
+		},
 	}
 
 	for _, tt := range tests {

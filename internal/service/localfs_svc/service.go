@@ -181,10 +181,13 @@ func (s *Service) Copy(srcPath, dstPath string) error {
 	return nil
 }
 
-// Move 移动文件或目录；跨卷时退化为复制后删除源。目标与源相同时报错。
+// Move 移动文件或目录；跨卷时退化为复制后删除源。目标与源相同或把目录移入自身子树时报错。
 func (s *Service) Move(srcPath, dstPath string) error {
 	if sameLocalPath(srcPath, dstPath) {
 		return fmt.Errorf("源路径与目标路径相同: %s", srcPath)
+	}
+	if srcInfo, err := os.Lstat(srcPath); err == nil && srcInfo.IsDir() && isSameOrSubpath(srcPath, dstPath) {
+		return fmt.Errorf("不能把目录移动到自身或其子目录: %s", dstPath)
 	}
 	err := os.Rename(srcPath, dstPath)
 	if err == nil {
@@ -243,7 +246,8 @@ func copyPath(srcPath, dstPath string) error {
 		return os.Symlink(target, dstPath)
 	}
 	if srcInfo.IsDir() {
-		if err := os.MkdirAll(dstPath, srcInfo.Mode().Perm()); err != nil {
+		// 先确保属主可写，复制完所有子项后再用 Chmod 还原源目录权限（避免只读目录 0555 复制子项失败）。
+		if err := os.MkdirAll(dstPath, srcInfo.Mode().Perm()|0o700); err != nil {
 			return err
 		}
 		entries, err := os.ReadDir(srcPath)

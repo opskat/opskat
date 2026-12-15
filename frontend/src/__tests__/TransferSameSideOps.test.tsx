@@ -664,6 +664,75 @@ describe("TransferTabPanel same-side operations & SSH permissions", () => {
       keepBothPath: "/data/logs_copy",
     });
   });
+
+  it("ossProvider statTargets detects folder prefix even when a lexicographically smaller sibling key fills maxKeys=1", async () => {
+    const ossCtx = { source: { kind: "oss" as const, assetId: 2, assetName: "S3" }, sessionId: null };
+    vi.mocked(OSSListObjects)
+      // 第一次 prefix="report", maxKeys=1 命中字典序更小的 "report-old.txt"（'-' < '/'）
+      .mockResolvedValueOnce({
+        prefixes: [],
+        objects: [{ key: "report-old.txt", size: 10, lastModified: 100, storageClass: "STANDARD", isPrefix: false }],
+        isTruncated: true,
+        nextContinuationToken: "tok",
+      } as never)
+      // 第二次按 "report/" 复核发现目录前缀存在
+      .mockResolvedValueOnce({
+        prefixes: [],
+        objects: [{ key: "report/a.txt", size: 20, lastModified: 200, storageClass: "STANDARD", isPrefix: false }],
+        isTruncated: false,
+        nextContinuationToken: "",
+      } as never)
+      // 查 keepBoth 候选 "report_copy" 不存在
+      .mockResolvedValueOnce({
+        prefixes: [],
+        objects: [],
+        isTruncated: false,
+        nextContinuationToken: "",
+      } as never);
+
+    const stats = await ossProvider.statTargets(ossCtx, ["/data/report"]);
+    expect(stats).toHaveLength(1);
+    expect(stats[0]).toMatchObject({
+      path: "/data/report",
+      exists: true,
+      isDir: true,
+      keepBothPath: "/data/report_copy",
+    });
+  });
+
+  it("ossProvider guards against same-path move data loss and copying/moving a prefix into its own subtree", async () => {
+    const ossCtx = { source: { kind: "oss" as const, assetId: 2, assetName: "S3" }, sessionId: null };
+    const fileEntry = {
+      path: "/data/a.txt",
+      name: "a.txt",
+      isDir: false,
+      size: 10,
+      modTime: 100,
+      extra: "STANDARD",
+    };
+    const dirEntry = {
+      path: "/data/dir",
+      name: "dir",
+      isDir: true,
+      size: 0,
+      modTime: 0,
+      extra: "",
+    };
+
+    vi.mocked(OSSMoveObject).mockClear();
+    vi.mocked(OSSCopyObject).mockClear();
+
+    // 1. 同路径 rename / cut paste 绝不能调用 OSSMoveObject（后端先 copy 再 remove 会永久删掉原对象）
+    await ossProvider.rename(ossCtx, fileEntry, "a.txt");
+    await ossProvider.pasteItems(ossCtx, "/data", "cut", [{ source: fileEntry, targetPath: "/data/a.txt" }]);
+    expect(OSSMoveObject).not.toHaveBeenCalled();
+
+    // 2. 不能把文件夹复制/移动到自身或其子目录
+    await expect(
+      ossProvider.pasteItems(ossCtx, "/data/dir/sub", "copy", [{ source: dirEntry, targetPath: "/data/dir/sub/dir" }])
+    ).rejects.toThrow();
+    expect(OSSCopyObject).not.toHaveBeenCalled();
+  });
 });
 
 // Keep unused imports referenced so TS doesn't complain during RED

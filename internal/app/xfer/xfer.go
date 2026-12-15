@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 
 	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
 
@@ -120,6 +121,12 @@ func validateRequest(req xfer_svc.StartTransferRequest) error {
 	for i, item := range req.Items {
 		if item.SrcPath == "" || item.DstPath == "" {
 			return fmt.Errorf("第 %d 项缺少源路径或目标路径", i+1)
+		}
+		if req.Src.Kind == xfer_svc.SourceKindLocal && !filepath.IsAbs(item.SrcPath) {
+			return fmt.Errorf("第 %d 项本机源路径必须为绝对路径: %q", i+1, item.SrcPath)
+		}
+		if req.Dst.Kind == xfer_svc.SourceKindLocal && !filepath.IsAbs(item.DstPath) {
+			return fmt.Errorf("第 %d 项本机目标路径必须为绝对路径: %q", i+1, item.DstPath)
 		}
 	}
 	return nil

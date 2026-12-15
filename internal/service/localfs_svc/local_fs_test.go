@@ -241,3 +241,35 @@ func TestPropertiesAggregatesDirectory(t *testing.T) {
 	assert.Equal(t, int64(0), fileProps.ChildCount)
 	assert.Equal(t, "0600", fileProps.Mode)
 }
+
+func TestCopyReadOnlyDirectoryAndMoveIntoSelfSubpath(t *testing.T) {
+	svc := New()
+	root := t.TempDir()
+
+	// 1. Move 目录到自身子目录必须被拒绝（不依赖 OS 报错且防止跨卷回退无限递归）
+	srcDir := filepath.Join(root, "parent")
+	require.NoError(t, os.MkdirAll(filepath.Join(srcDir, "sub"), 0o755))
+	err := svc.Move(srcDir, filepath.Join(srcDir, "sub", "moved"))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "不能把目录移动到自身或其子目录")
+
+	// 2. Copy 只读目录（含子文件）不应因先以只读权限建目标目录而失败
+	if runtime.GOOS != "windows" && os.Geteuid() != 0 {
+		roDir := filepath.Join(root, "ro-src")
+		require.NoError(t, os.MkdirAll(roDir, 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(roDir, "child.txt"), []byte("hello"), 0o644))
+		require.NoError(t, os.Chmod(roDir, 0o555))
+		t.Cleanup(func() { _ = os.Chmod(roDir, 0o755) })
+
+		dstDir := filepath.Join(root, "ro-dst")
+		t.Cleanup(func() { _ = os.Chmod(dstDir, 0o755) })
+		require.NoError(t, svc.Copy(roDir, dstDir))
+
+		got, readErr := os.ReadFile(filepath.Clean(filepath.Join(dstDir, "child.txt")))
+		require.NoError(t, readErr)
+		assert.Equal(t, "hello", string(got))
+		info, statErr := os.Stat(dstDir)
+		require.NoError(t, statErr)
+		assert.Equal(t, os.FileMode(0o555), info.Mode().Perm())
+	}
+}
