@@ -392,7 +392,6 @@ export const useTransferStore = create<TransferStoreState>((set, get) => {
       patchSide(tabId, side, () => ({
         loading: false,
         error: errorMessage(err),
-        entries: [],
       }));
     }
   };

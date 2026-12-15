@@ -44,6 +44,8 @@ vi.mock("../../wailsjs/runtime/runtime", () => ({
   EventsOff: vi.fn((name: string) => {
     eventHandlers.delete(name);
   }),
+  OnFileDrop: vi.fn(),
+  OnFileDropOff: vi.fn(),
 }));
 
 type ResizeCallbackEntry = {
@@ -595,5 +597,90 @@ describe("TransferTabPanel", () => {
       expect(aNode).toHaveAttribute("aria-expanded", "true");
       expect(bNode).toHaveAttribute("aria-selected", "true");
     });
+  });
+
+  it("lists Windows drive letters at virtual root by querying '/' instead of empty path", async () => {
+    vi.mocked(HomeDir).mockResolvedValue("C:\\");
+    vi.mocked(ListDir).mockImplementation(async (dir: string) => {
+      if (dir === "") {
+        throw new Error('invalid local path "": must be absolute');
+      }
+      if (dir === "/" || dir === "\\") {
+        return [
+          { name: "C:\\", isDir: true, size: 0, modTime: 0 },
+          { name: "D:\\", isDir: true, size: 0, modTime: 0 },
+        ];
+      }
+      if (dir === "C:\\") {
+        return [{ name: "Users", isDir: true, size: 0, modTime: 1700000000 }];
+      }
+      return [];
+    });
+
+    const tabId = openTransferTab({ assetId: 1, assetName: "web-01" })!;
+    render(<TransferTabPanel tabId={tabId} isActive={true} />);
+
+    const leftPane = screen.getByTestId("transfer-pane-left");
+    await waitFor(() => {
+      expect(within(leftPane).getByText("Users")).toBeInTheDocument();
+    });
+
+    // 点「上一级」从 C:\ 回到 Windows 根层（列出盘符），不应向后端发空路径 ""
+    fireEvent.click(within(leftPane).getByTestId("transfer-parent-btn"));
+
+    await waitFor(() => {
+      const table = within(leftPane).getByRole("table");
+      expect(within(table).getByText("C:\\")).toBeInTheDocument();
+      expect(within(table).getByText("D:\\")).toBeInTheDocument();
+    });
+    expect(ListDir).not.toHaveBeenCalledWith("");
+  });
+
+  it("does not trigger inline rename when pressing Enter on a selected file", async () => {
+    const tabId = openTransferTab({ assetId: 1, assetName: "web-01" })!;
+    render(<TransferTabPanel tabId={tabId} isActive={true} />);
+
+    const root = screen.getByTestId("transfer-tab-root");
+    const leftPane = screen.getByTestId("transfer-pane-left");
+
+    await waitFor(() => {
+      expect(within(leftPane).getByText("alpha.txt")).toBeInTheDocument();
+    });
+
+    fireEvent.click(within(leftPane).getByText("alpha.txt"));
+    fireEvent.keyDown(root, { key: "Enter" });
+
+    expect(within(leftPane).queryByTestId("transfer-inline-name-input")).not.toBeInTheDocument();
+  });
+
+  it("preserves existing list entries and displays error on that side when navigating to an unreadable local dir", async () => {
+    vi.mocked(ListDir).mockImplementation(async (dir: string) => {
+      if (dir === "/Users/demo") {
+        return [
+          { name: "secret", isDir: true, size: 0, modTime: 1700000000 },
+          { name: "alpha.txt", isDir: false, size: 120, modTime: 1700000100 },
+        ];
+      }
+      if (dir === "/Users/demo/secret") {
+        throw new Error("permission denied");
+      }
+      return [];
+    });
+
+    const tabId = openTransferTab({ assetId: 1, assetName: "web-01" })!;
+    render(<TransferTabPanel tabId={tabId} isActive={true} />);
+
+    const leftPane = screen.getByTestId("transfer-pane-left");
+    await waitFor(() => {
+      expect(within(leftPane).getByText("alpha.txt")).toBeInTheDocument();
+    });
+
+    fireEvent.doubleClick(within(leftPane).getByText("secret"));
+
+    await waitFor(() => {
+      expect(within(leftPane).getByText(/permission denied/)).toBeInTheDocument();
+    });
+    // 列表中其它项（alpha.txt）仍保持原状，不被清空
+    expect(within(leftPane).getByText("alpha.txt")).toBeInTheDocument();
   });
 });

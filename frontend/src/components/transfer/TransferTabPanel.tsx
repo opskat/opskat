@@ -312,9 +312,6 @@ export function TransferTabPanel({ tabId, isActive }: TransferTabPanelProps) {
           if (entry?.isDir) {
             e.preventDefault();
             void navigateSide(tabId, activeSide, entry.path);
-          } else if (entry) {
-            e.preventDefault();
-            paneHandle?.triggerRename();
           }
         }
         return;
@@ -369,6 +366,7 @@ export function TransferTabPanel({ tabId, isActive }: TransferTabPanelProps) {
           otherSource={meta.right.source}
           otherDir={runtime.right.dir}
           runtime={runtime.left}
+          isTabActive={isActive}
           isActiveSide={runtime.activeSide === "left"}
           onActivateSide={() => setActiveSide(tabId, "left")}
           onSwitcherOpenChange={handleSwitcherOpenChange}
@@ -405,6 +403,7 @@ export function TransferTabPanel({ tabId, isActive }: TransferTabPanelProps) {
           otherSource={meta.left.source}
           otherDir={runtime.left.dir}
           runtime={runtime.right}
+          isTabActive={isActive}
           isActiveSide={runtime.activeSide === "right"}
           onActivateSide={() => setActiveSide(tabId, "right")}
           onSwitcherOpenChange={handleSwitcherOpenChange}

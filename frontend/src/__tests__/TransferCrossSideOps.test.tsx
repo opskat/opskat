@@ -18,7 +18,8 @@ import {
 } from "../../wailsjs/go/localfs/LocalFS";
 import { OSSListBuckets, OSSListObjects } from "../../wailsjs/go/oss/OSS";
 import { CancelTransfer, StartTransfer } from "../../wailsjs/go/xfer/Xfer";
-import { EventsOn } from "../../wailsjs/runtime/runtime";
+import { EventsOn, OnFileDrop } from "../../wailsjs/runtime/runtime";
+import { resetTerminalFileDropCoordinatorForTest } from "@/components/terminal/terminalFileDropCoordinator";
 import zhCN from "@/i18n/locales/zh-CN/common.json";
 
 function lookupZh(key: string): string {
@@ -116,6 +117,8 @@ vi.mock("../../wailsjs/go/xfer/Xfer", () => ({
 vi.mock("../../wailsjs/runtime/runtime", () => ({
   EventsOn: vi.fn(() => () => undefined),
   EventsOff: vi.fn(),
+  OnFileDrop: vi.fn(),
+  OnFileDropOff: vi.fn(),
 }));
 
 class MockResizeObserver implements ResizeObserver {
@@ -848,5 +851,63 @@ describe("TransferTabPanel cross-side transfer operations", () => {
     // 队列应使用 i18n 拼接失败明细，而不是直接吐出后端写死的单条摘要（漏掉第二项 disk full）
     expect(row).toHaveTextContent("a.txt: permission denied");
     expect(row).toHaveTextContent("b.txt: disk full");
+  });
+
+  it("uploads OS files dropped onto the SSH side and ignores drops onto the Local side", async () => {
+    resetTerminalFileDropCoordinatorForTest();
+    vi.mocked(OnFileDrop).mockClear();
+    setupLocalAndSSH();
+    const tabId = openTransferTab({ assetId: 1, assetName: "prod-ssh", assetType: "ssh" })!;
+    render(<TransferTabPanel tabId={tabId} isActive />);
+
+    const leftPane = screen.getByTestId("transfer-pane-left");
+    const rightPane = screen.getByTestId("transfer-pane-right");
+    await waitFor(() => {
+      expect(within(rightPane).getByText("remote.log")).toBeInTheDocument();
+    });
+
+    vi.spyOn(leftPane, "getBoundingClientRect").mockReturnValue({
+      left: 0,
+      top: 0,
+      right: 500,
+      bottom: 600,
+      width: 500,
+      height: 600,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+    vi.spyOn(rightPane, "getBoundingClientRect").mockReturnValue({
+      left: 500,
+      top: 0,
+      right: 1000,
+      bottom: 600,
+      width: 500,
+      height: 600,
+      x: 500,
+      y: 0,
+      toJSON: () => ({}),
+    });
+
+    const dropHandler = vi.mocked(OnFileDrop).mock.calls.at(-1)?.[0];
+    expect(dropHandler).toBeTypeOf("function");
+
+    // 拖入本机侧不应触发上传
+    dropHandler!(100, 100, ["/tmp/from-os.txt"]);
+    await Promise.resolve();
+    expect(StartTransfer).not.toHaveBeenCalled();
+
+    // 拖入 SSH 侧应走同名检查并经跨来源传输上传到该侧当前目录
+    dropHandler!(600, 100, ["/tmp/from-os.txt"]);
+    await waitFor(() => {
+      expect(StartTransfer).toHaveBeenCalledTimes(1);
+    });
+    const req = vi.mocked(StartTransfer).mock.calls[0][0];
+    expect(req.src.kind).toBe("local");
+    expect(req.dst.kind).toBe("ssh");
+    expect(req.dst.sessionId).toBe("xfer-sess-1");
+    expect(req.items).toEqual([{ srcPath: "/tmp/from-os.txt", dstPath: "/home/deploy/from-os.txt" }]);
+    expect(req.moveSource).toBe(false);
+    resetTerminalFileDropCoordinatorForTest();
   });
 });

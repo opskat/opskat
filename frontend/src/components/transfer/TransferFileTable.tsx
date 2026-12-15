@@ -149,7 +149,7 @@ export function TransferFileTable({
   const orderedKeys = useMemo(() => sortedEntries.map((e) => e.path), [sortedEntries]);
   const selectedSet = useMemo(() => new Set(selectedKeys), [selectedKeys]);
 
-  if (error) {
+  if (error && entries.length === 0) {
     return (
       <div className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center">
         <AlertTriangle className="h-5 w-5 text-destructive" />
@@ -194,6 +194,18 @@ export function TransferFileTable({
         onDropOnDir?.(e, currentDir);
       }}
     >
+      {error && (
+        <div
+          role="alert"
+          className="flex items-center gap-2 border-b border-destructive/30 bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive"
+        >
+          <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+          <span className="min-w-0 flex-1 break-words">{error}</span>
+          <Button size="sm" variant="outline" className="h-6 shrink-0 px-2 text-[11px]" onClick={onRetry}>
+            {t("transfer.status.retry")}
+          </Button>
+        </div>
+      )}
       <table className="w-full border-collapse text-xs">
         <thead className="sticky top-0 z-10 bg-muted/60 text-muted-foreground border-b border-border">
           <tr>

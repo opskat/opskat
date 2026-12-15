@@ -1,10 +1,25 @@
-import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from "react";
+import {
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type Ref,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { AlertTriangle, ArrowUp, FolderPlus, FolderTree, Home, Loader2, RefreshCw, Unplug } from "lucide-react";
 import { Button, ConfirmDialog, Input, cn } from "@opskat/ui";
 import type { TransferSource } from "@/stores/tabStore";
-import { sameTransferSource, useTransferStore, type TransferSideRuntime } from "@/stores/transferStore";
+import {
+  formatTransferSourceLabel,
+  sameTransferSource,
+  useTransferStore,
+  type TransferSideRuntime,
+} from "@/stores/transferStore";
+import { useSFTPStore, type XferTransferMeta } from "@/stores/sftpStore";
 import { useWriteTargetSettler } from "@/components/common/useWriteTargetSettler";
 import {
   PermissionDialog,
@@ -12,13 +27,20 @@ import {
   type PermissionApplyData,
 } from "@/components/terminal/file-manager/PermissionDialog";
 import { PropertiesDialog } from "@/components/terminal/file-manager/PropertiesDialog";
+import { useNativeFileDrop } from "@/components/terminal/file-manager/useNativeFileDrop";
 import { getExternalEditSettings, type ExternalEditSettings } from "@/lib/externalEditApi";
 import { filterAvailableExternalEditors } from "@/lib/remoteFileEditor";
+import { pathBaseName } from "@/lib/pathBaseName";
 import { notifyCopied, notifySuccess } from "@/lib/notify";
 import { errorMessage } from "@/lib/errorMessage";
 import { getTransferProvider, type TransferCapabilities, type TransferEntry, type TransferSide } from "./providers";
 import { resolveWriteTargets } from "./resolveWriteTargets";
-import { formatSourceLocation, getCrossTransferDirection } from "./xferRequest";
+import {
+  buildStartTransferRequest,
+  formatSourceLocation,
+  formatTransferDisplayName,
+  getCrossTransferDirection,
+} from "./xferRequest";
 import { SourceSwitcher } from "./SourceSwitcher";
 import { TransferFolderTree } from "./TransferFolderTree";
 import { TransferFileTable, type InlineEditState } from "./TransferFileTable";
@@ -63,6 +85,7 @@ export interface TransferPaneProps {
   otherSource: TransferSource;
   otherDir: string;
   runtime: TransferSideRuntime;
+  isTabActive: boolean;
   isActiveSide: boolean;
   onActivateSide: () => void;
   onSwitcherOpenChange: (open: boolean) => void;
@@ -91,6 +114,7 @@ export function TransferPane({
   otherSource,
   otherDir,
   runtime,
+  isTabActive,
   isActiveSide,
   onActivateSide,
   onSwitcherOpenChange,
@@ -828,17 +852,126 @@ export function TransferPane({
     t,
   ]);
 
+  const currentDirRef = useRef(runtime.dir);
+  useEffect(() => {
+    currentDirRef.current = runtime.dir;
+  }, [runtime.dir]);
+
+  const canAcceptNativeDrop =
+    source.kind === "ssh" && runtime.connectionStatus === "connected" && Boolean(runtime.sessionId);
+
+  const uploadNativeLocalPaths = useCallback(
+    async (localPaths: string[], remoteDir: string) => {
+      if (!provider || source.kind !== "ssh" || !runtime.sessionId || localPaths.length === 0) return;
+      const localProv = getTransferProvider("local");
+      const localSource: TransferSource = { kind: "local" };
+      let stats: Awaited<ReturnType<typeof localProv.statTargets>> = [];
+      try {
+        stats = await localProv.statTargets({ source: localSource, sessionId: null }, localPaths);
+      } catch {
+        stats = [];
+      }
+
+      const entries: TransferEntry[] = localPaths.map((p, idx) => {
+        const st = stats[idx];
+        return {
+          path: p,
+          name: pathBaseName(p),
+          isDir: Boolean(st?.exists && st.isDir),
+          size: st?.exists ? st.size : 0,
+          modTime: st?.exists ? st.modTime : 0,
+          extra: "",
+        };
+      });
+
+      const accepted = await resolveWriteTargets({
+        entries,
+        targetDir: remoteDir,
+        dstProvider: provider,
+        dstCtx: providerCtx,
+        settle,
+        t,
+        isSameSide: false,
+      });
+      if (accepted.length === 0) return;
+
+      const srcDir = localProv.getParentPath(localPaths[0]) ?? "";
+      const request = buildStartTransferRequest({
+        srcSource: localSource,
+        srcSessionId: null,
+        srcDir,
+        dstSource: source,
+        dstSessionId: runtime.sessionId,
+        dstDir: remoteDir,
+        accepted,
+        moveSource: false,
+      });
+
+      const xferMeta: XferTransferMeta = {
+        // 源是系统拖入的本机路径，不绑定对侧面板；srcSide 指向接收上传的当前侧，避免切走或断开对侧误伤本传输。
+        srcSide: side,
+        dstSide: side,
+        srcSource: localSource,
+        dstSource: source,
+        srcLabel: formatTransferSourceLabel(localSource),
+        dstLabel: formatTransferSourceLabel(source),
+        srcDir,
+        dstDir: remoteDir,
+        displayName: formatTransferDisplayName(accepted.map((item) => item.source)),
+        itemCount: accepted.length,
+        isRelay: false,
+        moveSource: false,
+      };
+
+      try {
+        await useSFTPStore.getState().startXferTransfer({
+          tabId,
+          direction: "upload",
+          request,
+          xferMeta,
+          onFinished: (finished) => {
+            const hadAnySuccess =
+              finished.status === "done" ||
+              (finished.status === "error" && (finished.failed?.length ?? 0) < accepted.length);
+            if (!hadAnySuccess) return;
+            void useTransferStore.getState().refreshMatchingLocation(source, remoteDir);
+          },
+        });
+      } catch (err) {
+        toast.error(errorMessage(err));
+      }
+    },
+    [provider, providerCtx, runtime.sessionId, settle, side, source, t, tabId]
+  );
+
+  const isNativeDragOver = useNativeFileDrop({
+    currentPathRef: currentDirRef,
+    isActive: isTabActive,
+    isOpen: canAcceptNativeDrop,
+    panelRef: paneRef,
+    uploadLocalPaths: uploadNativeLocalPaths,
+  });
+
+  const paneStyle = useMemo<CSSProperties>(
+    () => ({
+      ...style,
+      ...({ "--wails-drop-target": canAcceptNativeDrop ? "drop" : undefined } as CSSProperties),
+    }),
+    [canAcceptNativeDrop, style]
+  );
+
   return (
     <div
       ref={paneRef}
       data-testid={`transfer-pane-${side}`}
       data-active-side={isActiveSide ? "true" : "false"}
       onMouseDown={onActivateSide}
-      style={style}
+      style={paneStyle}
       className={cn(
         "relative flex flex-col min-w-0 min-h-0 overflow-hidden bg-background",
         "border-t-2",
-        isActiveSide ? "border-t-primary" : "border-t-transparent"
+        isActiveSide ? "border-t-primary" : "border-t-transparent",
+        isNativeDragOver && "ring-2 ring-inset ring-primary/60"
       )}
     >
       {/* 标题行：来源切换器、连接状态、当前侧标记 */}

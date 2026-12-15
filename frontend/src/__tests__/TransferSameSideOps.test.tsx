@@ -127,6 +127,8 @@ vi.mock("../../wailsjs/go/oss/OSS", () => ({
 vi.mock("../../wailsjs/runtime/runtime", () => ({
   EventsOn: vi.fn(() => () => undefined),
   EventsOff: vi.fn(),
+  OnFileDrop: vi.fn(),
+  OnFileDropOff: vi.fn(),
 }));
 
 class MockResizeObserver implements ResizeObserver {

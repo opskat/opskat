@@ -85,6 +85,7 @@ export const localProvider: TransferSourceProvider = {
     const trimmed = input.trim();
     if (!trimmed) return baseDir;
     if (isWindowsStylePath(trimmed) || isWindowsStylePath(baseDir)) {
+      if (trimmed === "/" || trimmed === "\\") return "";
       const normalized = trimmed.replace(/\//g, "\\");
       if (WINDOWS_DRIVE_RE.test(normalized)) {
         if (/^[A-Za-z]:$/.test(normalized)) return `${normalized}\\`;
@@ -117,7 +118,8 @@ export const localProvider: TransferSourceProvider = {
   },
 
   async listDir(_ctx: TransferProviderContext, dir: string): Promise<ListDirResult> {
-    const raw = await ListDir(dir);
+    // Windows 虚拟盘符根层在前端用空串表示，后端 LocalFS.ListDir 以 "/" 或 "\" 识别盘符根层。
+    const raw = await ListDir(dir || "/");
     const entries: TransferEntry[] = (raw ?? []).map((item) => ({
       path: joinLocalPath(dir, item.name),
       name: item.name,
