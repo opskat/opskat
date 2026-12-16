@@ -72,6 +72,11 @@ func (s *Service) GenerateTransferID() string {
 	return transfer.GenerateID("sftp")
 }
 
+// Client 返回会话对应的 SFTP 客户端（懒加载并缓存），供跨来源传输复用该侧会话连接。
+func (s *Service) Client(sessionID string) (*sftp.Client, error) {
+	return s.getSFTPClient(sessionID)
+}
+
 // getSFTPClient 获取或创建 SFTP 客户端（懒加载，高性能配置）
 func (s *Service) getSFTPClient(sessionID string) (*sftp.Client, error) {
 	if v, ok := s.clients.Load(sessionID); ok {
@@ -161,6 +166,7 @@ type FileEntry struct {
 	Size    int64  `json:"size"`
 	IsDir   bool   `json:"isDir"`
 	ModTime int64  `json:"modTime"` // Unix timestamp
+	Mode    uint32 `json:"mode,omitempty"`
 }
 
 // RemoteFileInfo 是远程文件的基础元信息。
@@ -298,6 +304,7 @@ func (s *Service) ListDir(sessionID, dirPath string) ([]FileEntry, error) {
 			Size:    info.Size(),
 			IsDir:   isDir,
 			ModTime: info.ModTime().Unix(),
+			Mode:    uint32(info.Mode()),
 		}
 		if isDir {
 			dirs = append(dirs, entry)

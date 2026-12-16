@@ -161,16 +161,18 @@ func (s *ExecServer) serve(w http.ResponseWriter, req *http.Request) {
 	var (
 		mu      sync.Mutex
 		streams = map[string]httpstream.Stream{}
+		replies = map[string]<-chan struct{}{}
 		arrived = make(chan struct{}, 8)
 	)
 	resizes := make(chan TerminalSize, 16)
-	conn := spdy.NewResponseUpgrader().UpgradeResponse(w, req, func(stream httpstream.Stream, _ <-chan struct{}) error {
+	conn := spdy.NewResponseUpgrader().UpgradeResponse(w, req, func(stream httpstream.Stream, replySent <-chan struct{}) error {
 		kind := stream.Headers().Get(corev1.StreamType)
 		if kind == corev1.StreamTypeResize {
 			go decodeResizes(stream, resizes)
 		}
 		mu.Lock()
 		streams[kind] = stream
+		replies[kind] = replySent
 		mu.Unlock()
 		arrived <- struct{}{}
 		return nil
@@ -205,6 +207,20 @@ func (s *ExecServer) serve(w http.ResponseWriter, req *http.Request) {
 	for !ready() {
 		select {
 		case <-arrived:
+		case <-conn.CloseChan():
+			return
+		case <-time.After(5 * time.Second):
+			return
+		}
+	}
+	// 与 kubelet 一样等所有流的 SYN_REPLY 真正发出（replySent 关闭）后再运行命令：
+	// 否则命令瞬间结束会先拆连接，尚未收到回复的流在客户端变成 Stream reset。
+	for _, kind := range expected {
+		mu.Lock()
+		replySent := replies[kind]
+		mu.Unlock()
+		select {
+		case <-replySent:
 		case <-conn.CloseChan():
 			return
 		case <-time.After(5 * time.Second):

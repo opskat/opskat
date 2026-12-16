@@ -10,6 +10,7 @@ import { useTerminalStore, type TerminalDirectorySyncState } from "../stores/ter
 import { useSFTPStore, type SFTPTransfer } from "../stores/sftpStore";
 import { useExternalEditStore } from "../stores/externalEditStore";
 import { useTabStore, type EditorTabMeta } from "../stores/tabStore";
+import { openTransferTab } from "../stores/transferStore";
 import {
   builtInEditorID,
   type ExternalEditMergePrepareResult,
@@ -61,6 +62,11 @@ vi.mock("sonner", () => ({
     success: toastSuccess,
   },
 }));
+
+vi.mock("@/stores/transferStore", async () => {
+  const actual = await vi.importActual<typeof import("@/stores/transferStore")>("@/stores/transferStore");
+  return { ...actual, openTransferTab: vi.fn() };
+});
 
 vi.mock("../lib/externalEditApi", async () => {
   const actual = await vi.importActual<typeof import("../lib/externalEditApi")>("../lib/externalEditApi");
@@ -365,6 +371,10 @@ describe("FileManagerPanel", () => {
       fileManagerOpenTabs: { tab1: true, tab2: true },
       fileManagerPaths: { tab1: "/srv/app", tab2: "/srv/www" },
       fileManagerWidth: 280,
+      folderTreeVisible: true,
+      folderTreeNarrowVisible: false,
+      folderTreeWidth: 180,
+      folderTreeHeight: null,
     });
     useExternalEditStore.setState({
       sessions: {},
@@ -460,6 +470,50 @@ describe("FileManagerPanel", () => {
 
     await waitFor(() => expect(clipboardWriteText).toHaveBeenCalledWith("/srv/app/demo.txt"));
     expect(toastSuccess).toHaveBeenCalledWith("sftp.filePathCopied", { position: "top-center", duration: 1000 });
+  });
+
+  it("opens the current directory in file transfer from the blank-area context menu", async () => {
+    useAssetStore.setState({
+      assets: [{ ID: 501, Name: "web-01", Type: "ssh" }] as never,
+    });
+    vi.mocked(SFTPListDir).mockResolvedValue([{ name: "demo.txt", isDir: false, size: 12, modTime: 0 }]);
+
+    const { container } = render(
+      <FileManagerPanel assetId={501} tabId="tab1" sessionId="s1" isOpen width={280} onWidthChange={vi.fn()} />
+    );
+    await waitFor(() => expect(screen.getByText("demo.txt")).toBeInTheDocument());
+
+    const scroller = container.querySelector("[data-sftp-entry-row]")!.closest("div.text-xs")!.parentElement!;
+    fireEvent.contextMenu(scroller, { clientX: 24, clientY: 24 });
+    const item = await screen.findByText("transfer.entry.openCurrentDir");
+    await new Promise((resolve) => window.setTimeout(resolve, 175));
+    fireEvent.click(item);
+
+    expect(openTransferTab).toHaveBeenCalledWith({
+      assetId: 501,
+      assetName: "web-01",
+      assetType: "ssh",
+      dir: "/srv/app",
+    });
+    useAssetStore.setState({ assets: [] });
+  });
+
+  it("hides the transfer entry for assets without transfer capability", async () => {
+    useAssetStore.setState({
+      assets: [{ ID: 502, Name: "cache-01", Type: "redis" }] as never,
+    });
+    vi.mocked(SFTPListDir).mockResolvedValue([{ name: "demo.txt", isDir: false, size: 12, modTime: 0 }]);
+
+    const { container } = render(
+      <FileManagerPanel assetId={502} tabId="tab1" sessionId="s1" isOpen width={280} onWidthChange={vi.fn()} />
+    );
+    await waitFor(() => expect(screen.getByText("demo.txt")).toBeInTheDocument());
+
+    const scroller = container.querySelector("[data-sftp-entry-row]")!.closest("div.text-xs")!.parentElement!;
+    fireEvent.contextMenu(scroller, { clientX: 24, clientY: 24 });
+    await screen.findByText("action.refresh");
+    expect(screen.queryByText("transfer.entry.openCurrentDir")).not.toBeInTheDocument();
+    useAssetStore.setState({ assets: [] });
   });
 
   it("keeps Ctrl/Cmd+C for the file manager while an asset is selected", async () => {
@@ -2939,7 +2993,7 @@ describe("FileManagerPanel", () => {
         (row) => row.dataset.sftpTreePath
       );
     const renderPanel = () =>
-      render(<FileManagerPanel tabId="tab1" sessionId="s1" isOpen width={280} onWidthChange={vi.fn()} />);
+      render(<FileManagerPanel tabId="tab1" sessionId="s1" isOpen width={520} onWidthChange={vi.fn()} />);
 
     it("roots the tree at / with only directories, opening every ancestor and highlighting the current one", async () => {
       mockDirListings({
@@ -3216,7 +3270,12 @@ describe("FileManagerPanel", () => {
       );
 
     beforeEach(() => {
-      useSFTPStore.setState({ folderTreeVisible: true, folderTreeWidth: 180, folderTreeHeight: null });
+      useSFTPStore.setState({
+        folderTreeVisible: true,
+        folderTreeNarrowVisible: false,
+        folderTreeWidth: 180,
+        folderTreeHeight: null,
+      });
       mockDirListings({
         "/": [dirEntry("srv")],
         "/srv": [dirEntry("app"), dirEntry("www")],
@@ -3225,7 +3284,79 @@ describe("FileManagerPanel", () => {
       });
     });
 
+    it("hides the folder tree by default below 440px and shows it beside the list from 440px", async () => {
+      const { rerender } = render(panelAt(280));
+      await screen.findByText("a.txt");
+      await act(async () => {});
+
+      expect(split()).toHaveAttribute("data-layout", "stacked");
+      expect(screen.queryByTestId("sftp-folder-tree")).toBeNull();
+      expect(screen.queryByTestId("sftp-tree-splitter")).toBeNull();
+      expect(screen.queryByTestId("sftp-list-caption")).toBeNull();
+      expect(screen.getByRole("button", { name: "sftp.folderTree.toggle" })).toHaveAttribute("aria-pressed", "false");
+      expect(listDirCalls("/")).toHaveLength(0);
+      expect(listDirCalls("/srv")).toHaveLength(0);
+
+      rerender(panelAt(440));
+
+      expect(split()).toHaveAttribute("data-layout", "side");
+      await waitFor(() => expect(treeNames()).toContain("/srv/www"));
+      expect(screen.getByRole("button", { name: "sftp.folderTree.toggle" })).toHaveAttribute("aria-pressed", "true");
+    });
+
+    it("remembers wide and narrow toggle choices independently", async () => {
+      const { rerender } = render(panelAt(280));
+      await screen.findByText("a.txt");
+      expect(screen.queryByTestId("sftp-folder-tree")).toBeNull();
+
+      // 窄面板打开树：上下排列、带分隔条与小标题，宽面板偏好不变
+      fireEvent.click(screen.getByRole("button", { name: "sftp.folderTree.toggle" }));
+      await screen.findByTestId("sftp-folder-tree");
+      expect(screen.getByTestId("sftp-tree-splitter")).toBeInTheDocument();
+      expect(screen.getByTestId("sftp-list-caption")).toBeInTheDocument();
+      expect(useSFTPStore.getState().folderTreeNarrowVisible).toBe(true);
+      expect(useSFTPStore.getState().folderTreeVisible).toBe(true);
+
+      // 切到宽面板并收起树：宽面板变收起，窄面板仍记住打开
+      rerender(panelAt(520));
+      expect(screen.getByTestId("sftp-folder-tree")).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "sftp.folderTree.toggle" }));
+      expect(screen.queryByTestId("sftp-folder-tree")).toBeNull();
+      expect(useSFTPStore.getState().folderTreeVisible).toBe(false);
+      expect(useSFTPStore.getState().folderTreeNarrowVisible).toBe(true);
+
+      // 回到窄面板：按窄面板偏好恢复显示
+      rerender(panelAt(280));
+      expect(screen.getByTestId("sftp-folder-tree")).toBeInTheDocument();
+      expect(screen.getByTestId("sftp-list-caption")).toBeInTheDocument();
+    });
+
+    it("switches to the matching width preference immediately while dragging across 440px without losing tree expansion", async () => {
+      const onWidthChange = vi.fn();
+      const { container } = render(
+        <FileManagerPanel tabId="tab1" sessionId="s1" isOpen width={520} onWidthChange={onWidthChange} />
+      );
+      await waitFor(() => expect(treeNames()).toContain("/srv/www"));
+      fireEvent.click(screen.getByTestId("sftp-tree-toggle-/srv/www"));
+      await waitFor(() => expect(treeNames()).toContain("/srv/www/html"));
+
+      const panelHandle = container.querySelector(".cursor-col-resize") as HTMLElement;
+      fireEvent.mouseDown(panelHandle, { clientX: 200 });
+      // 向右拖缩小面板（520 - 150 = 370 < 440）：按窄面板默认收起立即隐藏树
+      fireEvent(document, new MouseEvent("mousemove", { clientX: 350 }));
+      expect(split()).toHaveAttribute("data-layout", "stacked");
+      expect(screen.queryByTestId("sftp-folder-tree")).toBeNull();
+      expect(onWidthChange).not.toHaveBeenCalled();
+
+      // 拖回 ≥440（520 - 20 = 500）：按宽面板偏好立即恢复显示，且展开态保留
+      fireEvent(document, new MouseEvent("mousemove", { clientX: 220 }));
+      expect(split()).toHaveAttribute("data-layout", "side");
+      expect(treeNames()).toContain("/srv/www/html");
+      fireEvent(document, new MouseEvent("mouseup"));
+    });
+
     it("places the tree beside the list from 440px and above it when narrower, keeping its expansion", async () => {
+      useSFTPStore.setState({ folderTreeNarrowVisible: true });
       const { rerender } = render(panelAt(520));
       expect(split()).toHaveAttribute("data-layout", "side");
       await waitFor(() => expect(treeNames()).toContain("/srv/www"));
@@ -3239,6 +3370,7 @@ describe("FileManagerPanel", () => {
     });
 
     it("captions the list with the current directory and its counts only when stacked", async () => {
+      useSFTPStore.setState({ folderTreeNarrowVisible: true });
       const { rerender } = render(panelAt(280));
       expect(await screen.findByTestId("sftp-list-caption")).toHaveTextContent("sftp.folderTree.caption");
 
@@ -3248,6 +3380,7 @@ describe("FileManagerPanel", () => {
     });
 
     it("hides the tree from the path bar toggle and gives the list the whole area", async () => {
+      useSFTPStore.setState({ folderTreeNarrowVisible: true });
       render(panelAt(280));
       await screen.findByTestId("sftp-folder-tree");
 
@@ -3257,7 +3390,7 @@ describe("FileManagerPanel", () => {
       expect(screen.queryByTestId("sftp-tree-splitter")).toBeNull();
       expect(screen.queryByTestId("sftp-list-caption")).toBeNull();
       expect(screen.getByText("a.txt")).toBeInTheDocument();
-      expect(useSFTPStore.getState().folderTreeVisible).toBe(false);
+      expect(useSFTPStore.getState().folderTreeNarrowVisible).toBe(false);
     });
 
     it("resizes the tree width from the side-by-side splitter and stores the result", async () => {
@@ -3277,7 +3410,7 @@ describe("FileManagerPanel", () => {
     ] as const)(
       "keeps the %s tree size when its splitter is clicked without dragging",
       async (_, width, prop, size) => {
-        useSFTPStore.setState({ folderTreeHeight: 200 });
+        useSFTPStore.setState({ folderTreeNarrowVisible: true, folderTreeHeight: 200 });
         render(panelAt(width));
         const splitter = await screen.findByTestId("sftp-tree-splitter");
         const tree = splitter.previousElementSibling as HTMLElement;
@@ -3302,7 +3435,7 @@ describe("FileManagerPanel", () => {
     });
 
     it("resizes the tree height from the stacked splitter and stores the result", async () => {
-      useSFTPStore.setState({ folderTreeHeight: 200 });
+      useSFTPStore.setState({ folderTreeNarrowVisible: true, folderTreeHeight: 200 });
       render(panelAt(280));
       const splitter = await screen.findByTestId("sftp-tree-splitter");
 
@@ -3314,6 +3447,7 @@ describe("FileManagerPanel", () => {
     });
 
     it("switches the arrangement the moment a panel drag crosses 440px, before the width is committed", async () => {
+      useSFTPStore.setState({ folderTreeNarrowVisible: true });
       const onWidthChange = vi.fn();
       const { container } = render(
         <FileManagerPanel tabId="tab1" sessionId="s1" isOpen width={280} onWidthChange={onWidthChange} />
@@ -3349,7 +3483,7 @@ describe("FileManagerPanel", () => {
     const item = (name: string) => within(screen.getByRole("tree")).getByRole("treeitem", { name });
 
     it("exposes a tree whose items report expansion and the current directory as selected", async () => {
-      render(<FileManagerPanel tabId="tab1" sessionId="s1" isOpen width={280} onWidthChange={vi.fn()} />);
+      render(<FileManagerPanel tabId="tab1" sessionId="s1" isOpen width={520} onWidthChange={vi.fn()} />);
 
       await waitFor(() => expect(item("app")).toHaveAttribute("aria-selected", "true"));
       expect(item("srv")).toHaveAttribute("aria-expanded", "true");
@@ -3365,7 +3499,7 @@ describe("FileManagerPanel", () => {
     });
 
     it("moves focus with up/down and expands, enters, collapses and climbs with right/left", async () => {
-      render(<FileManagerPanel tabId="tab1" sessionId="s1" isOpen width={280} onWidthChange={vi.fn()} />);
+      render(<FileManagerPanel tabId="tab1" sessionId="s1" isOpen width={520} onWidthChange={vi.fn()} />);
       await waitFor(() => expect(item("www")).toBeInTheDocument());
       act(() => item("app").focus());
 
@@ -3393,7 +3527,7 @@ describe("FileManagerPanel", () => {
     });
 
     it("switches the current directory with Enter on the focused item", async () => {
-      render(<FileManagerPanel tabId="tab1" sessionId="s1" isOpen width={280} onWidthChange={vi.fn()} />);
+      render(<FileManagerPanel tabId="tab1" sessionId="s1" isOpen width={520} onWidthChange={vi.fn()} />);
       await waitFor(() => expect(item("etc")).toBeInTheDocument());
       act(() => item("etc").focus());
 
@@ -3419,7 +3553,7 @@ describe("FileManagerPanel", () => {
     });
 
     async function renderReady() {
-      render(<FileManagerPanel tabId="tab1" sessionId="s1" isOpen width={280} onWidthChange={vi.fn()} />);
+      render(<FileManagerPanel tabId="tab1" sessionId="s1" isOpen width={520} onWidthChange={vi.fn()} />);
       await screen.findByText("a.txt");
       await waitFor(() => expect(treeRow("/srv/www")).toBeInTheDocument());
     }
@@ -3525,7 +3659,7 @@ describe("FileManagerPanel", () => {
     });
 
     async function openTreeMenu(path: string) {
-      render(<FileManagerPanel tabId="tab1" sessionId="s1" isOpen width={280} onWidthChange={vi.fn()} />);
+      render(<FileManagerPanel tabId="tab1" sessionId="s1" isOpen width={520} onWidthChange={vi.fn()} />);
       await screen.findByText("a.txt");
       await waitFor(() => expect(treeRow(path)).toBeInTheDocument());
       return () => fireEvent.contextMenu(treeRow(path), { clientX: 24, clientY: 24 });

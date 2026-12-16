@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { createPortal } from "react-dom";
 import {
   AppWindow,
+  ArrowLeftRight,
   ChevronRight,
   Clipboard,
   Copy,
@@ -27,6 +28,7 @@ import { type CtxMenuState } from "./types";
 
 interface FloatingMenuProps {
   canPaste: boolean;
+  canOpenTransfer?: boolean;
   ctx: CtxMenuState;
   externalEditors?: ExternalEditEditor[];
   defaultEditorId?: string;
@@ -37,6 +39,7 @@ interface FloatingMenuProps {
 
 export function FloatingMenu({
   canPaste,
+  canOpenTransfer = false,
   ctx,
   externalEditors = [],
   defaultEditorId,
@@ -283,6 +286,12 @@ export function FloatingMenu({
             {item("newFolder", <FolderPlus />, t("sftp.newFolder"))}
             {item("newFile", <FilePlus />, t("sftp.menu.newFile"))}
             {item("paste", <Clipboard />, t("sftp.menu.paste"), { disabled: !canPaste })}
+            {canOpenTransfer && (
+              <>
+                {separator}
+                {item("openTransfer", <ArrowLeftRight />, t("transfer.entry.openCurrentDir"))}
+              </>
+            )}
             {item("copyCurrentPath", <Copy />, t("sftp.menu.copyCurrentPath"))}
           </>
         )}

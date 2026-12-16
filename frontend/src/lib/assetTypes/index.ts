@@ -48,4 +48,5 @@ export type {
   DetailSubtitleProps,
   PolicyDefinition,
   PolicyFieldDef,
+  TransferSourceKind,
 } from "./types";

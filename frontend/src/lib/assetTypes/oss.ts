@@ -21,6 +21,7 @@ registerAssetType({
   canConnect: true,
   canConnectInNewTab: false,
   connectAction: "query",
+  transferSourceKind: "oss",
   DetailInfoCard: OSSDetailInfoCard,
   ConfigSection: OSSConfigSection,
   testable: true,

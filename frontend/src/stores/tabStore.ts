@@ -4,7 +4,7 @@ import { useSettingsUiStore, type SettingsTab } from "./settingsUiStore";
 
 // === Tab Types ===
 
-export type TabType = "terminal" | "ai" | "query" | "page" | "info" | "editor";
+export type TabType = "terminal" | "ai" | "query" | "page" | "info" | "editor" | "transfer";
 
 export interface TerminalTabMeta {
   type: "terminal";
@@ -61,7 +61,27 @@ export interface EditorTabMeta {
   remotePath: string;
 }
 
-export type TabMeta = TerminalTabMeta | AITabMeta | QueryTabMeta | PageTabMeta | InfoTabMeta | EditorTabMeta;
+/** 文件传输标签页的一侧来源。 */
+export type TransferSource =
+  | { kind: "local" }
+  | { kind: "ssh"; assetId: number; assetName: string }
+  | { kind: "oss"; assetId: number; assetName: string }
+  | { kind: "empty" };
+
+export interface TransferSideMeta {
+  source: TransferSource;
+  dir: string;
+}
+
+/** 文件传输标签页元数据：持久化左右两侧来源与当前目录。 */
+export interface TransferTabMeta {
+  type: "transfer";
+  left: TransferSideMeta;
+  right: TransferSideMeta;
+}
+
+export type TabMeta =
+  TerminalTabMeta | AITabMeta | QueryTabMeta | PageTabMeta | InfoTabMeta | EditorTabMeta | TransferTabMeta;
 
 export interface Tab {
   id: string;
@@ -162,7 +182,7 @@ interface TabStoreState {
   /** 关闭会断开会话 / 中断传输时先挂起的动作，由 TabCloseConfirmHost 弹出确认。 */
   closeConfirm: PendingCloseConfirm | null;
 
-  openTab: (tab: Tab, activate?: boolean) => void;
+  openTab: (tab: Tab, activate?: boolean, insertAfterId?: string) => void;
   closeTab: (id: string) => void;
   /** 用户已经就未保存改动做出决定后，跳过确认直接关闭。 */
   forceCloseTab: (id: string) => void;
@@ -189,17 +209,30 @@ export const useTabStore = create<TabStoreState>((set, get) => ({
   restoredTabIds: [],
   closeConfirm: null,
 
-  openTab: (tab, activate = true) => {
+  openTab: (tab, activate = true, insertAfterId) => {
     const { tabs } = get();
     const existing = tabs.find((t) => t.id === tab.id);
     if (existing) {
       if (activate) set({ activeTabId: tab.id });
       return;
     }
-    set((s) => ({
-      tabs: [...s.tabs, tab],
-      activeTabId: activate ? tab.id : s.activeTabId,
-    }));
+    set((s) => {
+      const nextTabs = [...s.tabs];
+      if (insertAfterId) {
+        const anchorIdx = nextTabs.findIndex((t) => t.id === insertAfterId);
+        if (anchorIdx !== -1) {
+          nextTabs.splice(anchorIdx + 1, 0, tab);
+        } else {
+          nextTabs.push(tab);
+        }
+      } else {
+        nextTabs.push(tab);
+      }
+      return {
+        tabs: nextTabs,
+        activeTabId: activate ? tab.id : s.activeTabId,
+      };
+    });
     // Record recently opened asset (terminal/query/page carry assetId; info uses targetId for assets)
     const { meta } = tab;
     let assetId = 0;

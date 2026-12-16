@@ -9,7 +9,7 @@ import {
   staleRevealLayers,
   type SftpTreeNode,
 } from "@/lib/sftpDirTree";
-import { useSFTPStore } from "@/stores/sftpStore";
+import { selectFolderTreeVisible, useSFTPStore } from "@/stores/sftpStore";
 import { normalizeRemotePath } from "./utils";
 import { errorMessage } from "@/lib/errorMessage";
 
@@ -24,11 +24,11 @@ function loadedNode(entries: sftp_svc.FileEntry[]): SftpTreeNode {
   return { entries, loaded: true, loading: false, error: null };
 }
 
-export function useFileManagerDirectory(tabId: string, sessionId: string) {
+export function useFileManagerDirectory(tabId: string, sessionId: string, sideBySide: boolean) {
   const storedPath = useSFTPStore((s) => s.fileManagerPaths[tabId]);
   const currentPath = storedPath || "/";
   const setCurrentPath = useSFTPStore((s) => s.setFileManagerPath);
-  const folderTreeVisible = useSFTPStore((s) => s.folderTreeVisible);
+  const folderTreeVisible = useSFTPStore(selectFolderTreeVisible(sideBySide));
   const [pathInput, setPathInput] = useState(currentPath);
   // 每个目录一份条目缓存:根层由 loadDir 写入,子层由 fetchLayer 懒填。
   const [tree, setTree] = useState<Record<string, SftpTreeNode>>({});

@@ -16,11 +16,18 @@ import { OSSBrowserPanel } from "../OSSBrowserPanel";
 import { useTabStore } from "@/stores/tabStore";
 import { useOssBrowserStore } from "@/stores/ossBrowserStore";
 import { useAssetStore } from "@/stores/assetStore";
+import { openTransferTab } from "@/stores/transferStore";
 import { toast } from "sonner";
+
+vi.mock("@/stores/transferStore", async () => {
+  const actual = await vi.importActual<typeof import("@/stores/transferStore")>("@/stores/transferStore");
+  return { ...actual, openTransferTab: vi.fn() };
+});
 
 const TAB = "query-7";
 
 beforeEach(() => {
+  vi.mocked(openTransferTab).mockClear();
   vi.mocked(OSSListBuckets).mockReset();
   vi.mocked(OSSListObjects).mockReset();
   vi.mocked(OSSDownloadFolder).mockReset();
@@ -240,6 +247,69 @@ describe("OSSBrowserPanel", () => {
     const testId = viewMode === "grid" ? "oss-grid-download-docs/sub/" : "oss-download-docs/sub/";
     fireEvent.click(await screen.findByTestId(testId));
     await waitFor(() => expect(OSSDownloadFolder).toHaveBeenCalledWith(7, "b1", "docs/sub/"));
+  });
+
+  it("opens the current bucket and prefix in file transfer", async () => {
+    vi.mocked(OSSListBuckets).mockResolvedValue([{ name: "b1", creationDate: 0 }] as never);
+    render(<OSSBrowserPanel tabId={TAB} />);
+    await screen.findByTestId("oss-bucket-b1");
+    useOssBrowserStore.setState(
+      (s) =>
+        ({
+          tabs: {
+            ...s.tabs,
+            [TAB]: {
+              ...s.tabs[TAB],
+              currentBucket: "b1",
+              currentPrefix: "docs/",
+              listing: { objects: [], prefixes: [], truncated: false, cursor: "" },
+            },
+          },
+        }) as never
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: "transfer.entry.open" }));
+
+    expect(openTransferTab).toHaveBeenCalledWith({
+      assetId: 7,
+      assetName: "b",
+      assetType: "oss",
+      dir: "/b1/docs",
+    });
+  });
+
+  it("opens the bucket list root in file transfer when no bucket is selected", async () => {
+    vi.mocked(OSSListBuckets).mockResolvedValue([{ name: "b1", creationDate: 0 }] as never);
+    render(<OSSBrowserPanel tabId={TAB} />);
+    await screen.findByTestId("oss-bucket-b1");
+
+    fireEvent.click(await screen.findByRole("button", { name: "transfer.entry.open" }));
+
+    expect(openTransferTab).toHaveBeenCalledWith({
+      assetId: 7,
+      assetName: "b",
+      assetType: "oss",
+      dir: "/",
+    });
+  });
+
+  it("hides the file transfer entry when the asset type lacks transfer capability", async () => {
+    useTabStore.setState({
+      tabs: [
+        {
+          id: TAB,
+          type: "query",
+          label: "b",
+          meta: { type: "query", assetId: 7, assetName: "b", assetIcon: "", assetType: "redis" as never },
+        },
+      ],
+      activeTabId: TAB,
+    });
+    vi.mocked(OSSListBuckets).mockResolvedValue([{ name: "b1", creationDate: 0 }] as never);
+    render(<OSSBrowserPanel tabId={TAB} />);
+    await screen.findByTestId("oss-bucket-b1");
+
+    expect(screen.queryByRole("button", { name: "transfer.entry.open" })).not.toBeInTheDocument();
   });
 
   it("opens an in-app dialog and creates a folder", async () => {

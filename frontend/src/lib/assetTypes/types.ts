@@ -42,6 +42,9 @@ export interface PolicyDefinition {
 /** 语义分组（资产类型选择器展示用）。 */
 export type AssetTypeCategory = "servers" | "databases" | "middleware" | "custom" | "extension";
 
+/** 文件传输来源种类（缺省 = 不可作为文件传输来源）。 */
+export type TransferSourceKind = "ssh" | "oss";
+
 export interface AssetTypeDefinition {
   type: string;
   icon: ComponentType<{ className?: string; style?: React.CSSProperties }>;
@@ -64,6 +67,8 @@ export interface AssetTypeDefinition {
   labelNs?: string;
   /** 是否在右键菜单暴露 SFTP 文件管理动作(替代 AssetTree 的 `asset.Type === "ssh"` 特例);缺省 = 不暴露。 */
   canOpenFileManager?: boolean;
+  /** 可作为文件传输标签页来源的种类（ssh / oss）；缺省 = 不可作为文件传输来源。 */
+  transferSourceKind?: TransferSourceKind;
   /** 内置类型注册的是 `lazy` 组件（不进主包），渲染处要包 `Suspense`（见 AssetTypeSectionSuspense）。 */
   DetailInfoCard: ComponentType<DetailInfoCardProps>;
   /** 详情页头部资产名下方的副标题;缺省 = 大写的 asset.Type。可能是 `lazy` 组件(渲染处包 Suspense)。 */

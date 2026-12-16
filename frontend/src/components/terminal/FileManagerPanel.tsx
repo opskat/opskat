@@ -43,8 +43,12 @@ import {
   useExternalEditStore,
 } from "@/stores/externalEditStore";
 import { useShallow } from "zustand/shallow";
-import { useSFTPStore } from "@/stores/sftpStore";
-import { findEditorTabId, openRemoteFileEditorTab, openSettingsTab, useTabStore } from "@/stores/tabStore";
+import { useAssetStore } from "@/stores/assetStore";
+import { selectFolderTreeVisible, useSFTPStore } from "@/stores/sftpStore";
+import { openTransferTab } from "@/stores/transferStore";
+import { getAssetType } from "@/lib/assetTypes";
+import { filterAvailableExternalEditors, openRemoteBuiltInEditor } from "@/lib/remoteFileEditor";
+import { findEditorTabId, openSettingsTab, useTabStore } from "@/stores/tabStore";
 import { ExternalEditCompareWorkbench } from "./external-edit/CompareWorkbench";
 import { ExternalEditMergeWorkbench } from "./external-edit/MergeWorkbench";
 import { ExternalEditPendingDialog, type ExternalEditPendingItem } from "./external-edit/PendingDialog";
@@ -141,6 +145,10 @@ export function FileManagerPanel({
 }: FileManagerPanelProps) {
   const { t } = useTranslation();
   const continueEditLabel = t("externalEdit.actions.continueEdit");
+  // 面板拖宽时 width 要到松手才提交(拖动中只改 DOM,不重渲染面板),目录树的排列与开合却要在跨过
+  // 阈值的那一刻就换:拖动中另记一份排列,它只在跨过阈值时变化,不会每帧重渲染整个面板。
+  const [resizingSideBySide, setResizingSideBySide] = useState<boolean | null>(null);
+  const sideBySide = resizingSideBySide ?? isSideBySidePanel(width);
   const {
     currentPath,
     currentPathRef,
@@ -159,7 +167,7 @@ export function FileManagerPanel({
     storedPath,
     toggleExpand,
     toggleFolderExpand,
-  } = useFileManagerDirectory(tabId, sessionId);
+  } = useFileManagerDirectory(tabId, sessionId, sideBySide);
 
   const {
     directoryFollowMode,
@@ -195,12 +203,14 @@ export function FileManagerPanel({
   const [externalEditorSettings, setExternalEditorSettings] = useState<ExternalEditSettings | null>(null);
   const editorSettingsReqRef = useRef(0);
 
-  const folderTreeVisible = useSFTPStore((s) => s.folderTreeVisible);
+  const folderTreeVisible = useSFTPStore(selectFolderTreeVisible(sideBySide));
   const toggleFolderTree = useSFTPStore((s) => s.toggleFolderTree);
   const startUploadFile = useSFTPStore((s) => s.startUploadFile);
   const startDownload = useSFTPStore((s) => s.startDownload);
   const startDownloadDir = useSFTPStore((s) => s.startDownloadDir);
   const tabTransfers = useSFTPStore(useShallow((s) => s.getTabTransfers(tabId)));
+  const transferAsset = useAssetStore((s) => (assetId ? s.assets.find((a) => a.ID === assetId) : undefined));
+  const canOpenTransfer = !!transferAsset && !!getAssetType(transferAsset.Type)?.transferSourceKind;
   const allExternalSessions = useExternalEditStore((s) => s.sessions);
   const pendingConflict = useExternalEditStore((s) => s.pendingConflict);
   const dismissCompare = useExternalEditStore((s) => s.dismissCompare);
@@ -323,9 +333,6 @@ export function FileManagerPanel({
     panelRef,
     uploadLocalPaths,
   });
-  // 面板拖宽时 width 要到松手才提交(拖动中只改 DOM,不重渲染面板),目录树的排列却要在跨过
-  // 阈值的那一刻就换:拖动中另记一份排列,它只在跨过阈值时变化,不会每帧重渲染整个面板。
-  const [resizingSideBySide, setResizingSideBySide] = useState<boolean | null>(null);
   const handleLiveWidth = useCallback(
     (liveWidth: number | null) => setResizingSideBySide(liveWidth === null ? null : isSideBySidePanel(liveWidth)),
     []
@@ -607,7 +614,7 @@ export function FileManagerPanel({
   );
 
   const availableExternalEditors = useMemo(
-    () => (externalEditorSettings?.editors || []).filter((editor) => editor.available && editor.id !== builtInEditorID),
+    () => filterAvailableExternalEditors(externalEditorSettings),
     [externalEditorSettings]
   );
 
@@ -619,14 +626,7 @@ export function FileManagerPanel({
         return;
       }
       try {
-        await openRemoteFileEditorTab({
-          assetId,
-          remotePath,
-          createSession: async () => {
-            const session = await openExternalEdit({ assetId, sessionId, remotePath, editorId: builtInEditorID });
-            return { sessionId: session.id, assetName: session.assetName };
-          },
-        });
+        await openRemoteBuiltInEditor({ assetId, sessionId, remotePath });
       } catch (error) {
         setBuiltInBlock({ remotePath, reasonKey: builtInOpenReasonKey(error) });
       }
@@ -979,11 +979,22 @@ export function FileManagerPanel({
         case "refresh":
           void refreshTree();
           break;
+        case "openTransfer":
+          if (transferAsset) {
+            openTransferTab({
+              assetId: transferAsset.ID,
+              assetName: transferAsset.Name,
+              assetType: transferAsset.Type,
+              dir: currentPathRef.current,
+            });
+          }
+          break;
       }
     },
     [
       ctxMenu,
       currentPathRef,
+      transferAsset,
       copyFilePaths,
       copyOrCut,
       entryByPath,
@@ -1110,7 +1121,7 @@ export function FileManagerPanel({
               onRefresh={() => void refreshTree()}
               onSyncPanelFromTerminal={() => void handleSyncPanelFromTerminal()}
               onSyncTerminalToPath={() => void handleSyncTerminalToCurrentPath()}
-              onToggleFolderTree={toggleFolderTree}
+              onToggleFolderTree={() => toggleFolderTree(sideBySide)}
               paneConnected={paneConnected}
               pathInput={pathInput}
             />
@@ -1137,7 +1148,7 @@ export function FileManagerPanel({
 
             <FileManagerSplit
               panelWidth={width}
-              sideBySide={resizingSideBySide ?? isSideBySidePanel(width)}
+              sideBySide={sideBySide}
               caption={
                 <div
                   className="shrink-0 truncate px-2 py-1 text-[11px] font-medium text-muted-foreground"
@@ -1272,6 +1283,7 @@ export function FileManagerPanel({
         <FloatingMenu
           key={`${ctxMenu.x}:${ctxMenu.y}:${ctxMenu.entry?.name ?? ""}`}
           canPaste={!!clipboard?.items.length}
+          canOpenTransfer={canOpenTransfer}
           ctx={ctxMenu}
           externalEditors={availableExternalEditors}
           defaultEditorId={externalEditorSettings?.defaultEditorId}

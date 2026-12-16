@@ -2,12 +2,15 @@ import type React from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
-import { Trash2 } from "lucide-react";
+import { ArrowLeftRight, Trash2 } from "lucide-react";
 import { useResizeHandle, ConfirmDialog, Button } from "@opskat/ui";
 import { useTabStore, type QueryTabMeta } from "@/stores/tabStore";
 import { useOssBrowserStore } from "@/stores/ossBrowserStore";
 import { useOssTransferStore, type ResolveKeys } from "@/stores/ossTransferStore";
 import { useAssetStore } from "@/stores/assetStore";
+import { openTransferTab } from "@/stores/transferStore";
+import { getAssetType } from "@/lib/assetTypes";
+import { formatOssTransferPath } from "@/components/transfer/providers/ossProvider";
 import { flattenPrefixTree } from "@/lib/ossPrefixTree";
 import { formatBytes } from "@/lib/formatBytes";
 import { notifySuccess } from "@/lib/notify";
@@ -68,7 +71,11 @@ export function OSSBrowserPanel({ tabId }: OSSBrowserPanelProps) {
 
   const fail = useCallback((e: unknown) => toast.error(`${t("oss.browser.loadFailed")}: ${errorMessage(e)}`), [t]);
 
-  const assetConfig = useAssetStore((s) => s.assets.find((a) => a.ID === assetId)?.Config);
+  const asset = useAssetStore((s) => s.assets.find((a) => a.ID === assetId));
+  const assetConfig = asset?.Config;
+  const transferAssetType = meta?.assetType ?? asset?.Type;
+  const transferAssetName = meta?.assetName ?? asset?.Name ?? "";
+  const canOpenTransfer = !!transferAssetType && !!getAssetType(transferAssetType)?.transferSourceKind;
   const defaultBucket = useMemo(() => parseOSSConfig(assetConfig ?? "").bucket, [assetConfig]);
 
   // The failure is kept in the tab state and shown in the sidebar, so no toast here.
@@ -207,6 +214,12 @@ export function OSSBrowserPanel({ tabId }: OSSBrowserPanelProps) {
     return <div className="p-3 text-xs text-destructive">{t("oss.browser.missingAsset")}</div>;
   }
 
+  const handleOpenTransfer = () => {
+    const bucket = state?.currentBucket ?? "";
+    const dir = bucket ? formatOssTransferPath(bucket, state?.currentPrefix ?? "") : "/";
+    openTransferTab({ assetId, assetName: transferAssetName, assetType: transferAssetType, dir });
+  };
+
   const selectionCount = state?.selection.size ?? 0;
   const confirmBody =
     selectionCount === 1
@@ -240,18 +253,35 @@ export function OSSBrowserPanel({ tabId }: OSSBrowserPanelProps) {
           className="relative flex min-w-0 flex-1 flex-col"
           style={{ "--wails-drop-target": state?.currentBucket ? "drop" : undefined } as React.CSSProperties}
         >
+          {canOpenTransfer && (
+            <div className="flex items-center justify-end gap-1 border-b px-3 py-1.5">
+              <Button
+                size="sm"
+                variant="outline"
+                className="shrink-0"
+                onClick={handleOpenTransfer}
+                title={t("transfer.entry.open")}
+                aria-label={t("transfer.entry.open")}
+                data-testid="oss-open-transfer"
+              >
+                <ArrowLeftRight className="size-3" /> {t("transfer.entry.open")}
+              </Button>
+            </div>
+          )}
           {state?.currentBucket ? (
             <>
-              <OSSBreadcrumb
-                bucket={state.currentBucket}
-                prefix={state.currentPrefix}
-                onNavigate={onNavigate}
-                onRefresh={() => void refresh(tabId).catch(fail)}
-                onUpload={onUpload}
-                onNewFolder={() => setNewFolderOpen(true)}
-                viewMode={state.viewMode}
-                onViewModeChange={(m) => setViewMode(tabId, m)}
-              />
+              <div className="border-b [&>div]:border-b-0">
+                <OSSBreadcrumb
+                  bucket={state.currentBucket}
+                  prefix={state.currentPrefix}
+                  onNavigate={onNavigate}
+                  onRefresh={() => void refresh(tabId).catch(fail)}
+                  onUpload={onUpload}
+                  onNewFolder={() => setNewFolderOpen(true)}
+                  viewMode={state.viewMode}
+                  onViewModeChange={(m) => setViewMode(tabId, m)}
+                />
+              </div>
               {selectionCount > 0 && state.viewMode === "list" && (
                 <div
                   className="flex items-center gap-2 border-b bg-muted/20 px-3 py-1 text-xs"

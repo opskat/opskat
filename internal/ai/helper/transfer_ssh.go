@@ -152,6 +152,11 @@ func appendSFTPInfo(
 	return "", nil
 }
 
+// WalkSFTP 递归展开 dir 下的文件（供跨来源传输复用），跳过符号链接并计入 res.SkippedSymlinks。
+func WalkSFTP(client *sftp.Client, dir, base string, res *ListResult) error {
+	return walkSFTP(client, dir, base, res)
+}
+
 // walkSFTP 递归展开 dir。ReadDir 是 lstat 语义，符号链接不会被下钻。
 // 排序是为了让展开顺序稳定——审批对话框里的条目顺序不该随服务端目录序抖动。
 func walkSFTP(client *sftp.Client, dir, base string, res *ListResult) error {

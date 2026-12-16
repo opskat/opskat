@@ -2891,7 +2891,7 @@
     },
     "permission": {
       "title": "权限与属主",
-      "matrix": "Linux 权限矩阵",
+      "matrix": "权限矩阵",
       "read": "读",
       "write": "写",
       "execute": "执行",
@@ -4740,5 +4740,144 @@
     "skip": "跳过",
     "title": "目标位置已有同名项",
     "unknown": "—"
+  },
+  "transfer": {
+    "entry": {
+      "open": "文件传输",
+      "openCurrentDir": "在文件传输中打开此目录"
+    },
+    "source": {
+      "local": "本机",
+      "unselected": "请选择来源",
+      "selectPrompt": "选择要浏览的来源",
+      "groupLocal": "本机",
+      "groupSSH": "SSH 主机",
+      "groupOSS": "对象存储",
+      "inUseOnOtherSide": "另一侧在用",
+      "connectedTerminal": "终端已连接",
+      "noAssets": "暂无可用资产"
+    },
+    "connection": {
+      "reused": "复用终端连接",
+      "standalone": "独立连接",
+      "oss": "对象存储",
+      "connecting": "正在连接…",
+      "disconnected": "连接已断开",
+      "failed": "连接失败",
+      "reconnect": "重新连接"
+    },
+    "toolbar": {
+      "toggleTree": "切换目录树",
+      "parentDir": "上一级",
+      "homeDir": "主目录",
+      "newFolder": "新建文件夹",
+      "refresh": "刷新",
+      "pathPlaceholder": "输入路径后回车跳转"
+    },
+    "columns": {
+      "name": "名称",
+      "size": "大小",
+      "modTime": "修改时间",
+      "localType": "类型",
+      "sshPerm": "权限",
+      "ossStorageClass": "存储类型",
+      "folderType": "文件夹",
+      "fileType": "文件"
+    },
+    "status": {
+      "activeSide": "当前侧",
+      "itemCount": "{{count}} 项",
+      "selectedCount": "已选 {{count}} 项",
+      "emptyDir": "此目录为空",
+      "loading": "正在加载…",
+      "loadMore": "加载更多",
+      "retry": "重试",
+      "fallbackAncestor": "目录不存在，已回到 {{path}}"
+    },
+    "tree": {
+      "title": "目录",
+      "root": "根目录",
+      "buckets": "存储桶",
+      "drives": "磁盘",
+      "empty": "无子目录",
+      "loadFailed": "加载失败"
+    },
+    "menu": {
+      "uploadTo": "上传到 {{target}}",
+      "downloadTo": "下载到 {{target}}",
+      "copyTo": "复制到 {{target}}",
+      "open": "打开",
+      "openDefault": "用默认程序打开",
+      "edit": "编辑",
+      "copy": "复制",
+      "cut": "剪切",
+      "paste": "粘贴",
+      "rename": "重命名",
+      "newFolder": "新建文件夹",
+      "newFile": "新建文件",
+      "reveal": "在访达/资源管理器中显示",
+      "copyPath": "复制路径",
+      "copyLink": "复制链接",
+      "permission": "权限",
+      "properties": "属性",
+      "moveToTrash": "移到废纸篓",
+      "delete": "删除",
+      "refresh": "刷新"
+    },
+    "confirm": {
+      "switchSourceTitle": "切换来源",
+      "switchSourceDesc": "当前侧有正在进行的传输，切换来源将取消这些传输。确定继续吗？",
+      "switchSourceConfirm": "取消传输并切换",
+      "trashTitle": "移到废纸篓",
+      "trashSingle": "将「{{name}}」移到废纸篓？可以在废纸篓中找回。",
+      "trashMultiple": "将 {{count}} 项移到废纸篓？可以在废纸篓中找回。",
+      "trashConfirm": "移到废纸篓",
+      "deleteTitle": "永久删除",
+      "deleteSSHDesc": "将永久删除 {{count}} 项。服务器没有回收站，此操作无法恢复。",
+      "deleteSSHSingle": "将永久删除「{{name}}」。服务器没有回收站，此操作无法恢复。",
+      "deleteOSSDesc": "将永久删除 {{count}} 项。对象存储没有回收站，此操作无法恢复。",
+      "deleteOSSSingle": "将永久删除「{{name}}」。对象存储没有回收站，此操作无法恢复。",
+      "deleteConfirm": "删除"
+    },
+    "inline": {
+      "folderPlaceholder": "输入文件夹名称",
+      "filePlaceholder": "输入文件名称"
+    },
+    "toast": {
+      "pathCopied": "已复制路径",
+      "linkCopied": "已复制链接",
+      "trashed": "已移到废纸篓",
+      "deleted": "已删除",
+      "pasted": "粘贴完成",
+      "renamed": "已重命名",
+      "created": "已创建"
+    },
+    "error": {
+      "nameExists": "「{{name}}」已存在",
+      "trashItemFailed": "无法移到废纸篓「{{name}}」：{{error}}",
+      "deleteItemFailed": "删除失败「{{name}}」：{{error}}",
+      "sideNotConnected": "来源未连接或已断开，请先重新连接后再传输",
+      "targetNotWritable": "当前位置不能作为传输目标（对象存储请先进入一个存储桶）"
+    },
+    "drag": {
+      "upload": "上传 {{count}} 项到 {{target}}",
+      "download": "下载 {{count}} 项到 {{target}}",
+      "copy": "复制 {{count}} 项到 {{target}}",
+      "move": "移动 {{count}} 项到 {{target}}"
+    },
+    "queue": {
+      "title": "传输队列",
+      "summary": "进行中 {{active}} · 已完成 {{done}}",
+      "errorCount": "失败 {{count}}",
+      "clearCompleted": "清除已结束",
+      "empty": "把文件拖到另一侧、右键「上传/下载/复制到…」或跨侧粘贴，传输进度会显示在这里。",
+      "viaLocal": "经本机中转",
+      "moveTag": "移动",
+      "cancel": "取消",
+      "retry": "重试",
+      "remove": "移除",
+      "skippedSymlinks": "已跳过 {{count}} 个符号链接：{{paths}}",
+      "partialFailed": "{{count}} 项传输失败：{{detail}}"
+    }
   }
 }

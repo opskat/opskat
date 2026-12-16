@@ -39,6 +39,21 @@ type sharedClient struct {
 	closed          bool
 	stopKeepalive   func()
 	agentForwarding bool
+	doneOnce        sync.Once
+	doneCh          chan struct{}
+}
+
+func (sc *sharedClient) waitDone() <-chan struct{} {
+	sc.doneOnce.Do(func() {
+		sc.doneCh = make(chan struct{})
+		go func() {
+			if sc.client != nil {
+				_ = sc.client.Wait()
+			}
+			close(sc.doneCh)
+		}()
+	})
+	return sc.doneCh
 }
 
 func newSharedClient(client *ssh.Client, closers []io.Closer, keepAliveSeconds int) *sharedClient {
@@ -55,6 +70,16 @@ func (sc *sharedClient) acquire() {
 	sc.mu.Lock()
 	sc.refCount++
 	sc.mu.Unlock()
+}
+
+func (sc *sharedClient) tryAcquire() bool {
+	sc.mu.Lock()
+	defer sc.mu.Unlock()
+	if sc.closed {
+		return false
+	}
+	sc.refCount++
+	return true
 }
 
 func (sc *sharedClient) release() {
@@ -119,6 +144,7 @@ type Session struct {
 	mu             sync.Mutex // guards closed only; never held across network I/O
 	writeMu        sync.Mutex // serializes stdin writes; Close does not take it
 	closed         bool
+	closedCh       chan struct{}
 	onData         func(data []byte)      // 终端输出回调
 	onClosed       func(sessionID string) // 会话关闭回调
 	onSync         func(sessionID string, state DirectorySyncState)
@@ -209,7 +235,11 @@ func (s *Session) Close() {
 		return
 	}
 	s.closed = true
+	closedCh := s.closedCh
 	s.mu.Unlock()
+	if closedCh != nil {
+		close(closedCh)
+	}
 	if s.session != nil {
 		s.closeChannel()
 	}
@@ -477,12 +507,15 @@ func (m *Manager) ConnectClient(cfg ConnectConfig) (string, error) {
 	}
 	shared := newSharedClient(client, extraClosers, cfg.KeepAliveIntervalSeconds)
 	sessionID := m.nextSessionID()
-	m.sessions.Store(sessionID, &Session{
+	sess := &Session{
 		ID:       sessionID,
 		AssetID:  cfg.AssetID,
 		shared:   shared,
+		closedCh: make(chan struct{}),
 		onClosed: cfg.OnClosed,
-	})
+	}
+	m.sessions.Store(sessionID, sess)
+	go m.watchSFTPSessionDisconnect(sess)
 	return sessionID, nil
 }
 
@@ -641,6 +674,48 @@ func (m *Manager) NewSessionFrom(existingSessionID string, cols, rows int,
 	go m.dispatchStartupCommand(sess)
 
 	return sess.ID, nil
+}
+
+// NewSFTPSessionFrom 在已有会话的共享连接上注册一个无 PTY、只走 SFTP 的会话。
+// 与 NewSessionFrom 一样先 acquire 共享连接引用，因此关闭原会话不会断开底层连接；
+// 返回的会话 ID 可直接交给 SFTP 服务使用，关闭时走普通 Disconnect 释放引用。
+func (m *Manager) NewSFTPSessionFrom(existingSessionID string, onClosed func(string)) (string, error) {
+	existing, ok := m.GetSession(existingSessionID)
+	if !ok {
+		return "", fmt.Errorf("会话不存在: %s", existingSessionID)
+	}
+	if existing.IsClosed() {
+		return "", fmt.Errorf("会话已关闭: %s", existingSessionID)
+	}
+
+	if existing.shared == nil || !existing.shared.tryAcquire() {
+		return "", fmt.Errorf("会话已关闭: %s", existingSessionID)
+	}
+	sessionID := m.nextSessionID()
+	sess := &Session{
+		ID:       sessionID,
+		AssetID:  existing.AssetID,
+		shared:   existing.shared,
+		closedCh: make(chan struct{}),
+		onClosed: onClosed,
+	}
+	m.sessions.Store(sessionID, sess)
+	go m.watchSFTPSessionDisconnect(sess)
+	return sessionID, nil
+}
+
+// watchSFTPSessionDisconnect 监听底层 SSH 连接断开，使无 PTY 的 SFTP 会话也能及时关闭并触发 onClosed。
+func (m *Manager) watchSFTPSessionDisconnect(sess *Session) {
+	if sess.shared == nil || sess.shared.client == nil {
+		return
+	}
+	select {
+	case <-sess.closedCh:
+		return
+	case <-sess.shared.waitDone():
+		sess.Close()
+		m.sessions.Delete(sess.ID)
+	}
 }
 
 // dial 建立到目标的网络连接，支持代理和跳板机链
@@ -1230,6 +1305,30 @@ func (m *Manager) ListActiveSessionIDsByAsset(assetID int64) []string {
 	})
 	sort.Strings(ids)
 	return ids
+}
+
+// FindInteractiveSessionByAsset 返回指定资产一个已连接、未关闭的交互终端会话 ID。
+// SFTP-only（非交互式）会话与已关闭会话不参与复用。
+func (m *Manager) FindInteractiveSessionByAsset(assetID int64) (string, bool) {
+	if assetID <= 0 {
+		return "", false
+	}
+	ids := make([]string, 0, 4)
+	m.sessions.Range(func(key, value any) bool {
+		sess, ok := value.(*Session)
+		if !ok || sess == nil || sess.AssetID != assetID || !sess.interactive || sess.IsClosed() {
+			return true
+		}
+		if id, ok := key.(string); ok && id != "" {
+			ids = append(ids, id)
+		}
+		return true
+	})
+	if len(ids) == 0 {
+		return "", false
+	}
+	sort.Strings(ids)
+	return ids[0], true
 }
 
 // GetSessionSyncState 获取会话目录同步状态。

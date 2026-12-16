@@ -14,6 +14,7 @@ import {
   type InfoTabMeta,
 } from "@/stores/tabStore";
 import { useSFTPStore } from "@/stores/sftpStore";
+import "@/stores/transferStore";
 import { useShortcutStore, formatBinding, type ShortcutAction } from "@/stores/shortcutStore";
 import { asset_entity } from "../../../wailsjs/go/models";
 import { ExtensionPage } from "@/extension";
@@ -56,6 +57,9 @@ const K8sClusterPage = lazy(() =>
 );
 const RemoteFileEditorTab = lazy(() =>
   import("@/components/terminal/editor/RemoteFileEditorTab").then((m) => ({ default: m.RemoteFileEditorTab }))
+);
+const TransferTabPanel = lazy(() =>
+  import("@/components/transfer/TransferTabPanel").then((m) => ({ default: m.TransferTabPanel }))
 );
 const VNCPanel = lazy(() => import("@/components/vnc/VNCPanel").then((m) => ({ default: m.VNCPanel })));
 const RDPPanel = lazy(() => import("@/components/rdp/RDPPanel").then((m) => ({ default: m.RDPPanel })));
@@ -117,6 +121,7 @@ export function MainPanel({ onEditAsset, onDeleteAsset, onConnectAsset, topBarHi
   const aiTabs = tabs.filter((tab) => tab.type === "ai");
   const queryTabs = tabs.filter((tab) => tab.type === "query");
   const editorTabs = tabs.filter((tab) => tab.type === "editor");
+  const transferTabs = tabs.filter((tab) => tab.type === "transfer");
   const remotePaneTabs = tabs.filter(
     (tab) => tab.type === "page" && REMOTE_PANE_PAGE_IDS.has((tab.meta as PageTabMeta).pageId)
   );
@@ -387,6 +392,22 @@ export function MainPanel({ onEditAsset, onDeleteAsset, onConnectAsset, topBarHi
             >
               <LazySurface>
                 <RemoteFileEditorTab meta={tab.meta as EditorTabMeta} />
+              </LazySurface>
+            </div>
+          );
+        })}
+
+        {/* Transfer tabs: display-based so both sides keep their SSH sessions, directory state and selection. */}
+        {transferTabs.map((tab) => {
+          const isActive = activeTabId === tab.id;
+          return (
+            <div
+              key={tab.id}
+              className="absolute inset-0 bg-background"
+              style={{ display: isActive ? "flex" : "none" }}
+            >
+              <LazySurface>
+                <TransferTabPanel tabId={tab.id} isActive={isActive} />
               </LazySurface>
             </div>
           );

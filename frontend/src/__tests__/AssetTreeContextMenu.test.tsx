@@ -36,12 +36,14 @@ function renderTree({
   onConnectAsset = vi.fn(),
   onReconnectAsset,
   onOpenFileManager,
+  onOpenFileTransfer,
 }: {
   onAddAsset?: (groupId?: number) => void;
   onGroupDetail?: (group: group_entity.Group) => void;
   onConnectAsset?: (asset: asset_entity.Asset) => void;
   onReconnectAsset?: (asset: asset_entity.Asset) => void;
   onOpenFileManager?: (asset: asset_entity.Asset) => void;
+  onOpenFileTransfer?: (asset: asset_entity.Asset) => void;
 } = {}) {
   return render(
     <TooltipProvider>
@@ -57,6 +59,7 @@ function renderTree({
         onReconnectAsset={onReconnectAsset}
         onSelectAsset={vi.fn()}
         onOpenFileManager={onOpenFileManager}
+        onOpenFileTransfer={onOpenFileTransfer}
       />
     </TooltipProvider>
   );
@@ -189,6 +192,48 @@ describe("AssetTree context menu", () => {
     const menu = await screen.findByRole("menu");
 
     expect(menu).toHaveTextContent("sftp.fileManager");
+  });
+
+  it("shows the file-transfer action for ssh and oss assets and invokes the handler", async () => {
+    const onOpenFileTransfer = vi.fn();
+    renderTree({ onOpenFileTransfer });
+
+    fireEvent.contextMenu(screen.getByText("Asset A"));
+    const sshMenu = await screen.findByRole("menu");
+    expect(sshMenu).toHaveTextContent("transfer.entry.open");
+    fireEvent.click(within(sshMenu).getByText("transfer.entry.open"));
+    expect(onOpenFileTransfer).toHaveBeenCalledWith(expect.objectContaining({ ID: 101, Name: "Asset A", Type: "ssh" }));
+
+    useAssetStore.setState({
+      assets: [makeAsset(202, "OSS Asset", 1, "oss")],
+      groups: [makeGroup(1, "Folder A")],
+      selectedAssetId: null,
+      collapsedGroupIds: [],
+      initialized: true,
+      loading: false,
+    });
+    fireEvent.contextMenu(await screen.findByText("OSS Asset"));
+    const ossMenu = await screen.findByRole("menu");
+    fireEvent.click(within(ossMenu).getByText("transfer.entry.open"));
+    expect(onOpenFileTransfer).toHaveBeenLastCalledWith(
+      expect.objectContaining({ ID: 202, Name: "OSS Asset", Type: "oss" })
+    );
+  });
+
+  it("hides the file-transfer action for assets without transfer capability", async () => {
+    useAssetStore.setState({
+      assets: [makeAsset(203, "Redis Asset", 1, "redis")],
+      groups: [makeGroup(1, "Folder A")],
+      selectedAssetId: null,
+      collapsedGroupIds: [],
+      initialized: true,
+      loading: false,
+    });
+    renderTree({ onOpenFileTransfer: vi.fn() });
+
+    fireEvent.contextMenu(screen.getByText("Redis Asset"));
+    const menu = await screen.findByRole("menu");
+    expect(menu).not.toHaveTextContent("transfer.entry.open");
   });
 
   it("hides the file-manager action for non-ssh assets (registry capability, not type-string)", async () => {

@@ -2891,7 +2891,7 @@
     },
     "permission": {
       "title": "Permission & Ownership",
-      "matrix": "Linux Permission Matrix",
+      "matrix": "Permission matrix",
       "read": "Read",
       "write": "Write",
       "execute": "Execute",
@@ -4740,5 +4740,144 @@
     "skip": "Skip",
     "title": "An item with this name already exists",
     "unknown": "—"
+  },
+  "transfer": {
+    "entry": {
+      "open": "File Transfer",
+      "openCurrentDir": "Open This Folder in File Transfer"
+    },
+    "source": {
+      "local": "Local",
+      "unselected": "Select source",
+      "selectPrompt": "Choose a source to browse",
+      "groupLocal": "Local",
+      "groupSSH": "SSH Hosts",
+      "groupOSS": "Object Storage",
+      "inUseOnOtherSide": "In use on other side",
+      "connectedTerminal": "Terminal connected",
+      "noAssets": "No assets available"
+    },
+    "connection": {
+      "reused": "Reused terminal",
+      "standalone": "Standalone",
+      "oss": "Object Storage",
+      "connecting": "Connecting…",
+      "disconnected": "Disconnected",
+      "failed": "Connection failed",
+      "reconnect": "Reconnect"
+    },
+    "toolbar": {
+      "toggleTree": "Toggle folder tree",
+      "parentDir": "Up",
+      "homeDir": "Home",
+      "newFolder": "New folder",
+      "refresh": "Refresh",
+      "pathPlaceholder": "Enter path and press Enter"
+    },
+    "columns": {
+      "name": "Name",
+      "size": "Size",
+      "modTime": "Modified",
+      "localType": "Type",
+      "sshPerm": "Permissions",
+      "ossStorageClass": "Storage Class",
+      "folderType": "Folder",
+      "fileType": "File"
+    },
+    "status": {
+      "activeSide": "Active",
+      "itemCount": "{{count}} items",
+      "selectedCount": "{{count}} selected",
+      "emptyDir": "This folder is empty",
+      "loading": "Loading…",
+      "loadMore": "Load more",
+      "retry": "Retry",
+      "fallbackAncestor": "Directory not found; moved to {{path}}"
+    },
+    "tree": {
+      "title": "Folders",
+      "root": "Root",
+      "buckets": "Buckets",
+      "drives": "Drives",
+      "empty": "No subfolders",
+      "loadFailed": "Load failed"
+    },
+    "menu": {
+      "uploadTo": "Upload to {{target}}",
+      "downloadTo": "Download to {{target}}",
+      "copyTo": "Copy to {{target}}",
+      "open": "Open",
+      "openDefault": "Open with Default App",
+      "edit": "Edit",
+      "copy": "Copy",
+      "cut": "Cut",
+      "paste": "Paste",
+      "rename": "Rename",
+      "newFolder": "New Folder",
+      "newFile": "New File",
+      "reveal": "Reveal in Finder / Explorer",
+      "copyPath": "Copy Path",
+      "copyLink": "Copy Link",
+      "permission": "Permissions",
+      "properties": "Properties",
+      "moveToTrash": "Move to Trash",
+      "delete": "Delete",
+      "refresh": "Refresh"
+    },
+    "confirm": {
+      "switchSourceTitle": "Switch Source",
+      "switchSourceDesc": "This side has active transfers. Switching the source will cancel them. Continue?",
+      "switchSourceConfirm": "Cancel Transfers & Switch",
+      "trashTitle": "Move to Trash",
+      "trashSingle": "Move \"{{name}}\" to Trash? You can restore it from Trash.",
+      "trashMultiple": "Move {{count}} items to Trash? You can restore them from Trash.",
+      "trashConfirm": "Move to Trash",
+      "deleteTitle": "Delete Permanently",
+      "deleteSSHDesc": "Permanently delete {{count}} items? Remote servers have no recycle bin and this cannot be undone.",
+      "deleteSSHSingle": "Permanently delete \"{{name}}\"? Remote servers have no recycle bin and this cannot be undone.",
+      "deleteOSSDesc": "Permanently delete {{count}} items? Object storage has no recycle bin and this cannot be undone.",
+      "deleteOSSSingle": "Permanently delete \"{{name}}\"? Object storage has no recycle bin and this cannot be undone.",
+      "deleteConfirm": "Delete"
+    },
+    "inline": {
+      "folderPlaceholder": "Enter folder name",
+      "filePlaceholder": "Enter file name"
+    },
+    "toast": {
+      "pathCopied": "Path copied",
+      "linkCopied": "Link copied",
+      "trashed": "Moved to Trash",
+      "deleted": "Deleted",
+      "pasted": "Pasted",
+      "renamed": "Renamed",
+      "created": "Created"
+    },
+    "error": {
+      "nameExists": "\"{{name}}\" already exists",
+      "trashItemFailed": "Failed to move \"{{name}}\" to Trash: {{error}}",
+      "deleteItemFailed": "Failed to delete \"{{name}}\": {{error}}",
+      "sideNotConnected": "Source is disconnected or connecting. Reconnect before transferring.",
+      "targetNotWritable": "Cannot transfer to this location (open a bucket first for object storage)."
+    },
+    "drag": {
+      "upload": "Upload {{count}} items to {{target}}",
+      "download": "Download {{count}} items to {{target}}",
+      "copy": "Copy {{count}} items to {{target}}",
+      "move": "Move {{count}} items to {{target}}"
+    },
+    "queue": {
+      "title": "Transfer Queue",
+      "summary": "{{active}} active · {{done}} done",
+      "errorCount": "{{count}} failed",
+      "clearCompleted": "Clear finished",
+      "empty": "Drag files to the other side, use the context menu, or paste across sides to start a transfer.",
+      "viaLocal": "Via local",
+      "moveTag": "Move",
+      "cancel": "Cancel",
+      "retry": "Retry",
+      "remove": "Remove",
+      "skippedSymlinks": "Skipped {{count}} symlinks: {{paths}}",
+      "partialFailed": "{{count}} items failed: {{detail}}"
+    }
   }
 }

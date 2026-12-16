@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 import { useSFTPStore, type SFTPTransfer } from "../stores/sftpStore";
 import { SFTPUploadFile } from "../../wailsjs/go/ssh/SSH";
 import { SFTPDownload, SFTPDownloadDir, SFTPCancelTransfer } from "../../wailsjs/go/ssh/SSH";
-import { EventsOn } from "../../wailsjs/runtime/runtime";
+import { EventsOn, EventsOff } from "../../wailsjs/runtime/runtime";
 
 function emit(transferId: string, event: Record<string, unknown>) {
   const call = vi
@@ -126,6 +126,37 @@ describe("sftpStore", () => {
       expect(transfers).not.toHaveProperty("t1");
       expect(transfers).toHaveProperty("t2");
       expect(transfers).toHaveProperty("t3");
+    });
+  });
+
+  describe("clearTransfersForTab & clearTransfer event cleanup", () => {
+    it("unsubscribes transfer:progress events when clearing active transfers for a tab", () => {
+      useSFTPStore.setState({
+        transfers: {
+          t1: makeTransfer("t1", "s1", "active", "tab1"),
+          t2: makeTransfer("t2", "s1", "done", "tab1"),
+          t3: makeTransfer("t3", "s2", "active", "tab2"),
+        },
+      });
+
+      useSFTPStore.getState().clearTransfersForTab("tab1");
+
+      expect(EventsOff).toHaveBeenCalledWith("transfer:progress:t1");
+      expect(EventsOff).not.toHaveBeenCalledWith("transfer:progress:t3");
+      expect(useSFTPStore.getState().transfers).not.toHaveProperty("t1");
+      expect(useSFTPStore.getState().transfers).toHaveProperty("t3");
+    });
+
+    it("unsubscribes transfer:progress event when clearing a single active transfer", () => {
+      useSFTPStore.setState({
+        transfers: {
+          t1: makeTransfer("t1", "s1", "active", "tab1"),
+        },
+      });
+
+      useSFTPStore.getState().clearTransfer("t1");
+
+      expect(EventsOff).toHaveBeenCalledWith("transfer:progress:t1");
     });
   });
 
@@ -308,6 +339,105 @@ describe("sftpStore", () => {
       emit("d1", { status: "done", localPath: "/Users/me/a.txt" });
       expect(useSFTPStore.getState().transfers["d1"].localPath).toBe("/Users/me/a.txt");
     });
+
+    it("applies final byte and file counts from the done event when the last progress trailed", async () => {
+      vi.mocked(SFTPUploadFile).mockResolvedValue("u-final");
+      await useSFTPStore.getState().startUploadFile(target, "/l/big.bin", "/r/big.bin");
+      emit("u-final", {
+        status: "progress",
+        currentFile: "big.bin",
+        filesCompleted: 0,
+        filesTotal: 1,
+        bytesDone: 18_700_000,
+        bytesTotal: 20_000_000,
+        speed: 5_000_000,
+      });
+      emit("u-final", {
+        status: "done",
+        filesCompleted: 1,
+        filesTotal: 1,
+        bytesDone: 20_000_000,
+        bytesTotal: 20_000_000,
+      });
+
+      const tr = useSFTPStore.getState().transfers["u-final"];
+      expect(tr.status).toBe("done");
+      expect(tr.bytesDone).toBe(20_000_000);
+      expect(tr.bytesTotal).toBe(20_000_000);
+      expect(tr.filesCompleted).toBe(1);
+      expect(tr.filesTotal).toBe(1);
+    });
+
+    it("preserves prior progress counts when a legacy done event omits totals (0/0)", async () => {
+      vi.mocked(SFTPUploadFile).mockResolvedValue("u-legacy");
+      await useSFTPStore.getState().startUploadFile(target, "/l/a.txt", "/r/a.txt");
+      emit("u-legacy", {
+        status: "progress",
+        currentFile: "a.txt",
+        filesCompleted: 1,
+        filesTotal: 1,
+        bytesDone: 1024,
+        bytesTotal: 1024,
+      });
+      emit("u-legacy", {
+        status: "done",
+        filesCompleted: 0,
+        filesTotal: 0,
+        bytesDone: 0,
+        bytesTotal: 0,
+      });
+
+      const tr = useSFTPStore.getState().transfers["u-legacy"];
+      expect(tr.status).toBe("done");
+      expect(tr.bytesDone).toBe(1024);
+      expect(tr.bytesTotal).toBe(1024);
+      expect(tr.filesCompleted).toBe(1);
+      expect(tr.filesTotal).toBe(1);
+    });
+
+    it("applies final counts on error and cancelled terminal events when backend reports totals", async () => {
+      vi.mocked(SFTPUploadFile).mockResolvedValueOnce("u-err").mockResolvedValueOnce("u-cancel");
+      await useSFTPStore.getState().startUploadFile(target, "/l/a.bin", "/r/a.bin");
+      emit("u-err", {
+        status: "progress",
+        currentFile: "a.bin",
+        filesCompleted: 1,
+        filesTotal: 3,
+        bytesDone: 1000,
+        bytesTotal: 3000,
+      });
+      emit("u-err", {
+        status: "error",
+        error: "permission denied",
+        filesCompleted: 2,
+        filesTotal: 3,
+        bytesDone: 2000,
+        bytesTotal: 3000,
+      });
+      expect(useSFTPStore.getState().transfers["u-err"]).toMatchObject({
+        status: "error",
+        filesCompleted: 2,
+        filesTotal: 3,
+        bytesDone: 2000,
+        bytesTotal: 3000,
+      });
+
+      await useSFTPStore.getState().startUploadFile(target, "/l/b.bin", "/r/b.bin");
+      emit("u-cancel", {
+        status: "cancelled",
+        filesCompleted: 1,
+        filesTotal: 2,
+        bytesDone: 512,
+        bytesTotal: 1024,
+      });
+      expect(useSFTPStore.getState().transfers["u-cancel"]).toMatchObject({
+        status: "cancelled",
+        filesCompleted: 1,
+        filesTotal: 2,
+        bytesDone: 512,
+        bytesTotal: 1024,
+      });
+    });
   });
 
   describe("retryTransfer", () => {
@@ -363,16 +493,36 @@ describe("sftpStore folder tree layout", () => {
     vi.resetModules();
   });
 
-  it("shows the folder tree by default and keeps toggles across a restart", async () => {
+  it("defaults wide to visible and narrow to collapsed, persisting each independently across a restart", async () => {
     const first = (await import("../stores/sftpStore")).useSFTPStore;
     expect(first.getState().folderTreeVisible).toBe(true);
+    expect(first.getState().folderTreeNarrowVisible).toBe(false);
 
-    first.getState().toggleFolderTree();
+    // 切换窄面板开合不影响宽面板
+    first.getState().toggleFolderTree(false);
+    expect(first.getState().folderTreeNarrowVisible).toBe(true);
+    expect(first.getState().folderTreeVisible).toBe(true);
+
+    // 切换宽面板开合不影响窄面板
+    first.getState().toggleFolderTree(true);
     expect(first.getState().folderTreeVisible).toBe(false);
+    expect(first.getState().folderTreeNarrowVisible).toBe(true);
 
     vi.resetModules();
     const restarted = (await import("../stores/sftpStore")).useSFTPStore;
     expect(restarted.getState().folderTreeVisible).toBe(false);
+    expect(restarted.getState().folderTreeNarrowVisible).toBe(true);
+  });
+
+  it("treats legacy single-value storage as the wide preference and keeps narrow collapsed", async () => {
+    localStorage.setItem(
+      "opskat:sftp-folder-tree",
+      JSON.stringify({ folderTreeVisible: false, folderTreeWidth: 210, folderTreeHeight: null })
+    );
+    const store = (await import("../stores/sftpStore")).useSFTPStore;
+    expect(store.getState().folderTreeVisible).toBe(false);
+    expect(store.getState().folderTreeNarrowVisible).toBe(false);
+    expect(store.getState().folderTreeWidth).toBe(210);
   });
 
   it("remembers both split positions across a restart", async () => {
