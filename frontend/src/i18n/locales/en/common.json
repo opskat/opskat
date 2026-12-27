@@ -1202,6 +1202,7 @@
     "tabAdvanced": "Advanced",
     "sshKeepAliveInterval": "Idle keep-alive interval",
     "sshKeepAliveIntervalPlaceholder": "Follow global default ({{seconds}}s)",
+    "sshKeepAliveIntervalFollowGlobal": "Follow global default",
     "sshRestoreCwdOnReconnect": "Restore last directory on reconnect",
     "sshAgentForwarding": "Enable SSH-Agent forwarding",
     "sshAgentForwardSource": "SSH-Agent source",
@@ -1450,6 +1451,7 @@
     "connect": "Connect",
     "disconnect": "Disconnect",
     "password": "Password",
+    "passwordSaveFailed": "Failed to save password",
     "terminal": "Terminal",
     "connecting": "Connecting...",
     "connectProgress": {

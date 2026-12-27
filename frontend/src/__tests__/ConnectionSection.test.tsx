@@ -47,4 +47,19 @@ describe("ConnectionSection", () => {
 
     expect(SetSSHConnectionSettings).not.toHaveBeenCalled();
   });
+
+  it("shows a load error with retry instead of displaying the built-in 30s default", async () => {
+    vi.mocked(GetSSHConnectionSettings)
+      .mockRejectedValueOnce(new Error("settings unavailable"))
+      .mockResolvedValueOnce({ keepAliveIntervalSeconds: 45 });
+
+    renderSection();
+
+    const alert = await screen.findByTestId("async-state-error");
+    expect(alert).toHaveTextContent("settings unavailable");
+    expect(screen.queryByDisplayValue("30")).not.toBeInTheDocument();
+
+    await userEvent.click(screen.getByTestId("async-state-retry"));
+    expect(await screen.findByDisplayValue("45")).toBeInTheDocument();
+  });
 });

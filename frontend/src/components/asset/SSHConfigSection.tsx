@@ -46,9 +46,7 @@ import { proxyChainValidationKey, resolveSaveProxyChainSecrets } from "./proxyCo
 import type { ConfigSectionProps } from "@/lib/assetTypes/formContract";
 import { errorMessage } from "@/lib/errorMessage";
 import { AsyncState } from "@/components/common/AsyncState";
-import { useAsyncList, type ListLoad } from "@/hooks/useAsyncList";
-
-const DEFAULT_GLOBAL_KEEPALIVE_SECONDS = 30;
+import { useAsyncList, useAsyncValue, type ListLoad } from "@/hooks/useAsyncList";
 
 interface AgentSourceSelectProps {
   sources: system_models.AgentSourceSummary[];
@@ -115,10 +113,7 @@ export function SSHConfigSection({ editAsset, onValidityChange, ref }: ConfigSec
     ref,
     editAsset,
     onValidityChange,
-    init: (a) =>
-      a
-        ? parseSSHConfig(a.Config, a.sshTunnelId || 0)
-        : { ...SSH_DEFAULTS, keepAliveIntervalSeconds: DEFAULT_GLOBAL_KEEPALIVE_SECONDS },
+    init: (a) => (a ? parseSSHConfig(a.Config, a.sshTunnelId || 0) : { ...SSH_DEFAULTS }),
     validate: (s) => {
       const ok = !!s.host.trim();
       const proxyChainError = proxyChainValidationKey(s.proxyChainLayers);
@@ -195,27 +190,25 @@ export function SSHConfigSection({ editAsset, onValidityChange, ref }: ConfigSec
   useEffect(() => {
     stateRef.current = state;
   }, [state]);
-  // 全局保活默认值：新建时写入此值；留空态的 placeholder 也显示它。
-  const [globalKeepAlive, setGlobalKeepAlive] = useState(DEFAULT_GLOBAL_KEEPALIVE_SECONDS);
-  // 用户是否手动清空过保活输入：清空后回落跟随全局，不再被异步加载的全局值覆盖。
-  const keepAliveClearedRef = useRef(false);
+  // 新建时仅在读取成功后预填全局值。读取失败时留空，跟随全局设置。
+  const { value: keepAliveSettings, load: keepAliveLoad } = useAsyncValue<system_models.SSHConnectionSettings | null>(
+    () => GetSSHConnectionSettings(),
+    null
+  );
+  const globalKeepAlive =
+    keepAliveLoad.status === "ready" && keepAliveSettings && keepAliveSettings.keepAliveIntervalSeconds > 0
+      ? keepAliveSettings.keepAliveIntervalSeconds
+      : null;
+  // 手动清空也算修改，避免迟到的响应重新填入全局值。
+  const keepAliveTouchedRef = useRef(false);
 
-  // 全局保活默认值(ssh_key 凭据列表 / 本地密钥扫描 / agent 来源由 useAsyncList 各自加载)。
   useEffect(() => {
-    GetSSHConnectionSettings()
-      .then((s) => {
-        const seconds = s?.keepAliveIntervalSeconds;
-        if (!seconds || seconds <= 0) return;
-        setGlobalKeepAlive(seconds);
-        if (editAsset) return;
-        settle((prev) =>
-          prev.keepAliveIntervalSeconds === DEFAULT_GLOBAL_KEEPALIVE_SECONDS && !keepAliveClearedRef.current
-            ? { ...prev, keepAliveIntervalSeconds: seconds }
-            : prev
-        );
-      })
-      .catch(() => {});
-  }, [editAsset, settle]);
+    if (editAsset || globalKeepAlive === null || keepAliveTouchedRef.current) return;
+    // 同步更新表单初始值，避免把自动回填算作用户修改。
+    settle((prev) =>
+      prev.keepAliveIntervalSeconds === 0 ? { ...prev, keepAliveIntervalSeconds: globalKeepAlive } : prev
+    );
+  }, [editAsset, globalKeepAlive, settle]);
 
   // 排除自身,不能把自己选作跳板机 / SSH 隧道。
   const jumpHostExcludeIds = editAsset?.ID ? [editAsset.ID] : undefined;
@@ -587,8 +580,11 @@ export function SSHConfigSection({ editAsset, onValidityChange, ref }: ConfigSec
         {
           kind: "custom",
           render: (s, patchState) => {
-            // 创建态默认写入全局值；清空则回落为 0＝跟随全局(config 不写)。编辑态直读已存值。
             const shownValue = s.keepAliveIntervalSeconds > 0 ? s.keepAliveIntervalSeconds : "";
+            const placeholder =
+              globalKeepAlive !== null
+                ? t("asset.sshKeepAliveIntervalPlaceholder", { seconds: globalKeepAlive })
+                : t("asset.sshKeepAliveIntervalFollowGlobal");
             return (
               <Field label={t("asset.sshKeepAliveInterval")}>
                 <div className="flex items-center gap-2">
@@ -599,10 +595,10 @@ export function SSHConfigSection({ editAsset, onValidityChange, ref }: ConfigSec
                     className="w-32 [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
                     data-testid="ssh-keepalive-input"
                     value={shownValue}
-                    placeholder={t("asset.sshKeepAliveIntervalPlaceholder", { seconds: globalKeepAlive })}
+                    placeholder={placeholder}
                     onChange={(e) => {
                       const v = e.target.value;
-                      keepAliveClearedRef.current = v === "";
+                      keepAliveTouchedRef.current = true;
                       patchState({ keepAliveIntervalSeconds: v === "" ? 0 : Math.trunc(Number(v)) || 0 });
                     }}
                     onBlur={() => {
@@ -613,7 +609,21 @@ export function SSHConfigSection({ editAsset, onValidityChange, ref }: ConfigSec
                     }}
                   />
                   <span className="text-sm text-muted-foreground">{t("connection.secondsUnit")}</span>
+                  {keepAliveLoad.status === "loading" && (
+                    <span role="status" aria-label={t("asyncState.loading")} className="inline-flex items-center">
+                      <Loader2 className="h-3.5 w-3.5 animate-spin text-muted-foreground" />
+                    </span>
+                  )}
                 </div>
+                {shownValue === "" && <p className="text-xs text-muted-foreground">{placeholder}</p>}
+                {keepAliveLoad.status === "error" && (
+                  <AsyncState
+                    status="error"
+                    error={keepAliveLoad.error}
+                    onRetry={keepAliveLoad.reload}
+                    className="items-start p-0 pt-1 text-left"
+                  />
+                )}
               </Field>
             );
           },

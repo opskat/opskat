@@ -93,4 +93,17 @@ describe("UpdateSection", () => {
     await userEvent.click(screen.getByRole("button", { name: "appUpdate.checkUpdate" }));
     expect(await screen.findByText("Fix connection diagnostics")).toHaveClass("select-text");
   });
+
+  it("shows a load error with retry instead of displaying stable when channel fails to load", async () => {
+    vi.mocked(GetUpdateChannel).mockRejectedValueOnce(new Error("channel read failed")).mockResolvedValueOnce("beta");
+
+    render(<UpdateSection />);
+
+    const alert = await screen.findByTestId("async-state-error");
+    expect(alert).toHaveTextContent("channel read failed");
+    expect(screen.queryByText("appUpdate.channelStable")).not.toBeInTheDocument();
+
+    await userEvent.click(screen.getByTestId("async-state-retry"));
+    expect(await screen.findByText("appUpdate.channelBeta")).toBeInTheDocument();
+  });
 });

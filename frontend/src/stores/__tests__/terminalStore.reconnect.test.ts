@@ -1,5 +1,10 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { CancelSSHConnect, ConnectSSHAsync, SplitSSH } from "../../../wailsjs/go/ssh/SSH";
+import { toast } from "sonner";
+import { CancelSSHConnect, ConnectSSHAsync, SplitSSH, UpdateAssetPassword } from "../../../wailsjs/go/ssh/SSH";
+
+vi.mock("sonner", () => ({
+  toast: { error: vi.fn(), info: vi.fn(), warning: vi.fn(), success: vi.fn() },
+}));
 import { EventsOff, EventsOn } from "../../../wailsjs/runtime/runtime";
 import { asset_entity } from "../../../wailsjs/go/models";
 import { useTabStore, type Tab } from "../tabStore";
@@ -86,6 +91,8 @@ beforeEach(() => {
   handlers.clear();
   vi.clearAllMocks();
   vi.mocked(ConnectSSHAsync).mockReset();
+  vi.mocked(UpdateAssetPassword).mockReset();
+  vi.mocked(UpdateAssetPassword).mockResolvedValue(undefined);
   vi.mocked(EventsOn).mockImplementation((eventName, handler) => {
     handlers.set(eventName, handler as (event: unknown) => void);
     return vi.fn();
@@ -530,5 +537,42 @@ describe("在途连接强制重试与连接状态跟踪", () => {
     await flush();
     expect(CancelSSHConnect).toHaveBeenCalledWith("conn-3");
     expect(useTerminalStore.getState().connectingAssetIds.has(1)).toBe(false);
+  });
+
+  it("重试连接输入新密码但保存密码失败时弹出错误提示，且不泄露明文密码", async () => {
+    vi.mocked(ConnectSSHAsync).mockResolvedValueOnce("conn-1");
+    await useTerminalStore.getState().connect(sshAsset(1));
+    emit("ssh:connect:conn-1", { type: "error", error: "auth failed", authFailed: true });
+
+    vi.mocked(ConnectSSHAsync).mockResolvedValueOnce("conn-2");
+    vi.mocked(UpdateAssetPassword).mockRejectedValueOnce(new Error("database is locked"));
+    useTerminalStore.getState().retryConnect("conn-1", "super-secret-pw");
+    await flush();
+
+    expect(UpdateAssetPassword).toHaveBeenCalledWith(1, "super-secret-pw");
+    expect(toast.error).toHaveBeenCalledTimes(1);
+    const shown = String(vi.mocked(toast.error).mock.calls[0][0]);
+    expect(shown).toContain("database is locked");
+    expect(shown).not.toContain("super-secret-pw");
+  });
+
+  it.each([
+    ["Error 对象回显明文", new Error("failed saving p$w.*(1) twice p$w.*(1)")],
+    ["裸字符串回显明文", "write failed for p$w.*(1)"],
+  ])("保存密码失败的错误本身包含新密码时脱敏展示，且不影响重试连接（%s）", async (_label, err) => {
+    vi.mocked(ConnectSSHAsync).mockResolvedValueOnce("conn-1");
+    await useTerminalStore.getState().connect(sshAsset(1));
+    emit("ssh:connect:conn-1", { type: "error", error: "auth failed", authFailed: true });
+
+    vi.mocked(ConnectSSHAsync).mockResolvedValueOnce("conn-2");
+    vi.mocked(UpdateAssetPassword).mockRejectedValueOnce(err);
+    useTerminalStore.getState().retryConnect("conn-1", "p$w.*(1)");
+    await flush();
+
+    expect(onlyConnectingId("conn-1")).toBe("conn-2");
+    expect(toast.error).toHaveBeenCalledTimes(1);
+    const shown = String(vi.mocked(toast.error).mock.calls[0][0]);
+    expect(shown).not.toContain("p$w.*(1)");
+    expect(shown).toContain("[REDACTED]");
   });
 });
