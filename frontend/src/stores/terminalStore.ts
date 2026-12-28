@@ -35,12 +35,6 @@ import { useTabStore, registerTabCloseHook, registerTabRestoreHook, type Termina
 import { useAssetStore } from "./assetStore";
 import { registerTabReconnectAdapter, type TabConnectionPhase } from "../lib/tabReconnect";
 
-/** 过滤保存密码错误文本中可能回显的明文密码（按字面替换，不使用正则以免特殊字符异常）。 */
-function sanitizePasswordError(message: string, password: string): string {
-  if (!password || !message.includes(password)) return message;
-  return message.split(password).join("[REDACTED]");
-}
-
 function disposeTerminalInstance(sessionId: string): void {
   import("@/components/terminal/terminalRegistry")
     .then(({ disposeTerminal }) => disposeTerminal(sessionId))
@@ -979,8 +973,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
 
     if (password) {
       UpdateAssetPassword(conn.assetId, password).catch((e: unknown) => {
-        const reason = sanitizePasswordError(errorMessage(e), password);
-        toast.error(`${i18n.t("ssh.passwordSaveFailed")}: ${reason}`);
+        toast.error(`${i18n.t("ssh.passwordSaveFailed")}: ${errorMessage(e)}`);
       });
     }
   },

@@ -539,40 +539,19 @@ describe("在途连接强制重试与连接状态跟踪", () => {
     expect(useTerminalStore.getState().connectingAssetIds.has(1)).toBe(false);
   });
 
-  it("重试连接输入新密码但保存密码失败时弹出错误提示，且不泄露明文密码", async () => {
+  it("重试连接时新密码保存失败：完整提示失败原因，连接重试照常进行", async () => {
     vi.mocked(ConnectSSHAsync).mockResolvedValueOnce("conn-1");
     await useTerminalStore.getState().connect(sshAsset(1));
     emit("ssh:connect:conn-1", { type: "error", error: "auth failed", authFailed: true });
 
     vi.mocked(ConnectSSHAsync).mockResolvedValueOnce("conn-2");
     vi.mocked(UpdateAssetPassword).mockRejectedValueOnce(new Error("database is locked"));
-    useTerminalStore.getState().retryConnect("conn-1", "super-secret-pw");
+    useTerminalStore.getState().retryConnect("conn-1", "a");
     await flush();
 
-    expect(UpdateAssetPassword).toHaveBeenCalledWith(1, "super-secret-pw");
-    expect(toast.error).toHaveBeenCalledTimes(1);
-    const shown = String(vi.mocked(toast.error).mock.calls[0][0]);
-    expect(shown).toContain("database is locked");
-    expect(shown).not.toContain("super-secret-pw");
-  });
-
-  it.each([
-    ["Error 对象回显明文", new Error("failed saving p$w.*(1) twice p$w.*(1)")],
-    ["裸字符串回显明文", "write failed for p$w.*(1)"],
-  ])("保存密码失败的错误本身包含新密码时脱敏展示，且不影响重试连接（%s）", async (_label, err) => {
-    vi.mocked(ConnectSSHAsync).mockResolvedValueOnce("conn-1");
-    await useTerminalStore.getState().connect(sshAsset(1));
-    emit("ssh:connect:conn-1", { type: "error", error: "auth failed", authFailed: true });
-
-    vi.mocked(ConnectSSHAsync).mockResolvedValueOnce("conn-2");
-    vi.mocked(UpdateAssetPassword).mockRejectedValueOnce(err);
-    useTerminalStore.getState().retryConnect("conn-1", "p$w.*(1)");
-    await flush();
-
+    expect(UpdateAssetPassword).toHaveBeenCalledWith(1, "a");
     expect(onlyConnectingId("conn-1")).toBe("conn-2");
     expect(toast.error).toHaveBeenCalledTimes(1);
-    const shown = String(vi.mocked(toast.error).mock.calls[0][0]);
-    expect(shown).not.toContain("p$w.*(1)");
-    expect(shown).toContain("[REDACTED]");
+    expect(String(vi.mocked(toast.error).mock.calls[0][0])).toContain("database is locked");
   });
 });

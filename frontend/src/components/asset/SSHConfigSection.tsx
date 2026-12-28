@@ -592,7 +592,7 @@ export function SSHConfigSection({ editAsset, onValidityChange, ref }: ConfigSec
                     type="number"
                     min={5}
                     max={3600}
-                    className="w-32 [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+                    className="w-64 [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
                     data-testid="ssh-keepalive-input"
                     value={shownValue}
                     placeholder={placeholder}
@@ -615,7 +615,6 @@ export function SSHConfigSection({ editAsset, onValidityChange, ref }: ConfigSec
                     </span>
                   )}
                 </div>
-                {shownValue === "" && <p className="text-xs text-muted-foreground">{placeholder}</p>}
                 {keepAliveLoad.status === "error" && (
                   <AsyncState
                     status="error"
