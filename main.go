@@ -6,6 +6,7 @@ import (
 	"embed"
 	"fmt"
 	"log"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -149,6 +150,51 @@ func singleInstanceID(portableRoot string) string {
 	return fmt.Sprintf("%s.%x", singleInstanceBaseID, sum[:4])
 }
 
+// portableWindowsOptions 在便携模式下把 WebView2 的用户数据目录也收进便携目录：其中的 localStorage
+// 存着真实用户内容（SQL 编辑器文本、etcd 命令历史、打开的标签页），Wails 默认
+// 会写到 %APPDATA%\opskat.exe，既污染宿主机器（便携版承诺"不留痕迹"），
+// UI 状态也无法随文件夹迁移。非便携时返回 nil：无条件设置会让已安装用户的
+// WebView2 数据换一次位置，标签页/布局/主题被一次性清空。
+func portableWindowsOptions() *windows.Options {
+	portableRoot := portable.Dir()
+	if portableRoot == "" {
+		return nil
+	}
+	return &windows.Options{
+		WebviewUserDataPath: filepath.Join(portableRoot, "webview2"),
+		// Wails 只在 Windows 选项非 nil 时才下发缩放设置，且直接取字段值；
+		// 保持 nil 时 WebView2 用自己的默认值（缩放开启）。这里显式置 true，
+		// 否则零值 false 会把 Ctrl+滚轮缩放只在便携版上关掉。
+		IsZoomControlEnabled: true,
+	}
+}
+
+// showStartupError 用原生错误框说明启动失败的原因，关闭后返回。主界面依赖初始化结果，
+// 此时开不出来；只写 stderr 的话，双击启动的用户看到的是毫无反应。
+func showStartupError(cause error) {
+	err := wails.Run(&options.App{
+		Title:       "OpsKat",
+		StartHidden: true,
+		AssetServer: &assetserver.Options{Handler: http.NotFoundHandler()},
+		Windows:     portableWindowsOptions(),
+		OnStartup: func(ctx context.Context) {
+			go func() {
+				if _, err := wailsRuntime.MessageDialog(ctx, wailsRuntime.MessageDialogOptions{
+					Type:    wailsRuntime.ErrorDialog,
+					Title:   "OpsKat 无法启动 / OpsKat can't start",
+					Message: cause.Error(),
+				}); err != nil {
+					log.Printf("显示启动错误失败: %v", err)
+				}
+				wailsRuntime.Quit(ctx)
+			}()
+		},
+	})
+	if err != nil {
+		log.Printf("显示启动错误失败: %v", err)
+	}
+}
+
 func main() {
 	ctx := context.Background()
 
@@ -158,6 +204,9 @@ func main() {
 		log.Fatalf("启动参数无效: %v", err)
 	}
 	if err := bootstrap.Init(ctx, bootstrapOpts); err != nil {
+		if !disableSingleInstance { // 验证运行无人值守，只写 stderr 后退出，不弹框等待
+			showStartupError(err)
+		}
 		log.Fatalf("初始化失败: %v", err)
 	}
 
@@ -390,20 +439,7 @@ func main() {
 			WebviewIsTransparent: true,
 		},
 	}
-	// 便携模式下把 WebView2 的用户数据目录也收进便携目录：其中的 localStorage
-	// 存着真实用户内容（SQL 编辑器文本、etcd 命令历史、打开的标签页），Wails 默认
-	// 会写到 %APPDATA%\opskat.exe，既污染宿主机器（便携版承诺"不留痕迹"），
-	// UI 状态也无法随文件夹迁移。只在便携模式下设置：无条件设置会让已安装用户的
-	// WebView2 数据换一次位置，标签页/布局/主题被一次性清空。
-	if portableRoot := portable.Dir(); portableRoot != "" {
-		appOptions.Windows = &windows.Options{
-			WebviewUserDataPath: filepath.Join(portableRoot, "webview2"),
-			// Wails 只在 Windows 选项非 nil 时才下发缩放设置，且直接取字段值；
-			// 保持 nil 时 WebView2 用自己的默认值（缩放开启）。这里显式置 true，
-			// 否则零值 false 会把 Ctrl+滚轮缩放只在便携版上关掉。
-			IsZoomControlEnabled: true,
-		}
-	}
+	appOptions.Windows = portableWindowsOptions()
 
 	if !disableSingleInstance {
 		appOptions.SingleInstanceLock = &options.SingleInstanceLock{
