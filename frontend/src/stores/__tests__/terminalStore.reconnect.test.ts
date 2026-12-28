@@ -1,5 +1,10 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { CancelSSHConnect, ConnectSSHAsync, SplitSSH } from "../../../wailsjs/go/ssh/SSH";
+import { toast } from "sonner";
+import { CancelSSHConnect, ConnectSSHAsync, SplitSSH, UpdateAssetPassword } from "../../../wailsjs/go/ssh/SSH";
+
+vi.mock("sonner", () => ({
+  toast: { error: vi.fn(), info: vi.fn(), warning: vi.fn(), success: vi.fn() },
+}));
 import { EventsOff, EventsOn } from "../../../wailsjs/runtime/runtime";
 import { asset_entity } from "../../../wailsjs/go/models";
 import { useTabStore, type Tab } from "../tabStore";
@@ -86,6 +91,8 @@ beforeEach(() => {
   handlers.clear();
   vi.clearAllMocks();
   vi.mocked(ConnectSSHAsync).mockReset();
+  vi.mocked(UpdateAssetPassword).mockReset();
+  vi.mocked(UpdateAssetPassword).mockResolvedValue(undefined);
   vi.mocked(EventsOn).mockImplementation((eventName, handler) => {
     handlers.set(eventName, handler as (event: unknown) => void);
     return vi.fn();
@@ -530,5 +537,21 @@ describe("在途连接强制重试与连接状态跟踪", () => {
     await flush();
     expect(CancelSSHConnect).toHaveBeenCalledWith("conn-3");
     expect(useTerminalStore.getState().connectingAssetIds.has(1)).toBe(false);
+  });
+
+  it("重试连接时新密码保存失败：完整提示失败原因，连接重试照常进行", async () => {
+    vi.mocked(ConnectSSHAsync).mockResolvedValueOnce("conn-1");
+    await useTerminalStore.getState().connect(sshAsset(1));
+    emit("ssh:connect:conn-1", { type: "error", error: "auth failed", authFailed: true });
+
+    vi.mocked(ConnectSSHAsync).mockResolvedValueOnce("conn-2");
+    vi.mocked(UpdateAssetPassword).mockRejectedValueOnce(new Error("database is locked"));
+    useTerminalStore.getState().retryConnect("conn-1", "a");
+    await flush();
+
+    expect(UpdateAssetPassword).toHaveBeenCalledWith(1, "a");
+    expect(onlyConnectingId("conn-1")).toBe("conn-2");
+    expect(toast.error).toHaveBeenCalledTimes(1);
+    expect(String(vi.mocked(toast.error).mock.calls[0][0])).toContain("database is locked");
   });
 });

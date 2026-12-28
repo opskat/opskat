@@ -1,4 +1,6 @@
 import { create } from "zustand";
+import { toast } from "sonner";
+import i18n from "../i18n";
 import { ConnectSSHAsync } from "../../wailsjs/go/ssh/SSH";
 import {
   CancelSSHConnect,
@@ -970,7 +972,9 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
     );
 
     if (password) {
-      UpdateAssetPassword(conn.assetId, password).catch(() => {});
+      UpdateAssetPassword(conn.assetId, password).catch((e: unknown) => {
+        toast.error(`${i18n.t("ssh.passwordSaveFailed")}: ${errorMessage(e)}`);
+      });
     }
   },
 

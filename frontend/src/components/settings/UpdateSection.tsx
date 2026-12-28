@@ -32,13 +32,15 @@ import { notifySuccess } from "@/lib/notify";
 import { BrowserOpenURL, EventsOn } from "../../../wailsjs/runtime/runtime";
 import { DOWNLOAD_MIRROR_SETTING_ID } from "./downloadMirror";
 import { errorMessage } from "@/lib/errorMessage";
+import { AsyncState } from "@/components/common/AsyncState";
+import { useAsyncValue } from "@/hooks/useAsyncList";
 
 export const REPOSITORY_URL = "https://github.com/opskat/opskat";
 
 export function UpdateSection() {
   const { t } = useTranslation();
   const [currentVersion, setCurrentVersion] = useState("");
-  const [channel, setChannel] = useState("stable");
+  const { value: channel, setValue: setChannel, load: channelLoad } = useAsyncValue(() => GetUpdateChannel(), "");
   const [checking, setChecking] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<{
     hasUpdate: boolean;
@@ -59,9 +61,6 @@ export function UpdateSection() {
   useEffect(() => {
     GetAppVersion()
       .then(setCurrentVersion)
-      .catch(() => {});
-    GetUpdateChannel()
-      .then(setChannel)
       .catch(() => {});
     GetDownloadMirror()
       .then((m) => {
@@ -193,21 +192,38 @@ export function UpdateSection() {
           </Button>
         </div>
 
-        <div className="flex justify-between items-center text-sm">
-          <span className="text-muted-foreground">{t("appUpdate.updateChannel")}</span>
-          <Select value={channel} onValueChange={handleChannelChange}>
-            <SelectTrigger className="w-[160px] h-8 text-xs">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="stable">{t("appUpdate.channelStable")}</SelectItem>
-              <SelectItem value="beta">{t("appUpdate.channelBeta")}</SelectItem>
-              <SelectItem value="nightly">{t("appUpdate.channelNightly")}</SelectItem>
-            </SelectContent>
-          </Select>
+        <div className="space-y-2">
+          <div className="flex justify-between items-center gap-3 text-sm">
+            <span className="min-w-0 text-muted-foreground">{t("appUpdate.updateChannel")}</span>
+            {channelLoad.status === "ready" && (
+              <Select value={channel} onValueChange={handleChannelChange}>
+                <SelectTrigger className="w-[160px] h-8 text-xs shrink-0">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="stable">{t("appUpdate.channelStable")}</SelectItem>
+                  <SelectItem value="beta">{t("appUpdate.channelBeta")}</SelectItem>
+                  <SelectItem value="nightly">{t("appUpdate.channelNightly")}</SelectItem>
+                </SelectContent>
+              </Select>
+            )}
+            {channelLoad.status === "loading" && <AsyncState status="loading" className="p-0" />}
+          </div>
+          {channelLoad.status === "error" && (
+            <AsyncState
+              status="error"
+              error={channelLoad.error}
+              onRetry={channelLoad.reload}
+              className="items-start rounded-md border border-destructive/30 bg-destructive/5 p-3 text-left"
+            />
+          )}
         </div>
-        {channel === "nightly" && <p className="text-xs text-muted-foreground">{t("appUpdate.nightlyWarning")}</p>}
-        {channel === "beta" && <p className="text-xs text-muted-foreground">{t("appUpdate.betaWarning")}</p>}
+        {channelLoad.status === "ready" && channel === "nightly" && (
+          <p className="text-xs text-muted-foreground">{t("appUpdate.nightlyWarning")}</p>
+        )}
+        {channelLoad.status === "ready" && channel === "beta" && (
+          <p className="text-xs text-muted-foreground">{t("appUpdate.betaWarning")}</p>
+        )}
 
         <div id={DOWNLOAD_MIRROR_SETTING_ID} className="flex justify-between items-center text-sm">
           <span className="text-muted-foreground">{t("appUpdate.downloadMirror")}</span>

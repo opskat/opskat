@@ -1202,6 +1202,7 @@
     "tabAdvanced": "高级",
     "sshKeepAliveInterval": "空闲保活间隔",
     "sshKeepAliveIntervalPlaceholder": "跟随全局默认（{{seconds}} 秒）",
+    "sshKeepAliveIntervalFollowGlobal": "跟随全局默认",
     "sshRestoreCwdOnReconnect": "重连恢复上次目录",
     "sshAgentForwarding": "启用 SSH-Agent 转发",
     "sshAgentForwardSource": "SSH-Agent 来源",
@@ -1450,6 +1451,7 @@
     "connect": "连接",
     "disconnect": "断开",
     "password": "密码",
+    "passwordSaveFailed": "密码保存失败",
     "terminal": "终端",
     "connecting": "连接中...",
     "connectProgress": {

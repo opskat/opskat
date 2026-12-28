@@ -19,6 +19,9 @@ let agentInspectError: string | null = null;
 let keyListError: string | null = null;
 let agentListError: string | null = null;
 let localKeysError: string | null = null;
+let keepAliveError: string | null = null;
+let globalKeepAliveSeconds = 30;
+let pendingKeepAlive: Promise<{ keepAliveIntervalSeconds: number }> | null = null;
 
 vi.mock("../../../../wailsjs/go/system/System", () => ({
   ListCredentialsByType: (type: string) =>
@@ -26,7 +29,12 @@ vi.mock("../../../../wailsjs/go/system/System", () => ({
       ? Promise.reject(new Error(keyListError))
       : Promise.resolve(type === "ssh_key" ? keyCreds : type === "password" ? pwCreds : []),
   GetAssetPassword: () => Promise.resolve(""),
-  GetSSHConnectionSettings: () => Promise.resolve({ keepAliveIntervalSeconds: 30 }),
+  GetSSHConnectionSettings: () =>
+    pendingKeepAlive
+      ? pendingKeepAlive
+      : keepAliveError
+        ? Promise.reject(new Error(keepAliveError))
+        : Promise.resolve({ keepAliveIntervalSeconds: globalKeepAliveSeconds }),
   ListAgentSources: () => (agentListError ? Promise.reject(new Error(agentListError)) : Promise.resolve(agentSources)),
   InspectAgentSource: (id: number) =>
     agentInspectError
@@ -48,6 +56,9 @@ beforeEach(() => {
   keyListError = null;
   agentListError = null;
   localKeysError = null;
+  keepAliveError = null;
+  globalKeepAliveSeconds = 30;
+  pendingKeepAlive = null;
 });
 
 function makeCred(id: number, username: string, type = "password"): credential_entity.Credential {
@@ -636,5 +647,75 @@ describe("SSHConfigSection credential / key / agent source load failures", () =>
     );
     expect(await screen.findByText(/agent socket down/)).toBeInTheDocument();
     expect(screen.queryByText("asset.agentNoSources")).not.toBeInTheDocument();
+  });
+
+  async function renderWithKeepAliveLoadError() {
+    keepAliveError = "settings unavailable";
+    const u = user();
+    const ref = createRef<AssetFormHandle>();
+    render(<SSHConfigSection ref={ref} ctx={ctx} onValidityChange={() => {}} />);
+
+    await u.click(screen.getByTestId("config-tab-advanced"));
+    const input = await screen.findByTestId("ssh-keepalive-input");
+    expect(await screen.findByText(/settings unavailable/)).toBeInTheDocument();
+    return { u, ref, input };
+  }
+
+  async function startControlledKeepAliveRetry(u: ReturnType<typeof user>) {
+    keepAliveError = null;
+    let resolveRetry!: (v: { keepAliveIntervalSeconds: number }) => void;
+    pendingKeepAlive = new Promise((r) => {
+      resolveRetry = r;
+    });
+    await u.click(screen.getByTestId("async-state-retry"));
+    expect(screen.getByRole("status", { name: "asyncState.loading" })).toBeInTheDocument();
+    return resolveRetry;
+  }
+
+  it("leaves keep-alive unset on load failure and prefills it after retry", async () => {
+    const { u, ref, input } = await renderWithKeepAliveLoadError();
+    expect(input).toHaveValue(null);
+
+    const builtWhileFailed = await ref.current!.buildConfig(ctx);
+    expect(builtWhileFailed.configJSON).not.toContain("keepalive_interval_seconds");
+
+    keepAliveError = null;
+    globalKeepAliveSeconds = 60;
+    await u.click(screen.getByTestId("async-state-retry"));
+    await waitFor(() => expect(input).toHaveValue(60));
+  });
+
+  it("retrying global keep-alive does not overwrite a value the user already typed or cleared", async () => {
+    const { u, ref, input } = await renderWithKeepAliveLoadError();
+
+    await u.type(input, "90");
+    const resolveRetry = await startControlledKeepAliveRetry(u);
+
+    resolveRetry({ keepAliveIntervalSeconds: 60 });
+    await waitFor(() => expect(screen.queryByRole("status", { name: "asyncState.loading" })).not.toBeInTheDocument());
+    expect(input).toHaveValue(90);
+    const built = await ref.current!.buildConfig(ctx);
+    expect(JSON.parse(built.configJSON).keepalive_interval_seconds).toBe(90);
+
+    // 用户随后手动清空应保持留空跟随全局（不写 keepalive_interval_seconds）。
+    await u.clear(input);
+    expect(input).toHaveValue(null);
+    const builtCleared = await ref.current!.buildConfig(ctx);
+    expect(builtCleared.configJSON).not.toContain("keepalive_interval_seconds");
+  });
+
+  it("retrying global keep-alive does not refill after user types and clears while retry is in flight", async () => {
+    const { u, ref, input } = await renderWithKeepAliveLoadError();
+    const resolveRetry = await startControlledKeepAliveRetry(u);
+
+    // 重试尚未返回时先手填再清空，返回后仍保持留空跟随全局，不被 60 覆盖。
+    await u.type(input, "90");
+    await u.clear(input);
+
+    resolveRetry({ keepAliveIntervalSeconds: 60 });
+    await waitFor(() => expect(screen.queryByRole("status", { name: "asyncState.loading" })).not.toBeInTheDocument());
+    expect(input).toHaveValue(null);
+    const built = await ref.current!.buildConfig(ctx);
+    expect(built.configJSON).not.toContain("keepalive_interval_seconds");
   });
 });
