@@ -449,7 +449,8 @@ func (s *SSH) CancelSSHConnect(connectionID string) {
 	}
 }
 
-// UpdateAssetPassword 更新资产的保存密码
+// UpdateAssetPassword 更新资产的保存密码。密码认证的资产若引用统一凭据，改为在资产上单独保存：
+// 凭据优先于内联密码，不解绑新密码不会生效；直接改凭据则会影响共用它的其他资产。
 func (s *SSH) UpdateAssetPassword(assetID int64, password string) error {
 	asset, err := asset_svc.Asset().Get(i18n.Ctx(s.ctx, s.lang.Lang()), assetID)
 	if err != nil {
@@ -464,10 +465,17 @@ func (s *SSH) UpdateAssetPassword(assetID int64, password string) error {
 		return err
 	}
 	sshCfg.Password = encrypted
+	if sshCfg.AuthType == asset_entity.AuthTypePassword {
+		sshCfg.CredentialID = 0
+	}
 	if err := asset.SetSSHConfig(sshCfg); err != nil {
 		return err
 	}
-	return asset_svc.Asset().Update(i18n.Ctx(s.ctx, s.lang.Lang()), asset)
+	if err := asset_svc.Asset().Update(i18n.Ctx(s.ctx, s.lang.Lang()), asset); err != nil {
+		return err
+	}
+	s.emit("data:changed", map[string]any{"resource": "asset"})
+	return nil
 }
 
 // testConnection 测试一份未保存的 SSH 配置（不创建终端会话）；经 conntest 注册表由

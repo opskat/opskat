@@ -189,3 +189,70 @@ func TestSaveConfigFileAtomicPreservesKDFSaltAndCleansTempFiles(t *testing.T) {
 		}
 	}
 }
+
+func resetConfigForLoad(t *testing.T) (dir string) {
+	t.Helper()
+	origConfig, origPath, origErr := appConfig, configPath, appConfigErr
+	appConfig, configPath, appConfigErr, appConfigOnce = nil, "", nil, sync.Once{}
+	t.Cleanup(func() {
+		appConfig, configPath, appConfigErr, appConfigOnce = origConfig, origPath, origErr, sync.Once{}
+	})
+	return t.TempDir()
+}
+
+// config.json 保存着主密钥派生的 salt：读不懂它时绝不能写回默认值，否则已保存的密码全部无法解密。
+func TestLoadConfigKeepsExistingFileItCannotUse(t *testing.T) {
+	cases := []struct {
+		name    string
+		content string
+		perm    os.FileMode
+	}{
+		{name: "truncated", content: `{"kdf_salt":"c2FsdC12YWx1ZQ==","update_channel":"beta"`, perm: 0o600},
+		{name: "empty", content: "", perm: 0o600},
+		{name: "unreadable", content: `{"kdf_salt":"c2FsdC12YWx1ZQ=="}`, perm: 0o000},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.perm == 0 && (runtime.GOOS == "windows" || os.Geteuid() == 0) {
+				t.Skip("file permissions do not block reads here")
+			}
+			dir := resetConfigForLoad(t)
+			path := filepath.Join(dir, "config.json")
+			if err := os.WriteFile(path, []byte(tc.content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(path, tc.perm); err != nil {
+				t.Fatal(err)
+			}
+
+			// 第二次调用同样要报错，不能因为只加载一次而返回空结果当成功。
+			for i := range 2 {
+				if _, err := LoadConfig(dir); err == nil || !strings.Contains(err.Error(), path) {
+					t.Errorf("LoadConfig call %d error = %v, want one naming %s", i+1, err, path)
+				}
+			}
+
+			if err := os.Chmod(path, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			got, err := os.ReadFile(path) //nolint:gosec // test temp dir
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(got) != tc.content {
+				t.Errorf("config.json was rewritten to %q", got)
+			}
+		})
+	}
+}
+
+func TestLoadConfigCreatesFileOnFirstRun(t *testing.T) {
+	dir := resetConfigForLoad(t)
+	cfg, err := LoadConfig(dir)
+	if err != nil || cfg == nil {
+		t.Fatalf("LoadConfig = %v, %v", cfg, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "config.json")); err != nil {
+		t.Fatal(err)
+	}
+}

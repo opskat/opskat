@@ -3,6 +3,7 @@ package bootstrap
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -96,17 +97,18 @@ type ExternalEditorConfig struct {
 var (
 	appConfig     *AppConfig
 	appConfigOnce sync.Once
-	configPath    string
+	// appConfigErr 是首次加载的错误：加载只做一次，后续调用也要拿到同一个错误。
+	appConfigErr error
+	configPath   string
 	// configMu 串行化对 appConfig 的运行时读写：GetConfig 返回隔离副本，
 	// SaveConfig / UpdateConfig 在锁内改写并落盘，后台 goroutine 与 IPC 写入不会
 	// 并发改同一个结构体。
 	configMu sync.Mutex
 )
 
-// LoadConfig 加载应用配置，首次调用时自动生成默认值
-// 必须在 Init 之后调用（依赖 dataDir）
+// LoadConfig 加载应用配置；config.json 不存在（首次启动）时写入默认值。
+// 只加载一次，之后的调用返回首次的结果（含错误）。
 func LoadConfig(dataDir string) (*AppConfig, error) {
-	var loadErr error
 	appConfigOnce.Do(func() {
 		if dataDir == "" {
 			dataDir = AppDataDir()
@@ -114,22 +116,24 @@ func LoadConfig(dataDir string) (*AppConfig, error) {
 		configPath = filepath.Join(dataDir, "config.json")
 
 		data, err := os.ReadFile(configPath) //nolint:gosec // path from app data directory
-		if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
 			appConfig = &AppConfig{}
-			loadErr = saveConfigFile()
+			appConfigErr = saveConfigFile()
 			return
 		}
-
 		var cfg AppConfig
-		if err := json.Unmarshal(data, &cfg); err != nil {
-			appConfig = &AppConfig{}
-			loadErr = saveConfigFile()
+		if err == nil {
+			err = json.Unmarshal(data, &cfg)
+		}
+		if err != nil {
+			// 文件在但用不了时只报错、不写回默认值：里面的 KDFSalt 一旦被换掉，已保存的密码就再也解不开。
+			appConfigErr = fmt.Errorf("无法读取配置文件 %s，为避免丢失其中的设置和密码加密参数，未做任何改动。"+
+				"请修复该文件或从备份恢复；移走它会以默认设置启动，但已保存的密码将无法解密: %w", configPath, err)
 			return
 		}
-
 		appConfig = &cfg
 	})
-	return appConfig, loadErr
+	return appConfig, appConfigErr
 }
 
 // GetConfig 返回当前配置的隔离副本（LoadConfig 之后调用；未加载时返回 nil）。
