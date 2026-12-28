@@ -211,6 +211,8 @@ export interface ConnectionState {
   assetName: string;
   transport: TerminalTransport;
   password: string;
+  /** password 是用户重试时新输入的:连接成功后保存到资产。失败则不保存,免得输错的密码顶掉原有凭据。 */
+  savePasswordOnConnect?: boolean;
   /** 本次连接要恢复的目录;重新连接沿用同一个值。 */
   initialWorkdir?: string;
   /** 由 connect() 新开的标签以首个连接 id 为 tab id,连上后要换成会话 id;重连已有标签时不换。 */
@@ -512,7 +514,7 @@ function setupConnectionListener(
 
 type ConnectAttempt = Pick<
   ConnectionState,
-  "assetId" | "assetName" | "transport" | "password" | "initialWorkdir" | "renameTabOnConnect"
+  "assetId" | "assetName" | "transport" | "password" | "savePasswordOnConnect" | "initialWorkdir" | "renameTabOnConnect"
 >;
 
 function newConnectionEntry(connectionId: string, attempt: ConnectAttempt): ConnectionState {
@@ -712,6 +714,12 @@ function attachSession(connectionId: string, sessionId: string) {
 
   if (nextTabId !== tabId) useTabStore.getState().replaceTabId(tabId, nextTabId);
   if (spec.hasDirectorySync) registerSessionSyncListener(sessionId);
+
+  if (conn.savePasswordOnConnect) {
+    UpdateAssetPassword(conn.assetId, conn.password).catch((e: unknown) => {
+      toast.error(`${i18n.t("ssh.passwordSaveFailed")}: ${errorMessage(e)}`);
+    });
+  }
 
   // Write pending snippet input (no trailing \r — user sees content and decides to execute)
   if (pendingInput) {
@@ -959,6 +967,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
         assetName: conn.assetName,
         transport: conn.transport,
         password: password ?? "",
+        savePasswordOnConnect: Boolean(password),
         initialWorkdir: conn.initialWorkdir,
         renameTabOnConnect: conn.renameTabOnConnect,
       },
@@ -970,12 +979,6 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
       },
       { skipOldCancel: true }
     );
-
-    if (password) {
-      UpdateAssetPassword(conn.assetId, password).catch((e: unknown) => {
-        toast.error(`${i18n.t("ssh.passwordSaveFailed")}: ${errorMessage(e)}`);
-      });
-    }
   },
 
   respondChallenge: (connectionId, answers) => {

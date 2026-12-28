@@ -539,19 +539,43 @@ describe("在途连接强制重试与连接状态跟踪", () => {
     expect(useTerminalStore.getState().connectingAssetIds.has(1)).toBe(false);
   });
 
-  it("重试连接时新密码保存失败：完整提示失败原因，连接重试照常进行", async () => {
+  async function retryWithPassword(password: string) {
     vi.mocked(ConnectSSHAsync).mockResolvedValueOnce("conn-1");
     await useTerminalStore.getState().connect(sshAsset(1));
     emit("ssh:connect:conn-1", { type: "error", error: "auth failed", authFailed: true });
 
     vi.mocked(ConnectSSHAsync).mockResolvedValueOnce("conn-2");
-    vi.mocked(UpdateAssetPassword).mockRejectedValueOnce(new Error("database is locked"));
-    useTerminalStore.getState().retryConnect("conn-1", "a");
+    useTerminalStore.getState().retryConnect("conn-1", password);
+    await flush();
+    expect(onlyConnectingId("conn-1")).toBe("conn-2");
+  }
+
+  it("重试时输错密码：不保存，资产原有的密码或凭据不变", async () => {
+    await retryWithPassword("wrong");
+    emit("ssh:connect:conn-2", { type: "error", error: "auth failed", authFailed: true });
     await flush();
 
-    expect(UpdateAssetPassword).toHaveBeenCalledWith(1, "a");
-    expect(onlyConnectingId("conn-1")).toBe("conn-2");
+    expect(UpdateAssetPassword).not.toHaveBeenCalled();
+  });
+
+  it("重试时输入的新密码在连接成功后才保存", async () => {
+    await retryWithPassword("new-pw");
+    expect(UpdateAssetPassword).not.toHaveBeenCalled();
+
+    emit("ssh:connect:conn-2", { type: "connected", sessionId: "ssh-9" });
+    await flush();
+    expect(UpdateAssetPassword).toHaveBeenCalledExactlyOnceWith(1, "new-pw");
+  });
+
+  it("新密码保存失败：完整提示失败原因，已建立的会话不受影响", async () => {
+    vi.mocked(UpdateAssetPassword).mockRejectedValueOnce(new Error("database is locked"));
+    await retryWithPassword("a");
+    emit("ssh:connect:conn-2", { type: "connected", sessionId: "ssh-9" });
+    await flush();
+
     expect(toast.error).toHaveBeenCalledTimes(1);
     expect(String(vi.mocked(toast.error).mock.calls[0][0])).toContain("database is locked");
+    const panes = Object.values(useTerminalStore.getState().tabData).flatMap((d) => Object.values(d.panes));
+    expect(panes).toEqual([expect.objectContaining({ sessionId: "ssh-9", connected: true })]);
   });
 });

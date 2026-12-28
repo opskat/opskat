@@ -262,7 +262,7 @@ describe("ConnectionProgress MFA 挑战", () => {
     const input = screen.getByLabelText("ssh.password");
     await u.type(input, "pw123");
     await u.keyboard("{Enter}");
-    expect(UpdateAssetPassword).toHaveBeenCalledWith(1, "pw123");
+    expect(ConnectSSHAsync).toHaveBeenCalledWith(expect.objectContaining({ password: "pw123" }));
   });
 });
 
